@@ -24,7 +24,7 @@ internal fun Playback.sameEpisodeRoutes(site: Site): Sequence<Playback> = sequen
         if (i == line || i in unavailableLines || site.needsWindow("player",row.name)) continue
         val part = matchEpisode(film,row.name,episode.name,onlyLine=i)?.second ?: continue
         val value = row.episodes[part].url
-        if (value.isBlank() || CloudShare.parse(value) != null || MagnetStream.isMagnet(value) ||
+        if (value.isBlank() || CloudShare.parse(value) != null || MagnetStream.isTorrentOrMagnet(value) ||
             !tried.add(row.name to value)) continue
         if (value.web() || EpisodeAddress.needsLookup(site,value)) {
             yield(selectEpisode(i,part,start).copy(headers=site.headers))
@@ -85,10 +85,17 @@ internal suspend fun resolveSameEpisode(
                 }
                 catch (_: SitePlaybackInteractionException) { break }
                 catch (_: BiliPermissionProblem) { break }
+                catch (e: UserProblem) {
+                    val msg = e.message.orEmpty()
+                    if (listOf("登录","授权","会员","付费","验证","403","权限").any(msg::contains)) throw e
+                    failed += next.line
+                    continue
+                }
             currentCoroutineContext().ensureActive()
             checkSession()
             val uri = resolved.episode.url
-            if (uri.web() && CloudShare.parse(uri) == null) return@withTimeoutOrNull resolved.copy(unavailableLines=failed.toSet())
+            val directProto = uri.startsWith("rtsp://", true) || uri.startsWith("rtmp://", true) || uri.startsWith("rtmps://", true)
+            if ((uri.web() || directProto) && CloudShare.parse(uri) == null) return@withTimeoutOrNull resolved.copy(unavailableLines=failed.toSet())
         }
         null
     }

@@ -36,6 +36,9 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
             if (isAttachedToWindow) source.addListener(events)
         }
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, next.size*textScale,resources.displayMetrics)
+        val unchanged = player === source && input === cues && rules == filter &&
+            style == next && drawing.textSize == px && drawing.typeface == font
+        if (unchanged) return
         val discard = input !== cues || rules != filter
         val measure = discard || style.layoutKey()!=next.layoutKey() || drawing.textSize!=px || drawing.typeface!=font
         drawing.typeface=font
@@ -115,7 +118,8 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
         val last=mapped.lastAt(now)
         var moving=false
         var nextChange=if (last<mapped.rows.lastIndex) mapped.rows[last+1].cue.start else Long.MAX_VALUE
-        if (style.shadow) drawing.setShadowLayer(1.7f*density,0f,.65f*density,Color.BLACK)
+        val useShadow = style.shadow
+        if (useShadow && !style.outline) drawing.setShadowLayer(1.7f*density,0f,.65f*density,Color.BLACK)
         else drawing.clearShadowLayer()
         val baseline=(mapped.lineHeight-drawing.descent()-drawing.ascent())*.5f
         for (i in last downTo 0) {
@@ -147,11 +151,13 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
                 alpha=style.alpha
             }
             if (style.outline) {
+                if (useShadow) drawing.setShadowLayer(1.5f*density,0f,.6f*density,Color.BLACK)
                 drawing.style=Paint.Style.STROKE
                 drawing.strokeWidth=(drawing.textSize/18*style.stroke).coerceAtLeast(1f)
                 drawing.color=Color.BLACK
                 drawing.alpha=alpha*4/5
                 canvas.drawText(line.cue.text,x,y,drawing)
+                if (useShadow) drawing.clearShadowLayer()
             }
             drawing.style=Paint.Style.FILL
             drawing.color=style.tint(line.cue.color)
@@ -161,10 +167,10 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
         }
         drawing.textScaleX=1f
         if (!playback.isPlaying || !isShown) return
-        if (moving) postInvalidateOnAnimation()
+        if (moving) postInvalidateDelayed(16L)
         else if (nextChange!=Long.MAX_VALUE) {
             val wait=nextChange-now
-            postInvalidateDelayed((wait/playback.playbackParameters.speed).toLong().coerceIn(12,500))
+            postInvalidateDelayed((wait/playback.playbackParameters.speed).toLong().coerceIn(16,500))
         }
     }
 }

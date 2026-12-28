@@ -11,7 +11,16 @@ public final class Notify {
             LAST.set(message.trim().substring(0, Math.min(240, message.trim().length())));
         }
     }
+    public static void show(int resId) {
+        Context ctx = com.github.catvod.Init.context();
+        if (ctx != null) {
+            try { show(ctx.getString(resId)); } catch (Throwable ignored) {}
+        }
+    }
     public static void show(Context context, String message) { show(message); }
+    public static void dismiss() {}
+    public static void progress(Context context) {}
+    public static Notify get() { return new Notify(); }
     public static String consumeLast() {
         String value = LAST.get();
         LAST.remove();

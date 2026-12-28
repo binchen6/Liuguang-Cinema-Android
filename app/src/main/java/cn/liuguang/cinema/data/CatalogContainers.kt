@@ -8,7 +8,7 @@ import org.json.JSONTokener
 /** Materialize only the same structural fields accepted by the catalogue.
  * Never inspect arbitrary strings inside a card, option, command or episode. */
 internal object CatalogContainers {
-    val lists = listOf("list","data","result","videos","vod_list","search_list")
+    val lists = listOf("list","data","result","videos","vod_list","search_list","items","rows","records","video_list","vodlist","searchList")
     val categories = listOf("class","classes","type_list")
     private val envelopes = listOf("data","result")
     private val fields = lists + categories + listOf("filters","vod","vod_play_list")

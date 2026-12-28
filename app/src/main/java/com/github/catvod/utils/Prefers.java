@@ -23,6 +23,9 @@ public final class Prefers {
         Local.Scope scope = Local.current();
         synchronized (scope) { return scope.fallback.getOrDefault(key, fallback); }
     }
+    public static void put(String key, Object value) {
+        put(key, value == null ? "" : String.valueOf(value));
+    }
     public static void put(String key, String value) {
         if (key == null || key.length() > 256) return;
         String next = value == null ? "" : value.length() > 32768 ? value.substring(0, 32768) : value;
@@ -36,22 +39,27 @@ public final class Prefers {
             scope.fallback.put(key, next);
         }
     }
+    public static int getInt(String key) { return getInt(key, 0); }
     public static int getInt(String key, int fallback) {
         try { return Integer.parseInt(get(key, String.valueOf(fallback))); } catch (Exception ignored) { return fallback; }
     }
     public static void putInt(String key, int value) { put(key, String.valueOf(value)); }
+    public static long getLong(String key) { return getLong(key, 0L); }
     public static long getLong(String key, long fallback) {
         try { return Long.parseLong(get(key, String.valueOf(fallback))); } catch (Exception ignored) { return fallback; }
     }
     public static void putLong(String key, long value) { put(key, String.valueOf(value)); }
+    public static boolean getBoolean(String key) { return getBoolean(key, false); }
     public static boolean getBoolean(String key, boolean fallback) {
         return Boolean.parseBoolean(get(key, String.valueOf(fallback)));
     }
     public static void putBoolean(String key, boolean value) { put(key, String.valueOf(value)); }
+    public static float getFloat(String key) { return getFloat(key, 0f); }
     public static float getFloat(String key, float fallback) {
         try { return Float.parseFloat(get(key, String.valueOf(fallback))); } catch (Exception ignored) { return fallback; }
     }
     public static void putFloat(String key, float value) { put(key, String.valueOf(value)); }
+    public static SharedPreferences getPrefers() { return prefs(); }
     public static String getString(String key) { return get(key); }
     public static String getString(String key, String fallback) { return get(key, fallback); }
     public static void putString(String key, String value) { put(key, value); }

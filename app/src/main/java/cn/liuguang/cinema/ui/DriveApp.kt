@@ -105,6 +105,18 @@ internal fun LoginSite.openScannerOrClient(context: Context): Boolean = launchVe
 internal fun Provider.loginHost(uri: Uri): Boolean = !server && uri.scheme == "https" &&
     uri.userInfo == null && (uri.port == -1 || uri.port == 443) && uri.host?.lowercase()?.domain(realm) == true
 
+internal fun Provider.loginAssetHost(uri: Uri): Boolean {
+    if (loginHost(uri)) return true
+    if (server || uri.scheme != "https" || uri.userInfo != null || (uri.port != -1 && uri.port != 443)) return false
+    val host = uri.host?.lowercase() ?: return false
+    return when (this) {
+        Provider.BAIDU -> listOf("bdstatic.com", "baidustatic.com", "bcebos.com").any(host::domain)
+        Provider.ALI -> listOf("alicdn.com", "aliyundrive.com", "alipan.com").any(host::domain)
+        Provider.QUARK, Provider.UC -> host.domain("alicdn.com")
+        else -> false
+    }
+}
+
 @Suppress("DEPRECATION")
 private fun DriveApp.signedByPublisher(pm: PackageManager): Boolean = runCatching {
     val certificates = if (Build.VERSION.SDK_INT >= 28) {

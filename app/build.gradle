@@ -12,9 +12,10 @@ android {
         applicationId = 'cn.liuguang.cinema'
         minSdk = 26
         targetSdk = 37
-        versionCode = 30203
-        versionName = '3.2.3'
+        versionCode = 30204
+        versionName = '3.2.4'
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86_64' }
+        resourceConfigurations += ['zh', 'zh-rCN', 'zh-rTW', 'zh-rHK', 'en']
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
     buildFeatures {
@@ -41,7 +42,11 @@ android {
             applicationIdSuffix = slot[0]
             manifestPlaceholders.qaLabel = slot[1]
         }
-        release { minifyEnabled = false }
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
     }
     compileOptions {
         coreLibraryDesugaringEnabled = true
@@ -52,6 +57,8 @@ android {
         resources.excludes += ["META-INF/LICENSE.md", "META-INF/LICENSE-notice.md"]
         // Keep the published IJK ELF binaries byte-identical on hosts with and without the NDK.
         jniLibs.keepDebugSymbols += ["**/libijk*.so"]
+        // Compress native libraries inside the universal APK (~55 MB smaller download, ~23.5 MB smaller on arm64).
+        jniLibs.useLegacyPackaging = true
     }
     testOptions { unitTests.includeAndroidResources = true }
 }

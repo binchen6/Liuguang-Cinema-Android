@@ -85,7 +85,7 @@ class SiteCookieTest {
         assertTrue(SiteAccounts.valid(LoginSite.QUARK,"__puus=fixture; name=x"))
         assertFalse(SiteAccounts.valid(LoginSite.UC,"BDUSS=fixture"))
         assertFalse(SiteAccounts.valid(LoginSite.BILI,"SESSDATA=fixture\r\nTest: value"))
-        assertFalse(SiteAccounts.valid(LoginSite.BAIDU,"BDUSS="+"x".repeat(4096)))
+        assertFalse(SiteAccounts.valid(LoginSite.BAIDU,"BDUSS="+"x".repeat(8192)))
         assertFalse(SiteAccounts.valid(LoginSite.ALI,"Bearer fixture"))
     }
 

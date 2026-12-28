@@ -67,14 +67,20 @@ private val tvPushAudioExt = setOf("mp3", "m4a", "flac", "aac", "ogg", "opus", "
                         }
                         TvPushServer.PushResult(true, "已发送到电视端打开${share.provider.label}分享")
                     }
-                    MagnetStream.isMagnet(raw) -> {
-                        pushLog("收到磁力链接，正在解析节点…")
+                    MagnetStream.isTorrentOrMagnet(raw) -> {
+                        pushLog("收到磁力/种子链接，正在解析节点…")
                         model.work {
                             model.promptTvPush = false
-                            model.alert("正在解析推送的磁力资源，请稍候…")
-                            model.play(MagnetStream.open(context.applicationContext, raw, item.name))
+                            model.alert("正在解析推送的磁力/种子资源，请稍候…")
+                            val opened = MagnetStream.open(context.applicationContext, raw, item.name)
+                            try {
+                                model.play(opened)
+                            } catch (e: Throwable) {
+                                MagnetStream.close(opened.film.id)
+                                throw e
+                            }
                         }
-                        TvPushServer.PushResult(true, "已发送到电视端，正在解析磁力节点")
+                        TvPushServer.PushResult(true, "已发送到电视端，正在解析磁力/种子节点")
                     }
                     raw.web() || raw.startsWith("rtsp://", true) || raw.startsWith("rtmp://", true) || raw.startsWith("rtmps://", true) -> {
                         val audio = raw.substringBefore('?').substringAfterLast('.').lowercase() in tvPushAudioExt

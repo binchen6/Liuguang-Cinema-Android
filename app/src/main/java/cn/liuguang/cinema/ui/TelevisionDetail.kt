@@ -165,6 +165,7 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                     }
                     if(state.error.isNotEmpty()) Text(state.error,style=typography.bodyMedium,color=pearl)
                     if(aggregateInline) AggregatedSourcesSection(model,state,tv=true,firstFocus=aggregated)
+                    state.tmdb?.cast?.takeIf { it.isNotEmpty() }?.let { CastRail(it, Modifier.padding(top = 8.dp)) }
                 }
             }
             if(size>1 || film.lines.size>1 || related.isNotEmpty()) {
@@ -203,7 +204,13 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                                 marked -> day.choice
                                 else -> Color.White.copy(.15f)
                             },tween(if(layout.reduce) 0 else 130),label="剧集焦点")
-                            val name = if(episode.name in listOf("第${i+1}集","第 ${i+1} 集")) (i+1).toString() else remember(episode.name) { episodeDisplayName(episode.name,wide=true) }
+                            val epNum = remember(episode.name) {
+                                Regex("""^第?\s*0*(\d+)\s*集?$""").matchEntire(episode.name.trim())?.groupValues?.get(1)?.toIntOrNull()
+                            }
+                            val tmdbEpName = epNum?.let { state.tmdb?.episodes?.get(it)?.name?.takeIf(String::isNotBlank) }
+                            val name = if (epNum != null) {
+                                if (tmdbEpName != null) "$epNum · $tmdbEpName" else epNum.toString()
+                            } else remember(episode.name) { episodeDisplayName(episode.name,wide=true) }
                             val sizing=if(name.toIntOrNull()!=null) Modifier.width(cell) else Modifier.widthIn(min=cell,max=maxOf(cell,minOf(available*.55f,380.dp*density.fontScale.coerceIn(1f,1.6f))))
                             Box(sizing.heightIn(min=62.dp)
                                 .then(if(focus==i) Modifier.focusRequester(episodes) else Modifier)
@@ -241,7 +248,7 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
         }
         TvSheet.Episodes -> CinemaSheet("全部选集",dismiss) {
             Column(Modifier.weight(1f,false).verticalScroll(rememberScrollState())) {
-                EpisodeShelf(model,film,state.line,state.index) { i -> dismiss(); start(i) }
+                EpisodeShelf(model,film,state.line,state.index,tmdbEpisodes=state.tmdb?.episodes.orEmpty()) { i -> dismiss(); start(i) }
             }
         }
         TvSheet.Related -> CinemaSheet("同站推荐",dismiss) {
@@ -252,12 +259,20 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
             }
         }
         TvSheet.Synopsis -> CinemaSheet("影片信息",dismiss) {
-            Column(Modifier.weight(1f,false).verticalScroll(rememberScrollState()).focusable(),
-                verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            val tmdbSum = state.tmdb?.summary
+            val overviewText = tmdbSum?.overview?.takeIf { it.isNotBlank() } ?: film.description.ifBlank { "暂无简介" }
+            Column(Modifier.weight(1f,false), verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text(film.name,style=typography.headlineMedium)
+                val metaParts = buildList {
+                    tmdbSum?.rating?.takeIf { it > 0.0 }?.let { add("TMDB %.1f".format(it)) }
+                    tmdbSum?.genres?.takeIf { it.isNotEmpty() }?.let { add(it.joinToString(" / ")) }
+                    state.tmdb?.runtime?.takeIf { it > 0 }?.let { add("${it} 分钟") }
+                }
+                if (metaParts.isNotEmpty()) Text(metaParts.joinToString("  ·  "), style=typography.bodyMedium, color=palette.onSurfaceVariant)
+                state.tmdb?.tagline?.takeIf { it.isNotBlank() }?.let { Text(it, style=typography.bodyMedium, color=palette.primary) }
                 if(film.director.isNotBlank()) Text("导演   "+film.director,style=typography.bodyLarge)
                 if(film.actor.isNotBlank()) Text("主演   "+film.actor,style=typography.bodyLarge)
-                Text(film.description.ifBlank { "暂无简介" },style=typography.bodyLarge)
+                TvScrollableTextBox(overviewText, Modifier.fillMaxWidth().heightIn(max=240.dp))
                 DoubanLink(model,film)
             }
         }

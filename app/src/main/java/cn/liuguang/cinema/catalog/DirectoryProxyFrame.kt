@@ -35,7 +35,8 @@ internal class DirectoryProxyFrame(metadata: JSONObject, private val body: ByteA
                 line.write(input,0,offset)
                 if (offset == count) return
                 val json = line.toString(Charsets.UTF_8.name())
-                val size = JSONObject(json).optLong("bytes",-1L)
+                val size = try { JSONObject(json).optLong("bytes",-1L) }
+                    catch (e: org.json.JSONException) { throw IOException("invalid proxy header", e) }
                 if (size !in 0L..MAX_BODY.toLong()) throw IOException("invalid proxy length")
                 header = json
                 bytes = ByteArray(size.toInt())

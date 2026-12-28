@@ -34,12 +34,13 @@ internal object LocalMaintenance {
         "ai.international","ai.asr","ai.mt","ai.target","ai.source","ai.dual","ai.liveMt","bili.quality",
         "ui.bilibili.favoriteOrder","ui.bilibili.followStatus","discovery.popular","discovery.suggest",
         "douban.enabled","vod.recommendations","updates.autoCheck","search.concurrency",
+        "tmdb.enabled","tmdb.apiBase","tmdb.imageBase",
         "cloud.accel","cloud.threads","cloud.chunkMb","download.unmetered","downloadHeight","repo.metered",
         "live.source","board.active","preferredWidget","tablet.side","tablet.sideFirst","musicOrder","private", "playback.cleanHls","bili.audio",
         "dm.provider.tencent","dm.provider.iqiyi","dm.provider.aiyifan","dm.provider.renren","dm.aggregate.order")
     val preservedKeys = setOf(
         "accounts","repos","history","favorites","progress","downloads","folders","searches","live",
-        "active","recentSites","pinnedSites","bili.session","bili.profile","ai.key",
+        "active","recentSites","pinnedSites","bili.session","bili.profile","ai.key","tmdb.apiKey",
         "comments.dandan","comments.dandan.relay","seriesTiming","episodeOrders.v1")
     private val resetCloud = setOf("cloud.accel","cloud.threads","cloud.chunkMb")
     val preservedPrefixes = listOf("site.session.","source.","mediaserver.","link.","share.",
@@ -235,6 +236,7 @@ internal object LocalMaintenance {
                         loader.memoryCache?.clear()
                         withContext(Dispatchers.IO) { loader.diskCache?.clear() }
                         CoverArt.clearCache(model.store)
+                        TmdbService.clearCache(context)
                         refresh++
                         model.alert("海报缓存已清理")
                     }

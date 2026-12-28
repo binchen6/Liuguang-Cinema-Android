@@ -49,7 +49,7 @@ object MediaNetwork {
     private val publicHeaders = setOf("origin","referer","user-agent","accept-language","accept","cache-control")
     private val cloudFamilies = listOf(
         setOf("quark.cn"),
-        setOf("uc.cn"),
+        setOf("uc.cn", "ucweb.com"),
         setOf("baidu.com", "baidupcs.com"),
         setOf("alipan.com", "aliyundrive.com", "aliyundrive.net"),
         setOf("bilibili.com", "bilivideo.com", "bilivideo.cn")
@@ -114,7 +114,7 @@ object MediaNetwork {
         val forwardedHeaders = object : LinkedHashMap<String, Map<String, String>>(16, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?) = size > 32
         }
-        val safeNames = setOf("referer", "origin", "user-agent", "accept")
+        val safeNames = setOf("referer", "origin", "user-agent", "accept", "cookie")
         return base.newBuilder().proxy(java.net.Proxy.NO_PROXY)
             .dns(proxyDns)
             .addInterceptor { chain ->
@@ -128,7 +128,9 @@ object MediaNetwork {
                     forwardedHeaders.remove(req.url.toString())
                 } else null
                 val outgoing = if (pending.isNullOrEmpty()) req else req.newBuilder().apply {
-                    for ((k, v) in pending) if (req.header(k) == null) header(k, v)
+                    for ((k, v) in pending) {
+                        if (k.equals("User-Agent", true) || req.header(k) == null) header(k, v)
+                    }
                 }.build()
                 val response = checkedResponse(chain.proceed(outgoing), ::isAllowedPublicMedia)
                 if (response.isRedirect && owner.ownsPlaybackProxy(outgoing.url, siteHash)) {
@@ -288,7 +290,11 @@ object Offline {
         if (!::manager.isInitialized) {
             val app = context.applicationContext
             val provider = storage(app)
-            val executor = Executors.newFixedThreadPool(3)
+            val executor = java.util.concurrent.ThreadPoolExecutor(
+                3, 3, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                java.util.concurrent.LinkedBlockingQueue(),
+                { r -> Thread(r, "offline-dl").apply { isDaemon = true } }
+            ).apply { allowCoreThreadTimeOut(true) }
             val downloads = DownloaderFactory { req ->
                 val play = Playback(singleFilm("",req.uri.toString(),"download",id = req.id),headers = headers(req.id),
                     publicOnly = CinemaData.vault.json("downloads").optJSONObject(req.id)?.optBoolean("publicOnly") == true)

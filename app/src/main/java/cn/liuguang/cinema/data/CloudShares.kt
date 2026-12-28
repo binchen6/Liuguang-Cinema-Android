@@ -203,7 +203,7 @@ internal class ShareBrowser(private val link: CloudShare, private val account: A
     }
 
     private fun baiduField(text: String, key: String) =
-        Regex("""["']$key["']\s*:\s*["']?([a-zA-Z0-9_-]{1,160})""").find(text)?.groupValues?.get(1).orEmpty()
+        Regex("""(?:["']|\\["'])$key(?:["']|\\["'])\s*:\s*(?:["']|\\["'])?([a-zA-Z0-9_-]{1,160})""").find(text)?.groupValues?.get(1).orEmpty()
 
     suspend fun list(parent: SharedItem? = null, marker: String = ""): SharedPage {
         require(parent == null || parent in offered && parent.file.directory)
@@ -318,14 +318,14 @@ internal class ShareBrowser(private val link: CloudShare, private val account: A
         try {
             saved[file.id]?.let { return it }
             if (file.id in submitted) throw UserProblem("已提交过此文件，请到网盘查看结果")
-            val id = when (provider) {
-                Provider.UC,Provider.QUARK -> saveDrive(item)
+            val savedFile = when (provider) {
+                Provider.UC,Provider.QUARK -> file.copy(id = saveDrive(item))
                 Provider.BAIDU -> saveBaidu(file)
                 else -> throw UserProblem("请在网盘官方页面保存此文件")
             }
-            if (!id.matches(if (provider == Provider.BAIDU) numericId else cloudId))
+            if (!savedFile.id.matches(if (provider == Provider.BAIDU) numericId else cloudId))
                 throw UserProblem("未能确认转存结果，请到个人网盘查看")
-            return file.copy(id = id).also { saved[file.id] = it }
+            return savedFile.also { saved[file.id] = it }
         } finally {
             preparing.remove(file.id)
         }
@@ -355,7 +355,7 @@ internal class ShareBrowser(private val link: CloudShare, private val account: A
         throw UserProblem("网盘仍在处理，请稍后到个人网盘查看")
     }
 
-    private suspend fun saveBaidu(file: RemoteFile): String {
+    private suspend fun saveBaidu(file: RemoteFile): RemoteFile {
         if (bds.isBlank()) throw UserProblem("请在百度网盘确认分享")
         val target = "/流光影院"
         val create = FormBody.Builder().add("path",target).add("isdir","1").add("block_list","[]").build()
@@ -390,11 +390,17 @@ internal class ShareBrowser(private val link: CloudShare, private val account: A
         val url = urlParams(baidu("share/transfer"),"shareid" to share,"from" to owner,"bdstoken" to bds,"ondup" to "newcopy")
         val result = json(url, referer + ("Cookie" to baiduCookie),save,submit=file.id)
         if (result.optInt("errno",-1) != 0) throw UserProblem("网盘尚未确认转存")
+        val directRow = result.optJSONObject("extra")?.optJSONArray("list")?.optJSONObject(0)
+        val directId = directRow?.text("to_fs_id").orEmpty()
+        val directPath = directRow?.text("to")?.takeIf { it.startsWith("/") } ?: "$target/${file.name}"
+        if (directId.matches(numericId)) return file.copy(id = directId, path = directPath)
         repeat(4) {
             delay(550)
             val row = findSaved(true)
-            if (row != null && row.optInt("isdir",-1) == 0 && file.size > 0 && row.optLong("size") == file.size)
-                return row.text("fs_id")
+            if (row != null && row.optInt("isdir",-1) == 0 && file.size > 0 && row.optLong("size") == file.size) {
+                val savedPath = row.text("path").takeIf { it.startsWith("/") } ?: "$target/${file.name}"
+                return file.copy(id = row.text("fs_id"), path = savedPath)
+            }
         }
         throw UserProblem("请在个人网盘查看转存的文件")
     }

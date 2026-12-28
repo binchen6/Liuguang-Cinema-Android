@@ -41,7 +41,8 @@ class DriveMediaAccess private constructor(
     private val credentialed: Boolean,
     private val cookies: DriveMediaCookies?,
     internal val preview: Boolean,
-    private val publicHeaders: Map<String,String>
+    private val publicHeaders: Map<String,String>,
+    internal val filePath: String = ""
 ) {
     companion object {
         private fun selection(item: Playback): String? {
@@ -49,14 +50,14 @@ class DriveMediaAccess private constructor(
             return listOf(item.film.identity,item.line,item.index,row.url.sha256(),item.cloudSource).joinToString(":")
         }
 
-        internal fun attach(item: Playback, login: DriveFileLogin, reply: DriveFileAddress): Playback {
+        internal fun attach(item: Playback, login: DriveFileLogin, reply: DriveFileAddress, filePath: String = ""): Playback {
             require(item.film.site == login.source && item.film.id == reply.file && item.cloudSource.isEmpty() &&
                 login.provider == reply.provider && item.episode.url == reply.address &&
                 item.headers.keys.all { it.lowercase() in setOf("user-agent","referer","origin") })
             if (!login.current()) throw UserProblem("网盘账号已变化，请重新选择文件")
             val root = requireNotNull(reply.address.toHttpUrlOrNull()).toString().sha256()
             val access = DriveMediaAccess(login,requireNotNull(selection(item)),root,reply.credentialed,
-                reply.cookies,reply.preview,item.headers.toMap())
+                reply.cookies,reply.preview,item.headers.toMap(),filePath)
             return item.copy(driveMedia=access,publicOnly=true)
         }
     }
@@ -73,7 +74,7 @@ class DriveMediaAccess private constructor(
     internal fun forEpisode(file: Playback, target: Playback): DriveMediaAccess {
         require(usable(file) && file.cloudSource.isEmpty() && target.cloudSource == login.source &&
             target.index == target.resolvedIndex && exact(target.stream))
-        return DriveMediaAccess(login,requireNotNull(selection(target)),root,credentialed,cookies,preview,publicHeaders)
+        return DriveMediaAccess(login,requireNotNull(selection(target)),root,credentialed,cookies,preview,publicHeaders,filePath)
     }
 
     private class Attempt(val original: String) {
@@ -89,8 +90,12 @@ class DriveMediaAccess private constructor(
         if (!usable(item)) throw IOException("网盘账号已变化，请重新选择文件")
         val attempt = req.tag(Attempt::class.java)
         val address = req.url.toString()
+        val isGetOrHead = req.method == "GET" || req.method == "HEAD"
+        val isBaiduHlsSegment = preview && login.provider == Provider.BAIDU &&
+            attempt != null && attempt.original == address && isGetOrHead &&
+            Servers.allowDriveCookie(Provider.BAIDU, address)
         val original = attempt != null && attempt.consumed.compareAndSet(false,true) &&
-            attempt.original == address && (req.method == "GET" || req.method == "HEAD") && exact(address)
+            attempt.original == address && isGetOrHead && (exact(address) || isBaiduHlsSegment)
         val builder = req.newBuilder().removeHeader("Authorization").removeHeader("Cookie")
             .removeHeader("Cookie2").removeHeader("X-Emby-Token")
         publicHeaders.forEach { (name,value) -> builder.header(name,value) }

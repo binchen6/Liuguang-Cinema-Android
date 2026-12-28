@@ -484,32 +484,43 @@ private fun LazyGridScope.row(key: String, content: @Composable () -> Unit) =
     var error by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
     val raw = address.trim()
-    val magnet = MagnetStream.isMagnet(raw)
+    val magnet = MagnetStream.isTorrentOrMagnet(raw)
+    val magnetProgress by MagnetStream.progress.collectAsState()
     val share = remember(raw) { CloudShare.parse(raw) }
     val valid = raw.web() || raw.startsWith("rtsp://", true) || raw.startsWith("rtmp://", true) ||
         raw.startsWith("rtmps://", true) || magnet || share != null
     fun close() { job?.cancel(); model.promptStream = false; model.pendingShare = "" }
-    Form(if (magnet) "连接磁力资源" else "打开媒体链接", { close() }) {
+    Form(if (magnet) "连接磁力 / 种子资源" else "打开媒体链接", { close() }) {
         val network = !LocalNetwork.address(raw) || localAccess("播放家庭网络中的媒体需要本地网络权限。")
-        Field("媒体、网盘分享或 magnet / thunder 链接", address, limit = 16384) { address = it; error = "" }
-        if (magnet) Text("自动识别磁力内全部音视频并支持选集播放，播放结束后自动清理本地临时缓存。", style = typography.bodyMedium)
+        Field("媒体、网盘分享、.torrent 或 magnet / thunder 链接", address, limit = 16384) { address = it; error = "" }
+        if (magnet) Text("自动过滤宣传片并按自然集数排序，支持边下边播与任意拖动，播放结束后自动清理缓存。", style = typography.bodyMedium)
         else if (share != null) Hint("已识别${share.provider.label}分享，确认后可选择文件")
         else Field("片名（选填）", title, limit = 100) { title = it }
         if (error.isNotBlank()) Text(error, color = palette.error)
         if (job != null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text("正在连接节点并获取元数据，最长等待 80 秒。")
+            val statusText = magnetProgress?.let { p ->
+                val speed = if (p.downloadRateBps > 0) " · ${p.downloadRateBps / 1024} KB/s" else ""
+                "${p.phase}（节点 ${p.peers} / 做种 ${p.seeds}$speed）"
+            } ?: "正在连接节点并获取元数据…"
+            Text(statusText, style = typography.bodySmall)
             Action("取消连接") { close() }
         } else Action(if (magnet) "开始播放" else if (share != null) "打开分享" else "开始播放", Icons.Outlined.PlayArrow, true, valid && network) {
             if (share != null) { close(); model.shareInput = raw }
             else if (magnet) job = scope.launch {
+                var opened: Playback? = null
                 try {
                     val result = MagnetStream.open(context, raw)
+                    opened = result
                     ensureActive()
                     model.play(result)
+                    opened = null
                     model.promptStream = false
                     model.pendingShare = ""
-                } catch (ex: Exception) { if (ex !is CancellationException) error = ex.forUser() }
+                } catch (ex: Exception) {
+                    opened?.let { MagnetStream.close(it.film.id) }
+                    if (ex !is CancellationException) error = ex.forUser()
+                }
                 finally { job = null }
             }
             else {

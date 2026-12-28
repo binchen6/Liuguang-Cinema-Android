@@ -17,7 +17,12 @@ internal fun KeyEvent.playbackRemote(): Boolean {
     if (type != KeyEventType.KeyDown || native.repeatCount != 0) return false
     return when (native.keyCode) {
         AndroidKey.KEYCODE_DPAD_CENTER,AndroidKey.KEYCODE_MENU,AndroidKey.KEYCODE_CAPTIONS,
-        AndroidKey.KEYCODE_GUIDE,AndroidKey.KEYCODE_MEDIA_REWIND,AndroidKey.KEYCODE_MEDIA_FAST_FORWARD,
+        AndroidKey.KEYCODE_GUIDE,AndroidKey.KEYCODE_INFO,AndroidKey.KEYCODE_BOOKMARK,AndroidKey.KEYCODE_SETTINGS,
+        AndroidKey.KEYCODE_MEDIA_PLAY_PAUSE,AndroidKey.KEYCODE_MEDIA_PLAY,AndroidKey.KEYCODE_MEDIA_PAUSE,
+        AndroidKey.KEYCODE_MEDIA_STOP,AndroidKey.KEYCODE_MEDIA_NEXT,AndroidKey.KEYCODE_MEDIA_PREVIOUS,
+        AndroidKey.KEYCODE_MEDIA_STEP_FORWARD,AndroidKey.KEYCODE_MEDIA_STEP_BACKWARD,
+        AndroidKey.KEYCODE_MEDIA_AUDIO_TRACK,AndroidKey.KEYCODE_VOLUME_MUTE,AndroidKey.KEYCODE_MUTE,
+        AndroidKey.KEYCODE_MEDIA_REWIND,AndroidKey.KEYCODE_MEDIA_FAST_FORWARD,
         AndroidKey.KEYCODE_F11 -> true
         AndroidKey.KEYCODE_DPAD_LEFT,AndroidKey.KEYCODE_DPAD_RIGHT,
         AndroidKey.KEYCODE_DPAD_UP,AndroidKey.KEYCODE_DPAD_DOWN ->
@@ -117,6 +122,34 @@ internal fun Overlay.handleKey(
     if (event.type != KeyEventType.KeyDown) return tv && arrow && preview != null
     val first = event.nativeKeyEvent.repeatCount == 0
     if (key == Key.Escape) { if (first) close(); return true }
+    if (tv && preview == null && first) {
+        when (code) {
+            AndroidKey.KEYCODE_GUIDE, AndroidKey.KEYCODE_MEDIA_TOP_MENU -> {
+                if (drawer == Drawer.Episodes) { dismissDrawer(); return true }
+                if (drawer == null) {
+                    if (item.hasChoices) { touch(); drawer = Drawer.Episodes }
+                    else quickOptions()
+                    return true
+                }
+            }
+            AndroidKey.KEYCODE_MEDIA_AUDIO_TRACK -> {
+                if (drawer == Drawer.Tracks) { dismissDrawer(); return true }
+                if (drawer == null) { drawer = Drawer.Tracks; return true }
+            }
+            AndroidKey.KEYCODE_CAPTIONS -> {
+                if (drawer == Drawer.Text) { dismissDrawer(); return true }
+                if (drawer == null) { tvTool = Icons.Outlined.ClosedCaption.name; captions(); return true }
+            }
+            AndroidKey.KEYCODE_INFO -> {
+                if (drawer == Drawer.Info) { dismissDrawer(); return true }
+                if (drawer == null) { drawer = Drawer.Info; return true }
+            }
+            AndroidKey.KEYCODE_SETTINGS -> {
+                if (drawer != null) { dismissDrawer(); return true }
+                quickOptions(); return true
+            }
+        }
+    }
     if (drawer != null) return false
     val confirm = key.isConfirm()
     if (locked) {
@@ -127,12 +160,36 @@ internal fun Overlay.handleKey(
     if (tv && confirm && focused && preview == null) return false
     if (tv && preview == null && first) {
         when (code) {
-            AndroidKey.KEYCODE_GUIDE, AndroidKey.KEYCODE_MEDIA_TOP_MENU -> {
-                if (item.hasChoices) { touch(); drawer = Drawer.Episodes } else quickOptions()
+            AndroidKey.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (player.isPlaying) player.pause() else player.play()
+                touch(); return true
+            }
+            AndroidKey.KEYCODE_MEDIA_PLAY -> { player.play(); touch(); return true }
+            AndroidKey.KEYCODE_MEDIA_PAUSE -> { player.pause(); touch(); return true }
+            AndroidKey.KEYCODE_MEDIA_STOP -> { close(); return true }
+            AndroidKey.KEYCODE_MEDIA_NEXT -> { tune(item, 1); return true }
+            AndroidKey.KEYCODE_MEDIA_PREVIOUS -> { tune(item, -1); return true }
+            AndroidKey.KEYCODE_MEDIA_STEP_FORWARD -> {
+                if (!item.live && !engine.rangeRestricted && !engine.rollingWindow && duration > 0 && player.isCurrentMediaItemSeekable) {
+                    seek((player.currentPosition + step).coerceAtMost(duration)); touch()
+                }
                 return true
             }
-            AndroidKey.KEYCODE_CAPTIONS -> { tvTool = Icons.Outlined.ClosedCaption.name; captions(); return true }
-            AndroidKey.KEYCODE_INFO -> { drawer = Drawer.Info; return true }
+            AndroidKey.KEYCODE_MEDIA_STEP_BACKWARD -> {
+                if (!item.live && !engine.rangeRestricted && !engine.rollingWindow && duration > 0 && player.isCurrentMediaItemSeekable) {
+                    seek((player.currentPosition - step).coerceAtLeast(0L)); touch()
+                }
+                return true
+            }
+            AndroidKey.KEYCODE_VOLUME_MUTE, AndroidKey.KEYCODE_MUTE -> {
+                mute(); touch(); return true
+            }
+            AndroidKey.KEYCODE_BOOKMARK -> {
+                model.store.toggleFavorite(item.film)
+                val nowFav = model.store.bookmarked("favorites").any { it.identity == item.film.identity }
+                model.alert(if (nowFav) "已加入收藏" else "已取消收藏")
+                touch(); return true
+            }
         }
     }
     val stepBy = when (event.nativeKeyEvent.keyCode) {

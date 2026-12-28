@@ -51,7 +51,7 @@ internal object CredentialsInput {
     }
     fun valid(site: LoginSite, raw: String): Boolean {
         val value = normalize(site, raw)
-        if (value.length !in 1..4096 || value.any { it.isISOControl() || it == '\r' || it == '\n' }) return false
+        if (value.length !in 1..8192 || value.any { it.isISOControl() || it == '\r' || it == '\n' }) return false
         if (site == LoginSite.ALI) return value.all { it.code in 33..126 }
         return value.count { it == '=' } <= 32 && value.all { it.code in 32..126 }
     }

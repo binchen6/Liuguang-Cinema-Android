@@ -29,9 +29,10 @@ internal object DrivePlayerReply {
         val available = row.text("status") == "1" && (provider == Provider.QUARK || provider == Provider.UC) &&
             envelope != null && envelope.text("code") == "0" && envelope.text("status") == "200" &&
             (envelope.optJSONObject("data") === row || envelope.optJSONArray("data")?.onlyObject() === row) &&
-            file.isNotBlank() && row.text("fid") == file && row.opt("download_url") is String &&
-            !row.has("data") && !row.has("result") && !row.has("video_list") &&
-            Servers.allowDriveCookie(provider,row.text("download_url"))
+            file.isNotBlank() && row.text("fid") == file &&
+            (row.opt("download_url") is String || row.optJSONArray("video_list") != null) &&
+            !row.has("data") && !row.has("result") &&
+            (row.opt("download_url") !is String || Servers.allowDriveCookie(provider,row.text("download_url")))
         return matches(row,file) && successful(row,available)
     }
 
@@ -50,7 +51,9 @@ internal object DrivePlayerReply {
         if (file.isBlank() || !matches(doc,file) || !successful(doc)) return emptyList()
         val output = ArrayList<Row>()
         fun append(row: JSONObject, field: String, name: String) {
-            val address = row.opt(field) as? String ?: return
+            val raw = row.opt(field) as? String ?: return
+            val address = if (provider == Provider.BAIDU && raw.startsWith("http://", true))
+                "https://" + raw.substring(7) else raw
             if (address.length !in 1..8192 || '#' in address || address.any(Char::isISOControl) || address.hasSiteMarker() ||
                 !address.startsWith("https://",true) || !Net.isPublicEndpoint(address) || !matches(row,file)) return
             output.add(Row(address,name,row))
@@ -83,6 +86,8 @@ internal object DrivePlayerReply {
                             if (!matches(row,file) || !successful(row) || !successful(info)) continue
                             append(info,"url",row.text("resolution").ifBlank { info.text("resolution") })
                         }
+                        val rank = mapOf("4k" to 0, "2k" to 1, "super" to 2, "high" to 3, "normal" to 4, "low" to 5)
+                        output.sortBy { rank[it.name.lowercase()] ?: 9 }
                     }
                     else -> Unit
                 }

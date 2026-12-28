@@ -208,7 +208,7 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
     val pinTabs = site != null && !horizontal && layout.height >= 530.dp
     val tabs = @Composable {
         if (site != null) CatalogTabs(model) {
-            LayoutSelector(view) { view = it; model.store.put("catalogLayout.small."+site.hash,it.name) }
+            LayoutSelector(view) { view = it; if (!model.store.flag("private")) model.store.put("catalogLayout.small."+site.hash,it.name) }
         }
     }
     Column(Modifier.fillMaxSize().testTag("compact-home")) {

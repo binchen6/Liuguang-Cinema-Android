@@ -61,6 +61,7 @@
         android:usesCleartextTraffic="true" android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/cinema_launcher" android:banner="@drawable/tv_banner"
         android:supportsRtl="true">
+        <uses-library android:name="org.apache.http.legacy" android:required="false" />
         <!-- Keep lifecycle and profile startup. Only the downloadable emoji
              font provider must wait for the user's online decision. -->
         <provider android:name="androidx.startup.InitializationProvider"
@@ -78,7 +79,7 @@
         </provider>
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
             android:resizeableActivity="true" android:supportsPictureInPicture="true" android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -92,6 +93,13 @@
                 <data android:mimeType="audio/*" />
                 <data android:mimeType="application/x-iso9660-image" />
                 <data android:mimeType="application/x-iso-image" />
+                <data android:mimeType="application/x-bittorrent" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="magnet" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

@@ -11,7 +11,7 @@ import kotlinx.coroutines.ensureActive
  * available to the module loader. Referenced packages have to be supported by the fixed bridge. */
 internal data class ScriptBundle(val entry:String,val rules:String?,val uzHome:String = "",val uzBinding:String = "") {
     companion object {
-        const val LIMIT = 1024*1024
+        const val LIMIT = 4*1024*1024
         private const val MAGIC = 0x4c475331
 
         suspend fun prepare(site:Site, local:ByteArray?):ByteArray {

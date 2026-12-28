@@ -173,15 +173,27 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
             if (message == value) model.store.errors.value = ""
         }
     }
-    // Restoring on DOWN would send its UP to the newly restored player.
+    var lastBackAt by remember { mutableLongStateOf(0L) }
     val keyShortcuts = Modifier.tvRelease(model.playback,enabled=inline && !player) {
         model.returnToPlayer()
     }.onPreviewKeyEvent {
-        if (it.type != KeyEventType.KeyDown || player) false else when {
-            layout.tv && model.screen == Screen.Search && it.key in listOf(Key.Search,Key.Escape) -> false
-            (it.isCtrlPressed && it.key in listOf(Key.K, Key.F)) || it.key == Key.Search -> { model.go(Screen.Search); true }
+        if (player) return@onPreviewKeyEvent false
+        if (it.key == Key.Search) {
+            if (layout.tv && model.screen == Screen.Search) return@onPreviewKeyEvent false
+            if (it.type == KeyEventType.KeyUp) model.go(Screen.Search)
+            return@onPreviewKeyEvent true
+        }
+        if (it.type != KeyEventType.KeyDown) false else when {
+            layout.tv && model.screen == Screen.Search && it.key == Key.Escape -> false
+            it.isCtrlPressed && it.key in listOf(Key.K, Key.F) -> { model.go(Screen.Search); true }
             it.key == Key.F5 && model.screen == Screen.Home -> { model.load(); true }
-            it.key == Key.Escape -> model.back()
+            it.key == Key.Escape -> {
+                if (layout.tv && atRoot && model.screen == Screen.Home) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastBackAt < 2000L) false
+                    else { lastBackAt = now; model.alert("再按一次返回键退出"); true }
+                } else model.back()
+            }
             else -> false
         }
     }
@@ -231,6 +243,11 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
             }
             seek.animateTo(destination)
         }
+    }
+    androidx.activity.compose.BackHandler(enabled = layout.tv && atRoot && model.screen == Screen.Home && !model.picker && !player) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastBackAt < 2000L) activity.finish()
+        else { lastBackAt = now; model.alert("再按一次返回键退出") }
     }
     PredictiveBackHandler(!player && (model.stack.size > 1 || model.root != Screen.Home || model.picker)) { progress ->
         activity.onInteractionStart?.invoke()
@@ -556,7 +573,7 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                 model.pendingShare = ""
                 model.promptStream = false
             }
-        } else if (model.promptStream || MagnetStream.isMagnet(model.pendingShare)) OpenStream(model, model.pendingShare)
+        } else if (model.promptStream || MagnetStream.isTorrentOrMagnet(model.pendingShare)) OpenStream(model, model.pendingShare)
         else if (model.pendingShare.isNotBlank()) {
             val raw = model.pendingShare
             val isMedia = raw.mediaUrl()

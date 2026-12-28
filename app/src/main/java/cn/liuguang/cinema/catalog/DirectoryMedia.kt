@@ -18,7 +18,8 @@ internal object DirectoryMedia {
     }
 
     private val interval = Regex("""(?i)bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19}|\*)""")
-    private val streamTypes = setOf("application/octet-stream","application/mp4","application/ogg","application/webm")
+    private val streamTypes = setOf("application/octet-stream","application/mp4","application/ogg","application/webm",
+        "binary/octet-stream","application/force-download")
     private val framingHeaders = setOf("content-length","content-range","content-type","transfer-encoding","content-encoding")
     private val flvTypes = setOf(LiveFlv.MIME,"video/flv","application/x-flv")
 
@@ -53,7 +54,9 @@ internal object DirectoryMedia {
             val requested = request?.let { CloudRangeRequest.parse(it) } ?: return false
             if (total != null) {
                 val exact = requested.resolve(total) ?: return false
-                return exact.first == start && exact.length == bytes
+                if (exact.first == start && exact.length == bytes) return true
+                // RFC 9110: allow a shorter 206 prefix for an open-ended bytes=start- request.
+                return requested.last == null && start == requested.first && bytes > 0 && start + bytes <= total
             }
             // A suffix cannot be located without a known complete length.
             return requested.first == start && (requested.last == null || requested.last == start + (bytes - 1))

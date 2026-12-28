@@ -95,6 +95,7 @@ internal class EpisodeOrders(private val vault: Vault) {
     }
 
     fun save(film: Film, index: Int, code: String?) {
+        if (vault.flag("private")) return
         vault.update(ORDER_KEY) { it.recordOrder(film,index,code) }
     }
 }

@@ -81,19 +81,21 @@ class Catalog(context: Context, private val store: Vault) {
                                                       expected: Long, expectedAccess: Long): Int {
         val currentRepo = entries.value.firstOrNull { it.origin == repo.origin }
             ?: throw UserProblem("仓库已变化，请重新打开")
+        val canonicalSource = currentRepo.sites.firstOrNull()?.source ?: currentRepo.origin
         val eligible = currentRepo.sites.filter { SiteAccounts.eligible(it) }
         val digests = eligible.mapNotNull { candidate ->
             siteGrant(candidate)?.let { candidate.hash to it }
         }.toMap()
-        val count = siteAccounts.configureRepository(currentRepo.origin,eligible,digests,login,shared,expected,expectedAccess)
+        val count = siteAccounts.configureRepository(canonicalSource,eligible,digests,login,shared,expected,expectedAccess)
         accountChanged(login)
         return count
     }
 
     @Synchronized internal fun detachRepositoryAccount(repo: Repository, login: LoginSite, expectedAccess: Long) {
         val currentRepo = entries.value.firstOrNull { it.origin == repo.origin } ?: repo
-        siteAccounts.detachRepository(currentRepo.origin,currentRepo.sites,login,expectedAccess)
-        DirectoryNativeCredentials.clearProvider(store, currentRepo.origin, login)
+        val canonicalSource = currentRepo.sites.firstOrNull()?.source ?: currentRepo.origin
+        siteAccounts.detachRepository(canonicalSource,currentRepo.sites,login,expectedAccess)
+        DirectoryNativeCredentials.clearProvider(store, canonicalSource, login)
         accountChanged(login)
     }
 
@@ -361,8 +363,9 @@ class Catalog(context: Context, private val store: Vault) {
         val site = find(hash) ?: return null
         if (!authorized(site) || !site.requiresDirectory) return ProxyReply(403, "text/plain; charset=utf-8", body = "Forbidden".toByteArray())
         val clean = LinkedHashMap<String, String>(params.filterKeys { it != "site" })
-        for (name in listOf("range", "user-agent", "referer", "accept")) {
-            requestHeaders[name]?.takeIf { it.length <= 2048 && it.none(Char::isISOControl) }?.let {
+        val headerMap = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER).apply { putAll(requestHeaders) }
+        for (name in listOf("range", "user-agent", "referer", "origin", "if-range", "accept")) {
+            headerMap[name]?.takeIf { it.length <= 2048 && it.none(Char::isISOControl) }?.let {
                 clean.putIfAbsent(name, it)
             }
         }
@@ -570,7 +573,9 @@ class Catalog(context: Context, private val store: Vault) {
             current.sites.forEach {
                 store.put("share." + it.hash, null)
             }
-            DirectoryNativeCredentials.clearRepository(store, current.origin)
+            val canonicalSource = current.sites.firstOrNull()?.source ?: current.origin
+            DirectoryNativeCredentials.clearRepository(store, canonicalSource)
+            if (canonicalSource != current.origin) DirectoryNativeCredentials.clearRepository(store, current.origin)
             replace(entries.value.filterNot { it.origin == repository.origin })
         }
     }

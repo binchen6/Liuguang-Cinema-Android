@@ -36,7 +36,8 @@ internal object LocalRepositoryStorage {
 
     private val allowedExtensions = setOf(
         "json", "txt", "conf", "js", "mjs", "py", "jar",
-        "png", "jpg", "jpeg", "webp", "gif", "ico",
+        "png", "jpg", "jpeg", "webp", "gif", "ico", "svg",
+        "html", "css", "ts", "m4s", "key",
         "m3u", "m3u8", "xml", "md", "php", "gz",
         "bin", "dat", "db", "so", "dex", "pem", "crt"
     )
@@ -212,16 +213,22 @@ internal object LocalRepositoryStorage {
             for (i in searchLen - 22 downTo 0) {
                 if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4b.toByte() &&
                     tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()) {
-                    eocd = i
-                    break
+                    val commentLen = (tail[i + 20].toInt() and 0xFF) or ((tail[i + 21].toInt() and 0xFF) shl 8)
+                    if (i + 22 + commentLen == searchLen) {
+                        eocd = i
+                        break
+                    }
                 }
             }
-            if (eocd < 0) return false
+            if (eocd < 0) return true
             val eocdBuf = ByteBuffer.wrap(tail, eocd, 22).slice().order(ByteOrder.LITTLE_ENDIAN)
+            val diskNum = eocdBuf.getShort(4).toInt() and 0xFFFF
             val totalEntries = eocdBuf.getShort(10).toInt() and 0xFFFF
             val cdSize = eocdBuf.getInt(12).toLong() and 0xFFFFFFFFL
             val cdOffset = eocdBuf.getInt(16).toLong() and 0xFFFFFFFFL
-            if (cdOffset + cdSize > size || cdSize > 16L * 1024 * 1024 || totalEntries > 16_384) return false
+            // Fail-closed on ZIP64 markers, multi-disk archives, or out-of-bounds/oversized central directories.
+            if (diskNum != 0 || totalEntries == 0xFFFF || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL ||
+                cdOffset + cdSize > size || cdSize > 16L * 1024 * 1024 || totalEntries > 16_384) return true
             val cd = ByteArray(cdSize.toInt())
             raf.seek(cdOffset)
             raf.readFully(cd)
@@ -229,16 +236,19 @@ internal object LocalRepositoryStorage {
             var pos = 0
             var parsed = 0
             while (pos + 46 <= cd.size && parsed < totalEntries) {
-                if (buf.getInt(pos) != 0x02014b50) break
+                if (buf.getInt(pos) != 0x02014b50) return true
                 val extAttr = buf.getInt(pos + 38)
                 val unixMode = (extAttr ushr 16) and 0xF000
                 if (unixMode == 0xA000) return true
                 val nameLen = buf.getShort(pos + 28).toInt() and 0xFFFF
                 val extraLen = buf.getShort(pos + 30).toInt() and 0xFFFF
                 val commentLen = buf.getShort(pos + 32).toInt() and 0xFFFF
-                pos += 46 + nameLen + extraLen + commentLen
+                val nextPos = pos + 46 + nameLen + extraLen + commentLen
+                if (nextPos > cd.size) return true
+                pos = nextPos
                 parsed++
             }
+            if (parsed != totalEntries) return true
         }
         return false
     }
@@ -310,8 +320,10 @@ internal object LocalRepositoryStorage {
         var totalBytes = 0L
         ZipFile(zipFile, charset).use { archive ->
             val entries = archive.entries()
+            var totalEntries = 0
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
+                if (++totalEntries > 16_384) throw UserProblem("本地仓库条目数量超过上限")
                 val rawName = entry.name
                 if (rawName.contains('\uFFFD')) throw IllegalArgumentException("Unmappable entry name")
                 if (entry.isDirectory || rawName.endsWith('/') || rawName.endsWith('\\')) continue
@@ -370,6 +382,7 @@ internal object LocalRepositoryStorage {
             )
             var fileCount = 0
             var totalBytes = 0L
+            val seenTree = HashSet<String>()
             val buf = ByteArray(64 * 1024)
             while (queue.isNotEmpty()) {
                 val current = queue.removeFirst()
@@ -391,7 +404,9 @@ internal object LocalRepositoryStorage {
                         if (++fileCount > MAX_FILES) throw UserProblem("本地仓库文件数量超过上限（$MAX_FILES）")
                         if (size > MAX_SINGLE_FILE) throw UserProblem("本地仓库包含超过 64 MiB 的单文件：$rel")
                         val target = File(rootCanonical, rel)
-                        if (!target.canonicalFile.path.startsWith(rootPrefix)) continue
+                        if (hasSymlinkUpTo(target, rootCanonical) || !target.canonicalFile.path.startsWith(rootPrefix)) continue
+                        if (!seenTree.add(target.canonicalFile.path.lowercase(Locale.ROOT)))
+                            throw UserProblem("本地仓库包含重复路径：$rel")
                         target.parentFile?.mkdirs()
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
                         var entryBytes = 0L
@@ -483,9 +498,9 @@ internal object LocalRepositoryStorage {
             !trimmed.startsWith("file:///sdcard/", true)) {
             val baseOnly = trimmed.substringBefore(';').substringBefore('|')
             val existing = fileFromUri(baseOnly)
-            if (existing != null) {
+            if (existing != null && !hasSymlinkUpTo(existing, rootCanonical)) {
                 val canon = runCatching { existing.canonicalFile }.getOrNull()
-                if (canon != null && canon.path.startsWith(rootPrefix) && canon.isFile && !hasSymlinkUpTo(existing, rootCanonical)) {
+                if (canon != null && canon.path.startsWith(rootPrefix) && canon.isFile) {
                     return trimmed
                 }
             }
@@ -501,8 +516,9 @@ internal object LocalRepositoryStorage {
             if (clean.isEmpty() || ':' in clean || '\u0000' in clean ||
                 clean.split('/').any { it == ".." }) return null
             val target = File(base, clean)
+            if (hasSymlinkUpTo(target, rootCanonical)) return null
             val canon = runCatching { target.canonicalFile }.getOrNull() ?: return null
-            if (!canon.path.startsWith(rootPrefix) || !canon.isFile || hasSymlinkUpTo(target, rootCanonical)) return null
+            if (!canon.path.startsWith(rootPrefix) || !canon.isFile) return null
             return canon.toURI().toASCIIString() + suffix
         }
 

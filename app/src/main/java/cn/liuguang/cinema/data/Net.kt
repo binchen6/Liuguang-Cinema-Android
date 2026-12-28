@@ -175,6 +175,7 @@ object Net {
                 publicOnly && allowAnyPort -> publicEndpointClient
                 publicOnly && singleAttempt -> noRetryPublic
                 publicOnly -> publicClient
+                singleAttempt -> noRetry
                 else -> base
             }.newCall(request)
             call.timeout().timeout(timeoutSeconds.coerceIn(1, 600), TimeUnit.SECONDS)

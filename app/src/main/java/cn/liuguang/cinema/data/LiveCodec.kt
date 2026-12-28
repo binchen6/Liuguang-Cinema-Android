@@ -90,7 +90,7 @@ object LiveCodec {
             val safe = listing.channels.mapNotNull { channel ->
                 val urls = channel.urls.filter { Net.isPublicWeb(it) }
                 if (urls.isEmpty()) null else channel.copy(urls = urls, logo = channel.logo.takeIf(Net::isPublicWeb).orEmpty(),
-                    lineNames = channel.lineNames.filterKeys { it in urls }, userAgent = "", fromPeer = true)
+                    lineNames = channel.lineNames.filterKeys { it in urls }, userAgent = "", referer = "", origin = "", fromPeer = true)
             }
             if (safe.isEmpty()) throw UserProblem("列表里没有公开的直播地址")
             listing.copy(channels = safe,guide = listing.guide.takeIf(Net::isPublicWeb).orEmpty())
@@ -187,13 +187,6 @@ object LiveCodec {
         }
         return index
     }
-    suspend fun guideFrom(url: String, fromPeer: Boolean = false): List<Programme> = withContext(Dispatchers.IO) {
-        if (url.hasSiteMarker()) throw UserProblem("节目单地址无效，请检查链接")
-        val bytes = Net.read(url, limit = 16 * 1024 * 1024,publicOnly = fromPeer).bytes
-        val raw = if (bytes.size > 2 && bytes[0] == 31.toByte() && bytes[1] == 0x8b.toByte())
-            GZIPInputStream(bytes.inputStream()).use { it.bounded(32 * 1024 * 1024) } else bytes
-        guide(String(raw, Charsets.UTF_8))
-    }
     suspend fun guideIndexFrom(url: String, fromPeer: Boolean = false, bypassCache: Boolean = false): Map<String, List<Programme>> = withContext(Dispatchers.IO) {
         if (url.hasSiteMarker()) throw UserProblem("节目单地址无效，请检查链接")
         val now = System.nanoTime() / 1_000_000L
@@ -237,7 +230,11 @@ object LiveCodec {
         val safeIndex = index.coerceIn(0, (channel.urls.size - 1).coerceAtLeast(0))
         val film = Film("live", channel.key, channel.name, channel.logo, remark = channel.group, publicOnly = channel.fromPeer, lines =
             channel.urls.mapIndexed { i, url -> Line(channel.lineName(i), listOf(Episode(channel.name, url))) })
-        val headers = if (!channel.fromPeer && channel.userAgent.isNotBlank()) mapOf("User-Agent" to channel.userAgent) else emptyMap()
+        val headers = if (!channel.fromPeer) buildMap {
+            if (channel.userAgent.isNotBlank()) put("User-Agent", channel.userAgent)
+            if (channel.referer.isNotBlank()) put("Referer", channel.referer)
+            if (channel.origin.isNotBlank()) put("Origin", channel.origin)
+        } else emptyMap()
         return Playback(film, line = safeIndex, live = true, headers = headers, publicOnly = channel.fromPeer, broadcast = broadcast, stationIndex = broadcast?.stations?.indexOf(channel) ?: -1)
     }
     fun tune(current: Playback, target: Int): Playback? {

@@ -57,7 +57,7 @@ import cn.liuguang.cinema.data.*
             }
             if (site != null) CatalogTabs(model,showFilter = !split) {
                 if(!roomy) Tool(Icons.Outlined.Refresh,"刷新片单") { model.load() }
-                LayoutSelector(view) { view = it; model.store.put("catalogLayout.tablet."+site.hash,it.name) }
+                LayoutSelector(view) { view = it; if (!model.store.flag("private")) model.store.put("catalogLayout.tablet."+site.hash,it.name) }
             }
             if (page.loading && !page.more) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (site == null) {

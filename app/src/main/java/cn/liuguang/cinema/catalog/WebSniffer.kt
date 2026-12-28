@@ -74,19 +74,24 @@ object WebSniffer {
 
     private fun String.toHttpUrlHost(): Boolean = startsWith("www.") || contains('.')
 
+    private val safeSniffHeaderNames = setOf("referer", "origin", "user-agent", "accept")
+    private fun compileLinearRegex(pattern: String): com.google.re2j.Pattern? =
+        if (pattern.length !in 1..512) null
+        else runCatching { com.google.re2j.Pattern.compile(pattern, com.google.re2j.Pattern.CASE_INSENSITIVE) }.getOrNull()
     private fun SniffRule.applies(host: String) = hosts.isEmpty() || hosts.any { hostMatches(host,it) }
     private fun List<String>.matchesUrl(url: String) = any { pattern ->
-        runCatching { Regex(pattern,RegexOption.IGNORE_CASE).containsMatchIn(url) }.getOrDefault(false)
+        compileLinearRegex(pattern)?.matcher(url)?.find() == true
     }
     private fun excluded(url: String,rules: List<SniffRule>): Boolean {
         val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
         return rules.any { it.exclude.isNotEmpty() && it.applies(host) && it.exclude.matchesUrl(url) }
     }
+    private fun matchesSniffRuleRegex(url: String, pageHost: String, rules: List<SniffRule>): Boolean =
+        rules.any { it.applies(pageHost) && it.regex.isNotEmpty() && !it.exclude.matchesUrl(url) && it.regex.matchesUrl(url) }
 
     fun matchingRule(url: String,rules: List<SniffRule>): SniffRule? {
         val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
-        return rules.firstOrNull { it.applies(host) && !it.exclude.matchesUrl(url) &&
-            (it.regex.isEmpty() || it.regex.matchesUrl(url)) }
+        return rules.firstOrNull { it.applies(host) && !it.exclude.matchesUrl(url) }
     }
 
     fun shouldSniff(url: String,rules: List<SniffRule>,explicit: Boolean = false): Boolean {
@@ -313,6 +318,18 @@ object WebSniffer {
         return raw
     }
 
+    private fun looksLikeMediaBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        if (bytes.size >= 12 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+            bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()) return true // MP4/MOV/M4V
+        if (bytes[0] == 'F'.code.toByte() && bytes[1] == 'L'.code.toByte() &&
+            bytes[2] == 'V'.code.toByte() && bytes[3] == 1.toByte()) return true // FLV
+        if (bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+            bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()) return true // MKV/WebM
+        if (bytes.size >= 377 && bytes[0] == 0x47.toByte() && bytes[188] == 0x47.toByte() && bytes[376] == 0x47.toByte()) return true // MPEG-TS
+        return false
+    }
+
     private suspend fun fastProbe(url: String, headers: Map<String, String>, publicOnly: Boolean): Sniffed? {
         if (!Net.isPublicEndpoint(url)) return null
         return try {
@@ -321,12 +338,14 @@ object WebSniffer {
                 if (keys.none { it.equals("Range", true) }) put("Range", "bytes=0-65535")
             }
             val resp = Net.exchange(url, "GET", probeHeaders, null, 65536, publicOnly = publicOnly,
-                timeoutSeconds = 3, follow = true, singleAttempt = true, allowAnyPort = true)
+                timeoutSeconds = 2, follow = true, singleAttempt = true, allowAnyPort = true)
             if (resp.code !in 200..299) return null
             val type = resp.headers["Content-Type"].orEmpty().lowercase()
             val head = String(resp.bytes, 0, minOf(resp.bytes.size, 256), Charsets.ISO_8859_1).trimStart()
-            val direct = type.startsWith("video/") || type.contains("mpegurl") || type.contains("dash+xml") ||
-                head.startsWith("#EXTM3U") || head.startsWith("<MPD", true) || head.contains("<MPD ", true)
+            val direct = type.startsWith("video/") || type.startsWith("audio/") ||
+                type.contains("mpegurl") || type.contains("dash+xml") ||
+                head.startsWith("#EXTM3U") || head.startsWith("<MPD", true) || head.contains("<MPD ", true) ||
+                looksLikeMediaBytes(resp.bytes)
             if (!direct) return null
             val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty()
             Sniffed(resp.url.takeIf(String::web) ?: url, headers, ua)
@@ -399,13 +418,40 @@ object WebSniffer {
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.loadsImagesAutomatically = false
+                    runCatching { android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(view, false) }
                     val userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
                     if (!userAgent.isNullOrBlank()) settings.userAgentString = userAgent
                     val effectiveAgent = settings.userAgentString.orEmpty()
+                    val pageHost = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
                     fun allowed(candidate: String) = if (publicOnly) Net.isPublicEndpoint(candidate) else candidate.web()
-                    fun offer(candidate: String) {
-                        if (done.get() || !isMediaUrl(candidate) || !allowed(candidate) || excluded(candidate,rules)) return
-                        finish(Sniffed(candidate, headers, effectiveAgent))
+                    fun mergedHeaders(extra: Map<String, String>?): Map<String, String> {
+                        if (extra.isNullOrEmpty()) return headers
+                        val out = LinkedHashMap<String, String>(headers)
+                        for ((k, v) in extra) {
+                            if (k.lowercase() in safeSniffHeaderNames && v.length in 1..4096 &&
+                                v.none { it.isISOControl() } && !v.hasSiteMarker()) {
+                                out.keys.firstOrNull { it.equals(k, true) }?.let(out::remove)
+                                out[k] = v
+                            }
+                        }
+                        return out
+                    }
+                    fun offer(candidate: String, extraHeaders: Map<String, String>? = null, byRule: Boolean = false) {
+                        if (done.get() || !allowed(candidate) || excluded(candidate, rules)) return
+                        if (!byRule && !isMediaUrl(candidate)) return
+                        val finalHeaders = mergedHeaders(extraHeaders)
+                        val ua = finalHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty()
+                            .ifBlank { effectiveAgent }
+                        finish(Sniffed(candidate, finalHeaders, ua))
+                    }
+                    view.setDownloadListener { downloadUrl, userAgentHint, _, mimetype, _ ->
+                        val lowerMime = mimetype.orEmpty().lowercase()
+                        if (isMediaUrl(downloadUrl) || lowerMime.startsWith("video/") ||
+                            lowerMime.startsWith("audio/") || lowerMime.contains("mpegurl") ||
+                            lowerMime.contains("dash+xml")) {
+                            val extra = if (!userAgentHint.isNullOrBlank()) mapOf("User-Agent" to userAgentHint) else null
+                            offer(downloadUrl, extra, byRule = true)
+                        }
                     }
                     view.webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
@@ -415,7 +461,13 @@ object WebSniffer {
                                 observe(WebMediaObserver.Event.Blocked)
                                 return android.webkit.WebResourceResponse("text/plain","UTF-8",null)
                             }
-                            if (request.method == "GET" && !request.isForMainFrame) offer(candidate)
+                            if (request.method == "GET") {
+                                val ruleHit = matchesSniffRuleRegex(candidate, pageHost, rules)
+                                if (ruleHit || (!request.isForMainFrame && isMediaUrl(candidate)) ||
+                                    (request.isForMainFrame && isMediaUrl(candidate))) {
+                                    offer(candidate, request.requestHeaders, byRule = ruleHit)
+                                }
+                            }
                             return null
                         }
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -450,7 +502,19 @@ object WebSniffer {
                                 val target = try { pageMedia(view,base,rules,publicOnly,loading,observer) }
                                     catch (e: CancellationException) { throw e }
                                     catch (_: Exception) { observe(WebMediaObserver.Event.Failed); null }
-                                if (target!=null || !loading) finish(target?.let { Sniffed(it,headers,effectiveAgent) })
+                                if (target != null) {
+                                    finish(Sniffed(target, headers, effectiveAgent))
+                                } else if (!loading) {
+                                    // Allow async XHR / iframe player bootstrap to fire intercepted requests
+                                    // before tearing down the headless WebView.
+                                    delay(3_500L)
+                                    if (!done.get()) {
+                                        val late = try { pageMedia(view, base, rules, publicOnly, loading = false, observer) }
+                                            catch (e: CancellationException) { throw e }
+                                            catch (_: Exception) { null }
+                                        finish(late?.let { Sniffed(it, headers, effectiveAgent) })
+                                    }
+                                }
                             }
                         }
 

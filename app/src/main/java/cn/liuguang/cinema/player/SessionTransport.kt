@@ -20,6 +20,12 @@ internal class SessionTransport(player: Player, private val host: PlaybackServic
                 Player.COMMAND_SEEK_TO_PREVIOUS,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
         if (host.canAdvance(1)) commands.addAll(Player.COMMAND_SEEK_TO_NEXT,Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
         if (host.canAdvance(-1)) commands.addAll(Player.COMMAND_SEEK_TO_PREVIOUS,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        if (host.rangeRestricted) commands.removeAll(
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+            Player.COMMAND_SEEK_BACK,
+            Player.COMMAND_SEEK_FORWARD
+        )
         return state.buildUpon().setAvailableCommands(commands.build()).build()
     }
 
@@ -28,6 +34,7 @@ internal class SessionTransport(player: Player, private val host: PlaybackServic
             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> host.skipFromController(1)
             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> host.skipFromController(-1)
             else -> {
+                if (host.rangeRestricted) return Futures.immediateVoidFuture()
                 val active = host.player
                 val target = when (seekCommand) {
                     Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM -> positionMs

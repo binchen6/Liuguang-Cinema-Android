@@ -34,25 +34,44 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** Bounded in-memory LRU cache for verified cloud range chunks within one route. */
-internal class CloudBlockCache(private val maxBytes: Int = 8 * 1024 * 1024) {
-    private class Entry(val last: Long, val validator: String?, val data: ByteArray)
+/** Bounded in-memory LRU cache for verified cloud range chunks within one route.
+ * Supports overlapping sub-range hits so varying adaptive chunk sizes still hit. */
+internal class CloudBlockCache(private val maxBytes: Int = 4 * 1024 * 1024) {
+    private class Entry(val first: Long, val last: Long, val validator: String?, val data: ByteArray)
     private val entries = LinkedHashMap<Long, Entry>(16, 0.75f, true)
     private var totalBytes = 0
     private var lastValidator: String? = null
 
     @Synchronized fun get(first: Long, last: Long, validator: String?): ByteArray? {
+        if (last < first) return null
         if (validator != null && lastValidator != null && validator != lastValidator) {
             clear()
             return null
         }
-        val entry = entries[first] ?: return null
-        if (entry.last != last || entry.validator != validator) return null
-        return entry.data
+        val exact = entries[first]
+        if (exact != null && exact.validator == validator) {
+            if (exact.last == last) return exact.data
+            if (exact.last > last) {
+                val len = (last - first + 1).toInt()
+                return exact.data.copyOfRange(0, len)
+            }
+        }
+        // Fallback: serve overlapping prefix from any cached block covering [first..].
+        for (entry in entries.values) {
+            if (entry.validator == validator && entry.first <= first && first <= entry.last) {
+                val offset = (first - entry.first).toInt()
+                val available = entry.data.size - offset
+                val wanted = (last - first + 1).toInt()
+                if (available <= 0) continue
+                val take = minOf(available, wanted)
+                return entry.data.copyOfRange(offset, offset + take)
+            }
+        }
+        return null
     }
 
     @Synchronized fun put(first: Long, last: Long, validator: String?, data: ByteArray) {
-        if (data.isEmpty() || data.size > maxBytes || data.size > 2 * 1024 * 1024) return
+        if (data.isEmpty() || data.size > maxBytes || data.size > 1024 * 1024) return
         if (validator != null && lastValidator != null && validator != lastValidator) clear()
         if (validator != null) lastValidator = validator
         entries.remove(first)?.let { totalBytes -= it.data.size }
@@ -62,7 +81,7 @@ internal class CloudBlockCache(private val maxBytes: Int = 8 * 1024 * 1024) {
             totalBytes -= oldest.value.data.size
             iterator.remove()
         }
-        entries[first] = Entry(last, validator, data)
+        entries[first] = Entry(first, last, validator, data)
         totalBytes += data.size
     }
 
@@ -94,12 +113,14 @@ internal class CloudRangeProxy {
         private val chunks = pool("chunk",CloudSettings.MAX_THREADS)
     }
 
+    private class UpstreamStatusException(val code: Int) : IOException("Upstream HTTP $code")
     private class Route(
         val request: Request,
         val client: OkHttpClient,
         val threads: Int,
         val chunkBytes: Int,
-        val dav: Boolean
+        val dav: Boolean,
+        val isBaidu: Boolean
     ) {
         val blockCache = CloudBlockCache()
         @Volatile var window = 0
@@ -152,7 +173,7 @@ internal class CloudRangeProxy {
             val request = route.request.newBuilder().apply {
                 if (range != null) {
                     header("Range",range)
-                    route.probe?.validator?.let { header("If-Range",it) }
+                    if (!route.isBaidu) route.probe?.validator?.let { header("If-Range",it) }
                 }
             }.build()
             val call = route.client.newCall(request)
@@ -279,7 +300,9 @@ internal class CloudRangeProxy {
             oldest?.blockCache?.clear()
             active.filter { it.route === oldest }.forEach { it.cancel() }
         }
-        routes[token] = Route(request,client,config.connections,chunkBytes,davRoot.isNotEmpty())
+        val isBaidu = origin.host.endsWith("baidu.com", true) || origin.host.endsWith("baidupcs.com", true)
+        val effectiveThreads = if (isBaidu) minOf(config.connections, 2) else config.connections
+        routes[token] = Route(request,client,effectiveThreads,chunkBytes,davRoot.isNotEmpty(),isBaidu)
         val ext = extractExtension(hintName).ifEmpty { extractExtension(request.url.encodedPath) }
         val suffix = if (ext.isNotEmpty()) "/media.$ext" else ""
         return "http://127.0.0.1:$port/cloud/$token$suffix"
@@ -367,6 +390,7 @@ internal class CloudRangeProxy {
                         }
                         Probe(response.identityLength(),type,false,etag,modified)
                     }
+                    401, 403, 404, 410 -> throw UpstreamStatusException(response.code)
                     else -> throw ProtocolException("Probe failed")
                 }
             }
@@ -377,6 +401,8 @@ internal class CloudRangeProxy {
                 if (callback != null) runCatching { callback(route.request.url.toString()) }
             }
             probe
+        } catch (e: UpstreamStatusException) {
+            throw e
         } catch (e: IOException) {
             transfer.checkActive()
             // A failed probe does not authorize splicing. Give this GET one direct attempt.
@@ -395,8 +421,11 @@ internal class CloudRangeProxy {
                 200 -> "OK"
                 206 -> "Partial Content"
                 400 -> "Bad Request"
+                401 -> "Unauthorized"
+                403 -> "Forbidden"
                 404 -> "Not Found"
                 405 -> "Method Not Allowed"
+                410 -> "Gone"
                 416 -> "Range Not Satisfiable"
                 502 -> "Bad Gateway"
                 else -> "Upstream Error"
@@ -545,6 +574,8 @@ internal class CloudRangeProxy {
                 }
             }
             direct(transfer,route,info,range,if (reply.committed) target?.header else request.range,reply)
+        } catch (e: UpstreamStatusException) {
+            if (!transfer.cancelled) reply.error(e.code)
         } catch (_: IOException) {
             if (!transfer.cancelled) reply.error(502)
         }
@@ -611,13 +642,20 @@ internal class CloudRangeProxy {
                             transfer.checkActive()
                             val start = System.nanoTime()
                             call.execute().use { response ->
+                                if (response.code in setOf(401, 403, 404, 410)) {
+                                    throw UpstreamStatusException(response.code)
+                                }
                                 if (CloudByteRange.from(response) != part) throw ProtocolException("Mismatched media range")
                                 info.verify(response,part.total)
                                 response.body!!.byteStream().readCloudChunk(buffer,length)
                             }
                             if (length >= 192 * 1024 && !transfer.cancelled) {
                                 val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-                                route.adaptiveSize = DavTransport.nextSize(length,elapsed,route.chunkBytes)
+                                val sample = DavTransport.nextSize(length,elapsed,route.chunkBytes)
+                                synchronized(route) {
+                                    route.adaptiveSize = if (sample >= route.adaptiveSize) sample
+                                    else ((route.adaptiveSize + sample) / 2).coerceIn(192 * 1024, route.chunkBytes)
+                                }
                             }
                         }
                     } catch (_: RejectedExecutionException) {
@@ -647,7 +685,7 @@ internal class CloudRangeProxy {
                 transfer.release(first.call)
                 transfer.release(first.future)
                 transfer.checkActive()
-                if (first.length <= 2 * 1024 * 1024 && (info.validator != null || !route.dav)) {
+                if (first.length <= 1024 * 1024 && (info.validator != null || !route.dav)) {
                     route.blockCache.put(first.firstByte, first.lastByte, info.validator, first.buffer.copyOf(first.length))
                 }
                 if (!reply.committed) reply.start(if (partial) 206 else 200,info.type,target.length,true,

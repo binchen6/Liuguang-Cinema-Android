@@ -101,7 +101,7 @@ internal class WorkChoices(val name:String) {
     fun apply(id:String, record:ChoiceRecord):Boolean {
         if (!id.startsWith(prefix) || !LinkedChoices.dynamic(id) || !LinkedChoices.valid(id,record.value)) return false
         val existing=records[id]
-        if (existing!=null && (existing.at>record.at || existing==record)) return false
+        if (existing!=null && (existing.at>record.at || existing==record || existing.at==record.at && existing.value>=record.value)) return false
         val k=key(id)
         if (record.value==LinkedChoices.RESET) local.remove(k)
         else {

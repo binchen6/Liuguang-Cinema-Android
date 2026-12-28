@@ -55,10 +55,14 @@ internal class DirectoryPackage private constructor(val address: String, val dig
                     var left = 192 * 1024 * 1024
                     val buffer = ByteArray(16384)
                     val names = hashSetOf<String>()
+                    val lowerMeta = hashSetOf<String>()
                     while (true) {
                         val entry = archive.nextEntry ?: break
-                        if (++entries > 12000 || !names.add(entry.name) || entry.name.startsWith('/') || entry.name.length > 512 ||
-                            ".." in entry.name.split('/') || '\\' in entry.name) throw UserProblem("组件的文件结构异常")
+                        val name = entry.name
+                        val isMeta = name.startsWith("META-INF/", true) || (name.startsWith("classes", true) && name.endsWith(".dex", true) && '/' !in name)
+                        if (++entries > 12000 || !names.add(name) || (isMeta && !lowerMeta.add(name.lowercase())) ||
+                            name.startsWith('/') || name.length > 512 ||
+                            ".." in name.split('/') || '\\' in name) throw UserProblem("组件的文件结构异常")
                         var size = 0
                         while (true) {
                             val count = archive.read(buffer)
@@ -83,11 +87,14 @@ internal class DirectoryPackage private constructor(val address: String, val dig
                 var entries = 0
                 var unpacked = 0L
                 val names = hashSetOf<String>()
+                val lowerMeta = hashSetOf<String>()
                 val all = zip.entries()
                 while (all.hasMoreElements()) {
                     val entry = all.nextElement()
                     val name = entry.name
-                    if (++entries > 12000 || !names.add(name) || name.startsWith('/') || name.length > 512 ||
+                    val isMeta = name.startsWith("META-INF/", true) || (name.startsWith("classes", true) && name.endsWith(".dex", true) && '/' !in name)
+                    if (++entries > 12000 || !names.add(name) || (isMeta && !lowerMeta.add(name.lowercase())) ||
+                        name.startsWith('/') || name.length > 512 ||
                         ".." in name.split('/') || '\\' in name) throw UserProblem("组件的文件结构异常")
                     val size = entry.size
                     if (size < 0) throw java.io.IOException("Unknown entry size")
@@ -106,17 +113,49 @@ internal class DirectoryPackage private constructor(val address: String, val dig
         /** Finds the PK\x03\x04 ZIP header offset, supporting standard JARs and image-prefixed TVBox JARs. */
         fun zipOffset(bytes: ByteArray): Int {
             if (bytes.size < 8) return -1
-            if (bytes[0] == 80.toByte() && bytes[1] == 75.toByte() && bytes[2] == 3.toByte() && bytes[3] == 4.toByte()) return 0
-            // Allow PNG (89 50 4E 47) or JPEG (FF D8) disguised TVBox JARs up to 2 MiB prefix.
+            if (isLocalZipHeader(bytes, 0)) return 0
+            // Allow PNG, JPEG, GIF, WebP, or BMP disguised TVBox JARs up to 2 MiB prefix.
             val isPng = bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
             val isJpeg = bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
-            if (!isPng && !isJpeg) return -1
+            val isGif = bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte()
+            val isWebp = bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
+                bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() && bytes[8] == 0x57.toByte() &&
+                bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+            val isBmp = bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte()
+            if (!isPng && !isJpeg && !isGif && !isWebp && !isBmp) return -1
             val limit = minOf(bytes.size - 4, 2 * 1024 * 1024)
+            // Prefer exact EOCD calculation so embedded PK\x03\x04 bytes inside image metadata cannot spoof the start.
+            eocdZipStart(bytes, limit)?.let { return it }
             for (i in 4..limit) {
-                if (bytes[i] == 80.toByte() && bytes[i + 1] == 75.toByte() && bytes[i + 2] == 3.toByte() && bytes[i + 3] == 4.toByte())
-                    return i
+                if (isLocalZipHeader(bytes, i)) return i
             }
             return -1
+        }
+        private fun isLocalZipHeader(bytes: ByteArray, index: Int): Boolean =
+            index >= 0 && index + 3 < bytes.size &&
+                bytes[index] == 80.toByte() && bytes[index + 1] == 75.toByte() &&
+                bytes[index + 2] == 3.toByte() && bytes[index + 3] == 4.toByte()
+        private fun u32le(bytes: ByteArray, offset: Int): Long =
+            (bytes[offset].toLong() and 0xFF) or
+                ((bytes[offset + 1].toLong() and 0xFF) shl 8) or
+                ((bytes[offset + 2].toLong() and 0xFF) shl 16) or
+                ((bytes[offset + 3].toLong() and 0xFF) shl 24)
+        private fun eocdZipStart(bytes: ByteArray, maxStart: Int): Int? {
+            if (bytes.size < 22) return null
+            val minEocd = maxOf(0, bytes.size - 65557)
+            for (eocd in bytes.size - 22 downTo minEocd) {
+                if (bytes[eocd] == 80.toByte() && bytes[eocd + 1] == 75.toByte() &&
+                    bytes[eocd + 2] == 5.toByte() && bytes[eocd + 3] == 6.toByte()) {
+                    val commentLen = (bytes[eocd + 20].toInt() and 0xFF) or ((bytes[eocd + 21].toInt() and 0xFF) shl 8)
+                    if (eocd + 22 + commentLen != bytes.size) continue
+                    val cdSize = u32le(bytes, eocd + 12)
+                    val cdOffset = u32le(bytes, eocd + 16)
+                    if (cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL) return null
+                    val start = eocd.toLong() - cdSize - cdOffset
+                    if (start in 0..maxStart.toLong() && isLocalZipHeader(bytes, start.toInt())) return start.toInt()
+                }
+            }
+            return null
         }
         fun parse(raw: String): DirectoryPackage {
             val value = raw.trim()
@@ -126,11 +165,13 @@ internal class DirectoryPackage private constructor(val address: String, val dig
             val digest = value.substring(match.range.last+1).trim {
                 it.isWhitespace() || it == '\u200e' || it == '\u200f' || it == '\ufeff'
             }
+            val addr = value.substring(0,match.range.first).trim()
+            if (digest.isEmpty()) return DirectoryPackage(addr,"","")
             val algorithm = match.groupValues[1].lowercase()
             val length = if (algorithm == "md5") 32 else 64
             if (digest.length != length || !digest.all { it in "abcdefABCDEF0123456789" })
                 throw UserProblem("仓库的组件摘要格式不正确，请刷新仓库")
-            return DirectoryPackage(value.substring(0,match.range.first).trim(),digest,algorithm)
+            return DirectoryPackage(addr,digest,algorithm)
         }
     }
 }

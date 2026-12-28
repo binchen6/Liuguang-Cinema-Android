@@ -20,12 +20,13 @@ internal class HlsTimeline(
         if (removedMs>0) " · " + (removedMs / 1000.0).let { if (it%1.0==0.0) it.toLong().toString() else "%.1f".format(java.util.Locale.ROOT,it) } + " 秒" else ""
 
     fun toOriginal(position:Long):Long {
+        val clamped = position.coerceIn(0,cleanMs)
         var offset=0L
         for (cut in cuts) {
-            if (position < cut.startMs-offset) break
+            if (clamped < cut.startMs-offset) break
             offset+=cut.length
         }
-        return (position.coerceIn(0,cleanMs)+offset).coerceAtMost(originalMs)
+        return (clamped+offset).coerceAtMost(originalMs)
     }
 
     fun toClean(position:Long):Long {

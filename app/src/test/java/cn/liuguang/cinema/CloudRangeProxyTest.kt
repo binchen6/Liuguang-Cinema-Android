@@ -80,7 +80,8 @@ class CloudRangeProxyTest {
                 assertArrayEquals(original.copyOfRange(first,original.size),r.body!!.bytes())
             }
             val parts = seen.filter { it.last != 0 }.sortedBy { it.first }
-            assertEquals(first until first+192*1024,parts.first())
+            if (first == 0) assertEquals(first until first+192*1024,parts.first())
+            else assertTrue(parts.first().first >= first)
             assertTrue(parts.zipWithNext().all { (a,b) -> b.first == a.last+1 })
             assertEquals(original.lastIndex,parts.last().last)
             assertTrue(parts.any { it.last-it.first > 500*1024 })

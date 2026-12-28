@@ -26,6 +26,7 @@ public final class OkHttp {
     private static final MediaType FORM = MediaType.get("application/x-www-form-urlencoded; charset=utf-8");
 
     public static OkHttpClient client() { return Spider.client(); }
+    public static OkHttpClient client(int timeout) { return client((long) timeout); }
     public static OkHttpClient client(long timeout) {
         OkHttpClient base = client();
         if (timeout <= 0) return base;
@@ -34,8 +35,11 @@ public final class OkHttp {
             .readTimeout(timeout, TimeUnit.MILLISECONDS)
             .writeTimeout(timeout, TimeUnit.MILLISECONDS).build();
     }
+    public static okhttp3.Dns dns() { return Spider.safeDns(); }
+    public static java.net.ProxySelector selector() { return java.net.ProxySelector.getDefault(); }
     public static OkHttpClient newClient() { return client(); }
     public static OkHttpClient noRedirect() { return noRedirect(client()); }
+    public static OkHttpClient noRedirect(long timeout) { return noRedirect(client(timeout)); }
     public static OkHttpClient noRedirect(OkHttpClient client) {
         return client.newBuilder().followRedirects(false).followSslRedirects(false).build();
     }
@@ -50,6 +54,22 @@ public final class OkHttp {
     }
     public static Call newCall(OkHttpClient client, String url) {
         return client.newCall(new Request.Builder().url(url).build());
+    }
+    public static Call newCall(OkHttpClient client, String url, Map<String,String> headers) {
+        Request.Builder builder = new Request.Builder().url(url);
+        applyHeaders(builder, headers);
+        return client.newCall(builder.build());
+    }
+    public static Call newCall(String url, RequestBody body) {
+        return newCall(new Request.Builder().url(url).post(body).build());
+    }
+    public static Call newCall(OkHttpClient client, String url, RequestBody body) {
+        return client.newCall(new Request.Builder().url(url).post(body).build());
+    }
+    public static Call newCall(String url, Map<String,String> headers, RequestBody body) {
+        Request.Builder builder = new Request.Builder().url(url).post(body);
+        applyHeaders(builder, headers);
+        return newCall(builder.build());
     }
     public static Call newCall(String url, Map<String,String> params, Map<String,String> headers) throws IOException {
         Request.Builder builder = new Request.Builder().url(appendQuery(url, params));
@@ -66,6 +86,29 @@ public final class OkHttp {
     }
     public static String string(String url, Map<String,String> params, Map<String,String> headers) throws IOException {
         return get(url, params, headers).getBody();
+    }
+    public static String string(OkHttpClient client, String url, Map<String,String> headers) throws IOException {
+        Request.Builder builder = new Request.Builder().url(url);
+        applyHeaders(builder, headers);
+        try (Response response = client.newCall(builder.build()).execute()) {
+            return response.body() == null ? "" : response.body().string();
+        }
+    }
+    public static String string(String url, Map<String,String> params, Map<String,String> headers, Map<String,String> cookies) throws IOException {
+        Map<String,String> merged = new LinkedHashMap<>();
+        if (headers != null) merged.putAll(headers);
+        if (cookies != null && !cookies.isEmpty()) {
+            StringBuilder c = new StringBuilder();
+            for (Map.Entry<String,String> e : cookies.entrySet()) {
+                if (c.length() > 0) c.append("; ");
+                c.append(e.getKey()).append('=').append(e.getValue());
+            }
+            merged.put("Cookie", c.toString());
+        }
+        return get(url, params, merged).getBody();
+    }
+    public static OkResult get(String url) throws IOException {
+        return get(url, Collections.emptyMap());
     }
     public static String string(Request request) throws IOException {
         try (Response response = client().newCall(request).execute()) {
@@ -136,6 +179,15 @@ public final class OkHttp {
         Request.Builder builder = new Request.Builder().url(address);
         applyHeaders(builder, headers);
         return result(builder.build());
+    }
+    public static String getLocation(Map<String, List<String>> headers) {
+        if (headers == null) return "";
+        for (Map.Entry<String, List<String>> e : headers.entrySet()) {
+            if ("location".equalsIgnoreCase(e.getKey()) && e.getValue() != null && !e.getValue().isEmpty()) {
+                return e.getValue().get(0);
+            }
+        }
+        return "";
     }
     public static String getLocation(String url) throws IOException {
         return getLocation(url, Collections.emptyMap());

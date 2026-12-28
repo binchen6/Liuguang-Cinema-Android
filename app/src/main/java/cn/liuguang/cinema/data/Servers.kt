@@ -191,7 +191,8 @@ data class Account(val type: Provider, val name: String, val url: String = "", v
     }
 }
 data class RemoteFile(val id: String, val name: String, val directory: Boolean = false, val size: Long = 0,
-                      val music: Boolean = false, val description: String = "", val picture: String = "") {
+                      val music: Boolean = false, val description: String = "", val picture: String = "",
+                      val path: String = "") {
     val audio get() = music || name.substringAfterLast('.').lowercase() in setOf(
         "mp3","m4a","wav","flac","aac","opus","ogg","amr","ape","dsf","dff","alac","wma","mka"
     )
@@ -343,7 +344,7 @@ object Servers {
     private const val UC_PC_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"
     internal const val BAIDU_DLINK_UA = "pan.baidu.com"
-    private const val BROWSER_UA =
+    internal const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
 
     private fun origin(url: String) = url.toHttpUrl().let { Triple(it.scheme,it.host,it.port) }
@@ -365,9 +366,15 @@ object Servers {
         else mappedHeaders(account)
     private suspend fun readRaw(url: String, headers: Map<String,String>, value: JSONObject? = null): WebResult =
         Net.read(url, headers, method = if (value != null) "POST" else "GET", body = value?.body(),
-            publicOnly = false, follow = true)
-    private suspend fun json(url: String, headers: Map<String,String>, value: JSONObject? = null): JSONObject =
-        JSONObject(readRaw(url, headers, value).text())
+            publicOnly = false, follow = true, timeoutSeconds = 30)
+    private suspend fun json(url: String, headers: Map<String,String>, value: JSONObject? = null): JSONObject {
+        val raw = readRaw(url, headers, value).text()
+        val trimmed = raw.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (trimmed.startsWith("<!doctype", true) || trimmed.startsWith("<html", true)) {
+            throw UserProblem("网盘或服务器返回了登录页，请重新验证账号")
+        }
+        return JSONObject(raw)
+    }
     private suspend fun <T> optional(block: suspend () -> T): T? = try {
         block()
     } catch (e: CancellationException) {
@@ -376,7 +383,17 @@ object Servers {
         null
     }
     private fun JSONObject.requireCloud(): JSONObject {
-        if (optInt("errno",0) != 0 || optInt("status",200) !in 200..299 || optInt("code",0) != 0)
+        val errno = optInt("errno", 0)
+        if (errno != 0) {
+            throw UserProblem(when (errno) {
+                -6, 31045 -> "百度网盘登录状态已失效，请重新登录"
+                31326 -> "百度网盘拒绝了直链播放（防盗链限制），正在尝试转码或请重新验证"
+                31034 -> "百度网盘请求过于频繁，请稍后重试"
+                31066 -> "网盘中未找到该文件，请刷新目录"
+                else -> "网盘拒绝了这次请求（错误码 $errno），请检查登录状态和账户权限"
+            })
+        }
+        if (optInt("status",200) !in 200..299 || optInt("code",0) != 0)
             throw UserProblem("网盘拒绝了这次请求，请检查登录状态和账户权限")
         return this
     }
@@ -541,10 +558,11 @@ object Servers {
                     "dir" to if (term.isEmpty()) path.ifBlank { "/" } else "/", "key" to term.ifBlank { null },
                     "recursion" to 1,"page" to page,"num" to 100,"order" to "name","desc" to 0)
                 val reply = read(url,null).requireCloud()
-                val list = reply.getJSONArray("list")
+                val list = reply.optJSONArray("list") ?: JSONArray()
                 val entries = list.objects().map {
                     val dir = it.optInt("isdir") == 1
-                    RemoteFile(it.text(if (dir) "path" else "fs_id"), it.text("server_filename"), dir, it.optLong("size"))
+                    RemoteFile(it.text(if (dir) "path" else "fs_id"), it.text("server_filename"), dir,
+                        it.optLong("size"), path = it.text("path"))
                 }
                 Folder(entries,numberedDrivePage(reply,page,list.length()))
             }
@@ -583,7 +601,8 @@ object Servers {
         if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
             url.fragment != null || stream.hasSiteMarker()) return false
         return when (type) {
-            Provider.QUARK,Provider.UC -> url.host.domain(type.realm)
+            Provider.QUARK -> url.host.domain(type.realm)
+            Provider.UC -> url.host.domain(type.realm) || url.host.domain("ucweb.com")
             Provider.BAIDU -> url.host.domain("baidu.com") || url.host.domain("baidupcs.com")
             else -> false
         }
@@ -620,13 +639,14 @@ object Servers {
             Provider.DAV, Provider.JELLY, Provider.EMBY ->
                 if (origin(stream) == origin(a.url)) credentials else mapOf("Referer" to a.url)
             Provider.ALI -> mapOf("Referer" to a.type.web, "Origin" to a.type.web.trimEnd('/'), "User-Agent" to BROWSER_UA)
-            Provider.QUARK,Provider.UC,Provider.BAIDU -> mappedMediaHeaders(a) - "Cookie"
+            Provider.QUARK,Provider.UC -> mappedMediaHeaders(a) - "Cookie"
+            Provider.BAIDU -> (if (drive?.preview == true) mappedHeaders(a) else mappedMediaHeaders(a)) - "Cookie"
         }
         val film = singleFilm(item.name,stream,a.source,id = drive?.file ?: item.id).copy(remark = if (item.audio) "音乐" else a.name)
         val mark = store.resume(film)
         val playback = Playback(film, start = if (mark.finished) 0L else mark.position, headers = playHeaders, audio = item.audio,
             davRoot = if (a.type == Provider.DAV) a.url else "")
-        return if (login != null) DriveMediaAccess.attach(playback,login,requireNotNull(drive)) else playback
+        return if (login != null) DriveMediaAccess.attach(playback,login,requireNotNull(drive),item.path) else playback
     }
 
     internal fun allowedDav(root: String, url: String): Boolean = runCatching {

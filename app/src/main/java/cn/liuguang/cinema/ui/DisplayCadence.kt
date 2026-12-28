@@ -46,27 +46,21 @@ internal fun fastDisplayRate(rates: List<Float>, adaptive: Boolean, previous: Fl
             fastDisplayRate(rates,Build.VERSION.SDK_INT >= 36 && display.hasArrSupport(),
                 params.preferredRefreshRate,params.preferredDisplayModeId)
         } else null
-        val observer = view.viewTreeObserver
-        val hints = if (rate != null && observer.isAlive) object : ViewTreeObserver.OnDrawListener,Runnable {
-            var lastDraw = 0L
+        val hints = if (rate != null) object : Runnable {
+            var lastInteraction = 0L
             var applied = false
             var scheduled = false
             var active = true
-            // Submit the window preference before the first input frame. Draw
-            // callbacks alone miss the tap and the first part of the transition.
+            // Submit the window preference only on real user interaction/transitions
+            // so ambient tilt/idle redraws never pin LTPO panels at 120/144 Hz.
             fun begin() {
                 if (!active || !view.isAttachedToWindow) return
-                lastDraw = SystemClock.uptimeMillis()
+                lastInteraction = SystemClock.uptimeMillis()
                 if (!scheduled) run()
-            }
-            override fun onDraw() {
-                if (!active) return
-                lastDraw = SystemClock.uptimeMillis()
-                if (!scheduled) scheduled = view.post(this)
             }
             override fun run() {
                 if (!active || !view.isAttachedToWindow) { scheduled = false; return }
-                val remaining = 900L - (SystemClock.uptimeMillis() - lastDraw)
+                val remaining = 900L - (SystemClock.uptimeMillis() - lastInteraction)
                 if (remaining <= 0L) {
                     release()
                     scheduled = false
@@ -91,15 +85,11 @@ internal fun fastDisplayRate(rates: List<Float>, adaptive: Boolean, previous: Fl
             }
         } else null
         val start = hints?.let { it::begin }
-        if (hints != null) {
-            observer.addOnDrawListener(hints)
-            activity.onInteractionStart = start
-        }
+        if (hints != null) activity.onInteractionStart = start
         onPauseOrDispose {
             if (hints != null) {
                 if (activity.onInteractionStart === start) activity.onInteractionStart = null
                 hints.active = false
-                if (observer.isAlive) observer.removeOnDrawListener(hints)
                 view.removeCallbacks(hints)
                 hints.release()
             }
@@ -160,10 +150,11 @@ internal class VideoCadence {
             private var owns = false
             override fun run() {
                 if (!view.isAttachedToWindow || engine.exo !== exo || !exo.isPlaying) { release(); return }
+                val declared = exo.videoFormat?.frameRate ?: -1f
                 val counts = exo.videoDecoderCounters
                 val total = if (counts == null) 0 else counts.renderedOutputBufferCount + counts.skippedOutputBufferCount +
                     counts.droppedBufferCount
-                val high = cadence.needsFastMode(exo.videoFormat?.frameRate ?: -1f,exo.playbackParameters.speed,
+                val high = cadence.needsFastMode(declared,exo.playbackParameters.speed,
                     exo.currentPosition,total)
                 if (high && !owns) {
                     val attrs = window.attributes
@@ -173,7 +164,9 @@ internal class VideoCadence {
                         owns=true
                     }
                 } else if (!high) release()
-                view.postDelayed(this,if (high) 1100 else 430)
+                // When container declares frameRate explicitly, no need to poll forever.
+                if (declared.isFinite() && declared in 1f..480f) return
+                view.postDelayed(this,if (high) 1200 else 500)
             }
             fun release() {
                 if (!owns) return

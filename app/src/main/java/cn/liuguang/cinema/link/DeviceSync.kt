@@ -120,7 +120,7 @@ internal class DeviceSync(private val store: Vault, private val catalog: Catalog
             val selected = rotateRows(missing,store.string("link.importCursor"),3)
             // Save the attempted cursor before I/O: failed roots and catalog-triggered
             // reconnects must not keep the same first three subscriptions forever.
-            if (selected.isNotEmpty()) synchronized(store) {
+            if (selected.isNotEmpty() && !store.flag("private")) synchronized(store) {
                 checkCurrent()
                 store.put("link.importCursor",selected.last().identity)
             }
@@ -176,7 +176,10 @@ internal class DeviceSync(private val store: Vault, private val catalog: Catalog
             if (!sendRows) return
             if (recent && row.at <= seen.optLong(row.identity)) return
             if (row.valid(mask,now) && !sensitive(row)) {
-                if (row.at > (remote[row.key]?.at ?: 0)) candidates += row
+                val existing = remote[row.key]
+                val beats = existing == null || row.at > existing.at ||
+                    (row.scope == PREFERENCES && row.at == existing.at && row.value > existing.value)
+                if (beats) candidates += row
             } else if (row.at > 0) excluded++
         }
         if (mask and REPOS != 0) {
@@ -265,7 +268,7 @@ internal class DeviceSync(private val store: Vault, private val catalog: Catalog
         fun selected(store: Vault) = SyncOptions.selected(store.string("link.scopes"),store.string("link.peer").isNotEmpty())
         private fun active(store: Vault) = synchronized(store) {
             val local = selected(store)
-            if (store.flag("private")) local.copy(scopes = local.scopes and HISTORY.inv()) else local
+            if (store.flag("private")) local.copy(scopes = 0) else local
         }
         fun scope(store: Vault) = active(store).scopes
         fun update(store: Vault, edit: (SyncOptions) -> SyncOptions) = synchronized(store) {

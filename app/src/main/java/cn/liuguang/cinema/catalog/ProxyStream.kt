@@ -66,7 +66,8 @@ internal class ProxyStream(private val abort: () -> Unit) :
     }
 
     @Volatile private var progress = System.nanoTime()
-    fun flowing() = attached && System.nanoTime() - progress < 60_000_000_000L
+    @Volatile var live = true
+    fun flowing() = attached && (!live || System.nanoTime() - progress < 60_000_000_000L)
 
     suspend fun transfer(output: OutputStream) {
         val send = synchronized(this) { copy } ?: throw IOException("Live source closed")

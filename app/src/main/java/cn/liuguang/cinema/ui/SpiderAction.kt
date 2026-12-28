@@ -575,7 +575,9 @@ internal fun SpiderActionSheet(model: CinemaModel, request: SpiderActionRequest)
         request.dispatched(polling)
         activeJob = scope.launch {
             try {
-                val raw = if (polling) model.catalog.spiderAction(request.site,payload.trim())
+                val raw = if (polling) withContext(cn.liuguang.cinema.catalog.DirectoryGesture()) {
+                        model.catalog.spiderAction(request.site,payload.trim())
+                    }
                     else if (manual && request.site.script) withContext(cn.liuguang.cinema.catalog.DirectoryGesture() +
                         cn.liuguang.cinema.catalog.ScriptVisit(request.site,revision,"action")) {
                         model.catalog.spiderAction(request.site,payload.trim())

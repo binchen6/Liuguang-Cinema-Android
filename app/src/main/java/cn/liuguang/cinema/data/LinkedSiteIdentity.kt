@@ -10,7 +10,9 @@ import java.util.Locale
  */
 internal fun linkAddress(value: String): String {
     if (!value.startsWith("https://", true) && !value.startsWith("http://", true)) return value
-    val candidate = if (value.web()) value else {
+    val authorityEnd = value.indexOfAny(charArrayOf('/','?','#'), value.indexOf("://") + 3)
+    val suffixHasLoose = authorityEnd >= 0 && value.substring(authorityEnd).any { it in "[]|{}^" }
+    val candidate = if (value.web() && !suffixHasLoose && value.none { it in "|{}^" }) value else {
         // Uri.AbsoluteUri escapes, for example, a literal pipe in a query.
         // Validate the original authority independently. Never repair userinfo,
         // control characters, a backslash or an invalid authority.
@@ -20,7 +22,7 @@ internal fun linkAddress(value: String): String {
         val encoded = buildString {
             append(value,0,start)
             suffix.forEachIndexed { index, c ->
-                if (c in " \"<>^`{|}" || c == '%' && (index+2 >= suffix.length ||
+                if (c in " \"<>^`{|}[]" || c == '%' && (index+2 >= suffix.length ||
                         suffix[index+1].digitToIntOrNull(16) == null || suffix[index+2].digitToIntOrNull(16) == null)) {
                     append('%')
                     append(c.code.toString(16).uppercase(Locale.ROOT))

@@ -97,8 +97,26 @@ internal class DriveFileAddress private constructor(
                 else Servers.uc(type,"download")
             val body = if (baidu) null else JSONObject().put("fids",JSONArray().put(file))
             val reply = Servers.readPlayAddress { seconds -> request(endpoint,body,seconds) }
+            val baiduStreamingFallback = baidu && item.path.isNotBlank() && !item.audio && item.playable() &&
+                reply.url == endpoint && reply.code in 200..299 &&
+                runCatching { JSONObject(reply.text()).optInt("errno", 0) == 31326 }.getOrDefault(false)
+            if (baiduStreamingFallback) {
+                val hls = urlParams("https://pan.baidu.com/api/streaming",
+                    "path" to item.path, "type" to "M3U8_AUTO_1080", "app_id" to 250528,
+                    "clienttype" to 0, "channel" to "chunlei", "web" to 1)
+                return DriveFileAddress(Provider.BAIDU, file, hls, preview = true, credentialed = true, cookies = null)
+            }
             decode(type,file,endpoint,reply,false)?.let { return it }
-            if (baidu || item.audio || !item.playable()) unavailable()
+            if (baidu) {
+                if (item.path.isNotBlank() && !item.audio && item.playable()) {
+                    val hls = urlParams("https://pan.baidu.com/api/streaming",
+                        "path" to item.path, "type" to "M3U8_AUTO_1080", "app_id" to 250528,
+                        "clienttype" to 0, "channel" to "chunlei", "web" to 1)
+                    return DriveFileAddress(Provider.BAIDU, file, hls, preview = true, credentialed = true, cookies = null)
+                }
+                unavailable()
+            }
+            if (item.audio || !item.playable()) unavailable()
             currentCoroutineContext().ensureActive()
             val preview = Servers.uc(type,"v2/play")
             val query = JSONObject().put("fid",file).put("resolutions","normal,low,high,super,2k,4k")

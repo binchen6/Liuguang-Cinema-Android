@@ -13,7 +13,7 @@ import tv.danmaku.ijk.media.player.misc.IMediaDataSource;
 final class IjkInput extends android.media.MediaDataSource implements IMediaDataSource {
     private final DataSource.Factory factory;
     private final Uri uri;
-    private DataSource source;
+    private volatile DataSource source;
     private long cursor;
     private long total = C.LENGTH_UNSET;
     private volatile boolean cancelled;
@@ -72,7 +72,13 @@ final class IjkInput extends android.media.MediaDataSource implements IMediaData
         }
         return !(error instanceof InterruptedIOException) || error instanceof java.net.SocketTimeoutException;
     }
-    void cancel() { cancelled = true; }
+    void cancel() {
+        cancelled = true;
+        DataSource active = source;
+        if (active != null) {
+            try { active.close(); } catch (IOException ignored) {}
+        }
+    }
     private void drop() throws IOException {
         DataSource old = source;
         source = null;

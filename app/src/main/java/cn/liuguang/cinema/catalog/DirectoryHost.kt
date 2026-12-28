@@ -302,7 +302,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
         if (bindings.isNotEmpty()) query.put("_cookieMap",true)
         val key = "${if (native) "native.$dns" else scope}.${grant(site)}.${file.name}" + when {
             privateMode -> ".private"
-            accessRevision != null -> ".$accountScope.$accessRevision.${proof ?: 0L}"
+            accessRevision != null -> ".$accountScope.$accessRevision.${proof ?: 0L}.${store.driveCredentialRevision.value}.${store.biliRevision.value}"
             else -> ""
         }
         val optionGroup = settings?.let { "${grant(site)}:${file.name}" }
@@ -311,6 +311,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
             var attemptToken: String? = null
             var committedInCall = false
             var clearedInCall = false
+            var windowOffered = false
             try {
                 val result = sessions.use(key,stamp,privateMode,native = native,interactive = windowed,
                     api = site.api,optionGroup = optionGroup) { remote,token ->
@@ -341,7 +342,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                         exchange(remote,token,file,input,window,site.name,site.source,mapped, if (windowed)
                             cn.liuguang.cinema.ui.SpiderActionParser.detectLoginSite(query.optString("flag")) else null,payload,
                             if (native && payload != null) currentCoroutineContext()[ProxyStream] else null,settings,
-                            once) {
+                            once, onWindow = { windowOffered = true }) {
                             committedInCall = true
                             // Preserve the writer's native playback proxy. Readers initialized
                             // before a settings action must reread even in another account scope.
@@ -352,26 +353,28 @@ class DirectoryHost internal constructor(private val context: Context, private v
                 }
                 if (!clearedInCall) checkAccount()
                 val op = query.optString("op")
-                if (windowed && result == DirectoryDetailResult.CLOSED && op in setOf("detail","action","player")) {
+                val effectiveResult = if (windowed && result == DirectoryDetailResult.CLOSED &&
+                    op == "player" && lazyWindow && !windowOffered) DirectoryGap.EMPTY_PLAYER.marker else result
+                if (windowed && effectiveResult == DirectoryDetailResult.CLOSED && op in setOf("detail","action","player")) {
                     if (committedInCall && op == "player") throw DirectoryLoginCommitted()
                     throw DirectoryDismissed()
                 }
                 if (op == "detail") {
-                    if (result == DirectoryDetailResult.EMPTY) {
+                    if (effectiveResult == DirectoryDetailResult.EMPTY) {
                         if (native && site.recommendationShelf) return ""
                         throw UserProblem("站点没有返回作品详情，请重试或更换来源")
                     }
                 }
-                if (result.startsWith("!directory/")) {
-                    val guarded = !native || interactive || bindings.isNotEmpty() || site.needsWindow(op,query.optString("flag"))
-                    DirectoryGap.identify(op,result,guarded)?.let { throw DirectoryGapProblem(it) }
-                    val body = result.substringAfter('/')
+                if (effectiveResult.startsWith("!directory/")) {
+                    val guarded = !native || interactive || site.needsWindow(op,query.optString("flag"))
+                    DirectoryGap.identify(op,effectiveResult,guarded)?.let { throw DirectoryGapProblem(it) }
+                    val body = effectiveResult.substringAfter('/')
                     val code = body.substringBefore('/')
                     val detail = body.substringAfter('/', "").takeIf { it.matches(Regex("[A-Za-z0-9_$]{1,48}")) }
                     val fault = DirectoryFault.entries.firstOrNull { value -> value.name == code } ?: DirectoryFault.QUERY
                     throw DirectoryReadProblem(fault,detail)
                 }
-                return result
+                return effectiveResult
             } catch (e: CancellationException) {
                 if (e is DirectoryDismissed || e is DirectoryLoginCommitted) throw e
                 currentCoroutineContext().ensureActive()
@@ -467,6 +470,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
     internal class DirectoryLoginCommitted : CancellationException("站点授权已保存")
 
     private suspend fun exchange(remote: IDirectory, session: String, file: File, query: String, window: String, caption: String, siteSource: String, mapped: SiteCookieCall?, provider: LoginSite?,payload: ((ByteArray) -> Unit)?, relay: ProxyStream?, settings: DirectorySettings?, action: Boolean,
+                                 onWindow: () -> Unit = {},
                                  committed: () -> Unit): String {
         val job = SupervisorJob(currentCoroutineContext()[Job])
         val scope = CoroutineScope(Dispatchers.IO + job)
@@ -506,12 +510,17 @@ class DirectoryHost internal constructor(private val context: Context, private v
                     if (!job.isActive || settings == null || dismissed.get()) return "{}"
                     return DirectoryNativeCredentials.read(store, siteSource)
                 }
-                override fun stageNativeCredentials(changes: String): Boolean =
-                    settings?.writable == true && job.isActive && !dismissed.get() &&
-                        changes.length <= DirectoryNativeCredentials.MAX_TOTAL && pendingNativeCreds.compareAndSet(null,changes)
+                override fun stageNativeCredentials(changes: String): Boolean {
+                    if (settings?.writable != true || !job.isActive || changes.length > DirectoryNativeCredentials.MAX_TOTAL)
+                        return false
+                    pendingNativeCreds.updateAndGet { prev ->
+                        if (prev == null) changes else DirectoryNativeCredentials.mergeDeltas(prev, changes)
+                    }
+                    return true
+                }
                 override fun cookie(key: String, write: Boolean, value: String): String {
-                    if (!job.isActive || mapped == null || key.length > 48 || value.length > 4096 ||
-                        reads.incrementAndGet() > 256) return ""
+                    if (!job.isActive || mapped == null || key.length > 48 || value.length > 8192 ||
+                        reads.incrementAndGet() > 2048) return ""
                     return mapped.access(key,write,value)
                 }
                 override fun openLive(): ParcelFileDescriptor? {
@@ -521,6 +530,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                 override fun showWindow(ticket: String): Boolean =
                     window.isNotEmpty() && ticket == window && job.isActive && offered.compareAndSet(false,true) &&
                         DirectoryForeground.show(ticket,caption,provider,!store.flag("private")) { job.isActive && !dismissed.get() }
+                            .also { if (it) onWindow() }
                 override fun windowState(ticket: String, visible: Boolean) {
                     if (window.isNotEmpty() && window == ticket && offered.get() && job.isActive) {
                         val previous = dialogVisible.getAndSet(visible)
@@ -622,7 +632,18 @@ class DirectoryHost internal constructor(private val context: Context, private v
                     throw DirectoryPipeException(bootstrap.interrupted(DirectoryFault.PIPE_EMPTY))
                 }
                 completed = true
-                if (dismissed.get()) throw DirectoryDismissed()
+                if (dismissed.get()) {
+                    // A user may press Back immediately after a QR scan succeeded; keep staged native creds.
+                    if (!store.flag("private")) {
+                        pendingNativeCreds.get()?.let { changes ->
+                            if (settings != null && DirectoryNativeCredentials.save(store, siteSource, changes)) {
+                                store.flush(DirectoryNativeCredentials.vaultKey(siteSource))
+                                committed()
+                            }
+                        }
+                    }
+                    throw DirectoryDismissed()
+                }
                 currentCoroutineContext().ensureActive()
                 if (!raw.startsWith("!directory/") || raw == DirectoryDetailResult.CLOSED || offered.get()) {
                     pendingSettings.get()?.let { changes -> if (settings?.save(changes) == true) committed() }

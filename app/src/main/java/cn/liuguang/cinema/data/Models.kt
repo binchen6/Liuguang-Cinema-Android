@@ -18,18 +18,32 @@ fun JSONArray.strings(): List<String> = (0 until length()).map { optString(it) }
 fun ByteArray.hex() = toHexString()
 fun String.sha256() = MessageDigest.getInstance("SHA-256").digest(toByteArray()).hex()
 fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this).hex()
-fun String.web(): Boolean = runCatching {
-    val uri = URI(this)
-    if (uri.scheme?.lowercase() !in setOf("http","https") || uri.rawAuthority.isNullOrBlank() ||
-        '@' in uri.rawAuthority || any { it.isISOControl() || it.isWhitespace() || it == '\\' }) return false
-    // java.net.URI can classify a valid internationalized domain as a registry authority
-    // with no host. Use the same IDN mapping as the HTTP client, never accept user info.
-    if (uri.rawAuthority.any { it.code > 127 }) {
-        '%' !in uri.rawAuthority && toHttpUrlOrNull()?.let {
-            it.username.isEmpty() && it.password.isEmpty() && URI(it.toString()).host != null
-        } == true
-    } else !uri.host.isNullOrEmpty() && uri.userInfo == null && uri.port <= 65535
-}.getOrDefault(false)
+fun String.web(): Boolean {
+    if (length !in 8..16384 || any { it.isISOControl() || it.isWhitespace() || it == '\\' }) return false
+    val lower = lowercase(Locale.ROOT)
+    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+    val authorityStart = if (lower.startsWith("https://")) 8 else 7
+    val authorityEnd = indexOfAny(charArrayOf('/', '?', '#'), authorityStart).let { if (it < 0) length else it }
+    if (authorityEnd <= authorityStart) return false
+    val rawAuthority = substring(authorityStart, authorityEnd)
+    if ('@' in rawAuthority) return false
+    // Allow unescaped brackets/pipes strictly inside query strings (common in signed cloud URLs).
+    val safeCandidate = if (indexOf('?', authorityEnd) >= 0) {
+        val qStart = indexOf('?', authorityEnd)
+        substring(0, qStart) + substring(qStart).replace("[", "%5B").replace("]", "%5D")
+            .replace("{", "%7B").replace("}", "%7D").replace("|", "%7C").replace("^", "%5E")
+    } else this
+    val parsed = safeCandidate.toHttpUrlOrNull() ?: return false
+    if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty() || parsed.host.isEmpty()) return false
+    // Reject explicit port 0 (e.g., http://example.com:0/a).
+    val portColon = rawAuthority.lastIndexOf(':')
+    if (portColon >= 0 && ']' !in rawAuthority.substring(portColon)) {
+        val explicitPort = rawAuthority.substring(portColon + 1).toIntOrNull()
+        if (explicitPort == null || explicitPort !in 1..65535) return false
+    }
+    if (rawAuthority.any { it.code > 127 } && '%' in rawAuthority) return false
+    return parsed.port in 1..65535
+}
 fun absolute(origin: String, raw: String): String {
     val value = raw.trim()
     if (value.isEmpty()) return ""
@@ -49,7 +63,11 @@ private val mediaPath = Regex(
 )
 fun String.mediaUrl(): Boolean {
     if (startsWith("rtsp://",true) || startsWith("rtmp://",true) || startsWith("rtmps://",true)) return true
-    return web() && mediaPath.containsMatchIn(URI(this).rawPath.orEmpty())
+    if (!web()) return false
+    val start = indexOf('/', if (startsWith("https://", true)) 8 else 7)
+    if (start < 0) return false
+    val end = indexOfAny(charArrayOf('?', '#'), start).let { if (it < 0) length else it }
+    return mediaPath.containsMatchIn(substring(start, end))
 }
 fun formatTime(milliseconds: Long): String {
     val total = milliseconds.coerceAtLeast(0) / 1000
@@ -92,8 +110,9 @@ data class Site(
         "directory." + source.sha256() + "." + code
     }
 
-    val isSpider get() = type == 3 && api.startsWith("csp_")
-    val xbpq get() = type == 3 && XbpqEngine.matches(api)
+    val isSpider get() = type == 3 && (api.startsWith("csp_", true) || api.startsWith("com.github.catvod.spider."))
+    val xbpq get() = type == 3 && XbpqEngine.matches(api) &&
+        (jar.isBlank() || api.equals("csp_xbpq", true) || api.equals("csp_xbpqguard", true) || api.equals("csp_hbpqcat", true) || api.equals("csp_xbpqcat", true))
     val curated by lazy { CuratedDirectory.supports(this) }
     internal val protocol by lazy { DirectoryProtocol.classify(type,api) }
     internal val recommendationShelf get() = protocol == DirectoryProtocol.Shelf
@@ -120,14 +139,14 @@ data class Site(
             else -> ""
         }
     }
-    val headers: Map<String, String> get() {
+    val headers: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val obj = when (header) {
             is JSONObject -> header
             is String -> header.trim().takeIf { it.length in 2..8192 && it.startsWith("{") }
                 ?.let { runCatching { JSONObject(RepositoryInput.normalizeJson(it)) }.getOrNull() }
             else -> null
-        } ?: return emptyMap()
-        if (obj.length() > 64) return emptyMap()
+        } ?: return@lazy emptyMap()
+        if (obj.length() > 64) return@lazy emptyMap()
         val out = linkedMapOf<String, String>()
         for (key in obj.keys()) {
             if (!key.matches(headerName)) continue
@@ -135,7 +154,7 @@ data class Site(
             if (value.length !in 1..4096 || value.any { it.isISOControl() || it == '\r' || it == '\n' }) continue
             out[key] = value
         }
-        return out
+        out
     }
 
     /** Lengths are UTF-8 byte counts. Object keys are ordinal, arrays retain their declared order. */
@@ -468,7 +487,8 @@ data class LiveSource(
     }
 }
 data class Channel(val group: String, val name: String, val urls: List<String>, val logo: String = "", val tvgId: String = "", val replay: String = "", val fromPeer: Boolean = false,
-                   val lineNames: Map<String,String> = emptyMap(), val userAgent: String = "") {
+                   val lineNames: Map<String,String> = emptyMap(), val userAgent: String = "",
+                   val referer: String = "", val origin: String = "") {
     val key by lazy(LazyThreadSafetyMode.PUBLICATION) { (group + "\u0000" + name).sha256() }
     fun lineName(index: Int) = lineNames[urls[index]] ?: "线路 ${index+1}"
 }
@@ -477,7 +497,11 @@ data class Programme(val channel: String, val title: String, val start: Long, va
 class Broadcast(val stations: List<Channel>, val source: String, val guide: Map<String, List<Programme>>) {
     fun at(i: Int, now: Long): Programme? {
         val channel = stations.getOrNull(i) ?: return null
-        val rows = guide[channel.tvgId] ?: guide[channel.name] ?: return null
+        val rows = guide[channel.tvgId] ?: guide[channel.name]
+            ?: guide.entries.firstOrNull {
+                (channel.tvgId.isNotEmpty() && it.key.equals(channel.tvgId, true)) ||
+                    it.key.equals(channel.name, true)
+            }?.value ?: return null
         return rows.firstOrNull { now in it.start until it.end }
     }
 }

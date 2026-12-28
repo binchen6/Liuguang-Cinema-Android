@@ -23,6 +23,9 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -361,13 +364,14 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     return remember(url, publicOnly) { CoverArt.request(context, url, publicOnly) }
 }
 
-@Composable fun Artwork(film: Film, wide: Boolean, modifier: Modifier = Modifier, edge: Boolean = false, alignment: Alignment = Alignment.Center) {
+@Composable fun Artwork(film: Film, wide: Boolean, modifier: Modifier = Modifier, edge: Boolean = false, alignment: Alignment = Alignment.Center,
+                      tmdbSummary: TmdbSummary? = null) {
     val icon = film.directoryIcon
     if (icon != null && (!wide || film.wide.isEmpty())) {
         val context = androidx.compose.ui.platform.LocalContext.current
         val graphic = remember(icon,context) {
             coil3.request.ImageRequest.Builder(context).data(icon.bytes)
-                .memoryCachePolicy(coil3.request.CachePolicy.DISABLED).diskCachePolicy(coil3.request.CachePolicy.DISABLED)
+                .diskCachePolicy(coil3.request.CachePolicy.DISABLED)
                 .size(512,512).build()
         }
         AsyncImage(graphic,null,modifier.then(if (edge) Modifier else Modifier.clip(radius))
@@ -377,8 +381,21 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     val fallback = listOf("coast", "grove", "lagoon", "metro", "orbit", "ridge")[Math.floorMod(film.name.hashCode(), 6)]
     val primaryRaw = if (wide) film.wide.ifBlank { film.picture } else film.picture.ifBlank { film.wide }
     val restricted = film.publicOnly || film.site == "widget"
-    val candidates = remember(film.picture,film.wide,film.site,film.artHints,restricted,wide) {
-        CoverArt.candidates(film,wide).map { it to it.key(restricted) }
+    val tmdbCached = remember(film.identity, film.name, film.year, restricted, wide, tmdbSummary) {
+        if (!restricted && CinemaData.ready && TmdbService.isEnabled(CinemaData.vault)) {
+            (tmdbSummary ?: TmdbService.cachedSummaryInMemory(CinemaData.vault, film))?.let { sum ->
+                val rel = if (wide) sum.backdropPath.ifBlank { sum.posterPath } else sum.posterPath
+                TmdbService.imageUrl(CinemaData.vault, rel, if (wide) "w780" else "w500")
+            }.orEmpty()
+        } else ""
+    }
+    val candidates = remember(film.picture,film.wide,film.site,film.artHints,restricted,wide,tmdbCached) {
+        val base = CoverArt.candidates(film,wide).map { it to it.key(restricted) }
+        val tmdbSrc = tmdbCached.takeIf { it.isNotEmpty() }?.let { CoverArt.parse(it) }
+        if (tmdbSrc != null) {
+            val pair = tmdbSrc to tmdbSrc.key(false)
+            if (wide && film.wide.isBlank()) listOf(pair) + base else base + pair
+        } else base
     }
     val tile = if (film.site == "widget" && primaryRaw.startsWith("cinema:"))
         primaryRaw.substringAfter(':').toIntOrNull()?.takeIf { it in 0..8 } else null
@@ -450,6 +467,45 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
         }
     }
 }
+@Composable internal fun CastRail(cast: List<TmdbCast>, modifier: Modifier = Modifier) {
+    if (cast.isEmpty() || !CinemaData.ready) return
+    val store = CinemaData.vault
+    val context = LocalContext.current
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("演职人员 · TMDB", style = typography.titleSmall, fontWeight = FontWeight.SemiBold, color = palette.onSurfaceVariant)
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(cast.size, key = { "${cast[it].name}:${cast[it].character}:$it" }) { idx ->
+                val person = cast[idx]
+                val photo = remember(person.profilePath) { TmdbService.imageUrl(store, person.profilePath, "w185") }
+                Column(
+                    Modifier.width(74.dp).clip(controlRadius).focusRing(controlRadius).focusable().padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(Modifier.size(56.dp).clip(androidx.compose.foundation.shape.CircleShape).background(palette.surfaceVariant),
+                        contentAlignment = Alignment.Center) {
+                        if (photo.isNotEmpty()) {
+                            AsyncImage(
+                                model = remember(photo) { CoverArt.request(context, photo, false) },
+                                contentDescription = person.name,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Text(person.name.take(1), style = typography.titleMedium, color = palette.onSurfaceVariant)
+                        }
+                    }
+                    Text(person.name, style = typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (person.character.isNotBlank()) {
+                        Text(person.character, style = typography.labelSmall, color = palette.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable fun Poster(film: Film, modifier: Modifier = Modifier, wide: Boolean = false, progress: Float = 0f,
                        site: String = "", onClick: () -> Unit) {
     Column(modifier.focusRing(radius,Optic.Card).clip(radius).menuAction(onClick)) {
@@ -485,7 +541,41 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     }
 }
 
-@Composable fun Confirm(title: String, text: String, approve: String, dismiss: () -> Unit, yes: () -> Unit) {
+@Composable internal fun TvScrollableTextBox(text: String, modifier: Modifier = Modifier) {
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val tv = LocalLayout.current.tv
+    Column(
+        modifier
+            .focusRing(controlRadius)
+            .then(if (tv) Modifier.focusable().onPreviewKeyEvent { ev ->
+                if (ev.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
+                else when (ev.key) {
+                    androidx.compose.ui.input.key.Key.DirectionDown -> {
+                        if (scroll.value < scroll.maxValue) {
+                            scope.launch { scroll.animateScrollTo((scroll.value + 160).coerceAtMost(scroll.maxValue)) }
+                            true
+                        } else false
+                    }
+                    androidx.compose.ui.input.key.Key.DirectionUp -> {
+                        if (scroll.value > 0) {
+                            scope.launch { scroll.animateScrollTo((scroll.value - 160).coerceAtLeast(0)) }
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            } else Modifier)
+            .verticalScroll(scroll)
+    ) {
+        Text(text, style = typography.bodyMedium, color = palette.onSurfaceVariant)
+    }
+}
+
+@Composable fun Confirm(title: String, text: String, approve: String, dismiss: () -> Unit, yes: () -> Unit) =
+    Confirm(title, text, approve, dismiss, false, yes)
+
+@Composable fun Confirm(title: String, text: String, approve: String, dismiss: () -> Unit, destructive: Boolean, yes: () -> Unit) {
     val layout = LocalLayout.current
     val reduce = layout.reduce
     val scope = rememberCoroutineScope()
@@ -526,9 +616,12 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
             Text(title, style = typography.titleLarge, fontWeight = FontWeight.Bold, color = palette.onSurface)
             Text(text, style = typography.bodyMedium, color = palette.onSurfaceVariant)
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ finish(dismiss) }, Modifier.focusRing()) { Text("取消") }
+                TextButton({ finish(dismiss) },
+                    Modifier.focusRing().then(if (destructive) Modifier.focusRequester(initial) else Modifier)) { Text("取消") }
                 Spacer(Modifier.width(6.dp))
-                Action(approve, primary = true, modifier = Modifier.focusRequester(initial), onClick = { finish(yes) })
+                Action(approve, primary = !destructive,
+                    modifier = if (!destructive) Modifier.focusRequester(initial) else Modifier,
+                    onClick = { finish(yes) })
             }
         }
     }

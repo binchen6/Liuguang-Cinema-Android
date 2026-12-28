@@ -26,7 +26,9 @@ internal class DriveMediaCookies private constructor(
             val lines = result.headers.values("Set-Cookie")
             if (lines.size !in 1..32 || lines.sumOf { it.length } > 16384) return null
             val cookies = lines.mapNotNull { Cookie.parse(api,it) }.filter {
-                it.matches(media) && it.name.matches(cookieName) && it.value.all { c -> c.code in 33..126 && c != ';' } &&
+                val subdomainAllowed = it.matches(media) ||
+                    (it.hostOnly && it.name.lowercase() in setOf("__puus", "__pus") && Servers.allowDriveCookie(type, address))
+                subdomainAllowed && it.name.matches(cookieName) && it.value.all { c -> c.code in 33..126 && c != ';' } &&
                     !it.value.hasSiteMarker()
             }
             return if (cookies.isEmpty()) null else DriveMediaCookies(media.toString().sha256(),cookies)

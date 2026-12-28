@@ -63,9 +63,11 @@ internal data class SyncRow(val scope: Int, val id: String, val at: Long,
             position in 0..5_184_000_000L && duration in 0..5_184_000_000L && (duration == 0L || position <= duration)
     }
     companion object {
-        private val privateMarkers = listOf("token=", "password=", "apikey=", "cookie=", "cookie:",
+        private val privateMarkers = listOf("token=", "password=", "passwd=", "apikey=", "api_key=", "api-key=",
+            "client_secret=", "client-secret=", "cookie=", "cookie:",
             "local-shelf:", "lgc-title:", "lgc-folder:", "lgc-entry:",
-            "authorization:", "authorization=", "sessdata=", "bduss=", "lg_site=", "lgc-action:", "lgc-phone:", "lgc-id:",
+            "authorization:", "authorization=", "bearer ", "sessdata=", "bili_jct=", "stoken=",
+            "bduss=", "__puus=", "__pus=", "__kps=", "lg_site=", "lgc-action:", "lgc-phone:", "lgc-id:",
             "://",":\\","\\\\")
         private val escapedAscii = Regex("%[0-7][0-9a-fA-F]")
         private fun String.portableContent(): Boolean {

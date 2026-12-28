@@ -58,24 +58,15 @@ internal object CloudPlayback {
         if (!cloud || !config.enabled) return base
         val extra = minOf(CloudRangeProxy.MAX_WINDOW.toLong(),
             config.connections.toLong() * config.limitBytes)
-        val bytes = (base.bytes.toLong() + extra).coerceAtMost(112L * 1024 * 1024).toInt()
-        val ceiling = (base.ceiling.toLong() + extra).coerceAtMost(144L * 1024 * 1024).toInt().coerceAtLeast(bytes)
+        val maxCap = if (base.ceiling <= 32 * 1024 * 1024) 64L * 1024 * 1024 else 112L * 1024 * 1024
+        val bytes = (base.bytes.toLong() + extra).coerceAtMost(maxCap).toInt()
+        val ceiling = (base.ceiling.toLong() + extra).coerceAtMost(minOf(144L * 1024 * 1024, maxCap + 16L * 1024 * 1024)).toInt().coerceAtLeast(bytes)
         // Unlike a progressive socket, a parallel route releases only whole
         // verified slices. Start fast while preserving enough decoded reserve.
         if (base.live || config.threads < 2) return base.copy(bytes=bytes,ceiling=ceiling)
         val startup = maxOf(base.start,if (base.weak) 2600 else 1500).coerceAtMost(base.min)
         val resume = maxOf(base.resume,if (base.weak) 4500 else 3200).coerceAtMost(base.min)
         return base.copy(bytes=bytes,ceiling=ceiling,start=startup,resume=resume)
-    }
-    /** Bounds simultaneous upstream media connections for cloud links. */
-    fun limiter(config: CloudSettings.Accel): okhttp3.Interceptor? {
-        if (!config.enabled) return null
-        val permits = java.util.concurrent.Semaphore(config.connections, true)
-        return okhttp3.Interceptor { chain ->
-            if (!permits.tryAcquire(5500, java.util.concurrent.TimeUnit.MILLISECONDS))
-                throw java.io.IOException("网盘连接数已满")
-            try { chain.proceed(chain.request()) } finally { permits.release() }
-        }
     }
 }
 
@@ -323,6 +314,7 @@ class PlaybackService : MediaSessionService() {
     internal var biliRefreshing by mutableStateOf(false)
         private set
     private var biliRefreshTried = false
+    private var driveRefreshTried = false
     internal var hlsTimeline by mutableStateOf<HlsTimeline?>(null)
         private set
     internal var hlsEditable by mutableStateOf(false)
@@ -577,6 +569,12 @@ class PlaybackService : MediaSessionService() {
                 item.biliAccess?.usable(store) == true && !store.flag("private")) {
                 biliRefreshTried = true
                 if (refreshBili(item)) return
+            }
+            if (http in setOf(401, 403, 410) && !driveRefreshTried && item.driveMedia != null &&
+                !store.flag("private") && (item.film.site.startsWith("server:") || item.cloudSource.startsWith("server:"))) {
+                driveRefreshTried = true
+                retry()
+                return
             }
             failure = when (http) {
                 401 -> "来源拒绝访问（HTTP $http），请确认登录或选择其他来源"
@@ -871,7 +869,12 @@ class PlaybackService : MediaSessionService() {
             while (isActive) {
                 val waitingIntro = playing && viewing.timing.keepOpening &&
                     player.currentPosition < viewing.timing.opening && player.currentPosition >= viewing.timing.opening-1500
-                delay(if (playing && (viewing.loopEnd > 0 || waitingIntro)) 110 else 660)
+                delay(when {
+                    playing && (viewing.loopEnd > 0 || waitingIntro) -> 110
+                    playing || buffering -> 660
+                    current == null -> 3000
+                    else -> 1500
+                })
                 val now = SystemClock.elapsedRealtime()
                 if (ijk != null && !nativeAnnounced) announceNative()
                 if (viewing.due(now)) {
@@ -964,7 +967,7 @@ class PlaybackService : MediaSessionService() {
                         else -> catalog.preparePlayback(next, recoverEmpty = options.routes == "auto") { headers = it }
                     }
                     if (CloudShare.parse(prepared.episode.url) != null ||
-                        MagnetStream.isMagnet(prepared.episode.url)) null
+                        MagnetStream.isTorrentOrMagnet(prepared.episode.url)) null
                     else prepared.copy(streamHeaders = headers)
                 } catch (ex: CancellationException) { throw ex }
                 catch (_: Exception) { null }
@@ -1083,7 +1086,7 @@ class PlaybackService : MediaSessionService() {
     private fun selectEngine(item: Playback, choice: String?) {
         val requested = PlaybackOptions.read(store)
         val autoIjk = choice == null && requested.engine == "exo" && prefersIjkFormat(item) &&
-            item.film.site != "ephemeral:magnet" && item.audioStream.isBlank() &&
+            item.audioStream.isBlank() &&
             item.cast == null && item.cacheId.isBlank() && !item.discImage
         val desired = choice ?: if (autoIjk) "ijk" else requested.engine
         val path = runCatching { URI(item.episode.url).path.orEmpty().lowercase() }.getOrDefault("")
@@ -1091,7 +1094,7 @@ class PlaybackService : MediaSessionService() {
             desired != "ijk" -> ""
             item.cast != null -> "电脑投屏使用 EXO，仅接收已确认的媒体"
             item.cacheId.isNotBlank() -> "离线自适应分片使用 EXO"
-            item.film.site == "ephemeral:magnet" -> "磁力流媒体使用 EXO"
+            item.driveMedia?.preview == true -> "网盘转码预览流使用 EXO"
             item.audioStream.isNotBlank() -> "分离音轨同步播放使用 EXO"
             path.endsWith(".mpd") -> "DASH 多轨使用 EXO"
             item.publicOnly && path.endsWith(".m3u8") -> "公开目录的分片访问使用 EXO"
@@ -1242,8 +1245,9 @@ class PlaybackService : MediaSessionService() {
         if (!automatic && lockIndexed(item,choice)) return
         if (visibleStream == choice.url) { if (!automatic) lockVideoTrack(item); return }
         val bili = item.film.site == "bili"
+        val isServer = item.film.site.startsWith("server:")
         val site = CinemaData.catalog.find(item.film.site)
-        if (!bili && (site == null || !CinemaData.catalog.authorized(site))) return reject()
+        if (!bili && !isServer && (site == null || !CinemaData.catalog.authorized(site))) return reject()
         if (!choice.url.web()) return reject()
         val publicScope = item.publicOnly || site?.publicOnly == true
         val catalog = CinemaData.catalog
@@ -1268,7 +1272,7 @@ class PlaybackService : MediaSessionService() {
             ensureActive()
             if (closing || epoch != selection || current !== item || ended || nextLookup?.isActive == true ||
                 stamp != catalog.playbackRevision || !accessCurrent(item) ||
-                !bili && (site == null || catalog.find(site.hash) !== site || !catalog.authorized(site)) ||
+                !bili && !isServer && (site == null || catalog.find(site.hash) !== site || !catalog.authorized(site)) ||
                 automatic && (!sourceAutomatic || !player.playWhenReady || seeking)) return@launch
             streamSwitch = null
             if (ready == null) {
@@ -1541,6 +1545,7 @@ class PlaybackService : MediaSessionService() {
             omitEffects = false
             stalls = 0
             biliRefreshTried = false
+            driveRefreshTried = false
         }
         attempted += item.unavailableLines
         attempted += item.line
@@ -1604,6 +1609,7 @@ class PlaybackService : MediaSessionService() {
         cloudProxy?.clearRoutes()
         val dav = DavTransport.parallel(item, accel)
         val useCloudProxy = (cloud && accel.enabled || dav) && item.episode.url.web() && !item.discImage &&
+            item.siteMedia == null &&
             item.manifestMime() == null && item.driveMedia?.preview != true && item.audioStream.isBlank() &&
             !item.live && item.cacheId.isBlank() && !lowerPath.endsWith(".m3u8") && !lowerPath.endsWith(".mpd")
         val playUri = if (useCloudProxy) {
@@ -1634,7 +1640,13 @@ class PlaybackService : MediaSessionService() {
         manifestProbe = null
         val origin = when {
             item.discImage -> DiscSource.forPlayback(this,item,options.agent)
-            item.film.site == "ephemeral:magnet" -> MagnetStream.source(item.film.id)
+            item.film.site == "ephemeral:magnet" -> {
+                if (item.episode.url.startsWith("http://127.0.0.1:", ignoreCase = true)) {
+                    androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
+                        cn.liuguang.cinema.player.torrent.TorrentEngine.sharedLoopbackClient()
+                    )
+                } else MagnetStream.source(item.film.id)
+            }
             item.cacheId.isNotBlank() -> Offline.source(this,item.cacheId)
             useCloudProxy && playUri != item.episode.url -> getCloudProxy().dataSourceFactory()
             item.episode.url.web() -> {
@@ -1818,7 +1830,7 @@ class PlaybackService : MediaSessionService() {
                     }
                     var headers: Map<String, Map<String, String>> = emptyMap()
                     val directFile = site != null && catalog.hostFilesFirst(site) &&
-                        (MagnetStream.isMagnet(next.episode.url) || CloudShare.parse(next.episode.url) != null) &&
+                        (MagnetStream.isTorrentOrMagnet(next.episode.url) || CloudShare.parse(next.episode.url) != null) &&
                         !catalog.componentFirst(site,next.episode.url)
                     val prepared = when {
                         item.film.site == "bili" -> BiliClient.resolve(store,next)
@@ -1831,7 +1843,7 @@ class PlaybackService : MediaSessionService() {
                         return@launch
                     }
                     val resolved = prepared.copy(streamHeaders = headers)
-                    val stream = if (MagnetStream.isMagnet(resolved.episode.url)) {
+                    val stream = if (MagnetStream.isTorrentOrMagnet(resolved.episode.url)) {
                         MagnetStream.open(this@PlaybackService, resolved.episode.url, resolved.film.name, resolved.film.picture)
                             .also { preparedMagnet = it }
                     } else resolved
@@ -1866,7 +1878,30 @@ class PlaybackService : MediaSessionService() {
             ?.targetFor(selection,store.historyGrantRevision,store.siteAccountRevision.value)
         return item.handoffPosition(pending ?: player.currentPosition,prepared,rollingWindow)
     }
-    fun retry() = current?.let { open(it.copy(start = handoffPosition()), true) }
+    fun retry() = current?.let { item ->
+        val pos = handoffPosition(item)
+        val serverSource = item.cloudSource.ifEmpty { item.film.site }
+        if (item.driveMedia != null && serverSource.startsWith("server:")) {
+            val account = Account.read(store).firstOrNull { it.source == serverSource }
+            if (account != null) {
+                val epoch = selection
+                scope.launch {
+                    try {
+                        val refreshed = Servers.play(account, RemoteFile(item.film.id, item.film.name, music = item.audio, path = item.driveMedia.filePath), store)
+                        if (!closing && epoch == selection && current === item) {
+                            open(refreshed.copy(start = pos, driveSubtitles = item.driveSubtitles), true)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (!closing && epoch == selection && current === item) open(item.copy(start = pos), true)
+                    }
+                }
+                return@let
+            }
+        }
+        open(item.copy(start = pos), true)
+    }
     internal fun seekFromUser(position: Long) {
         if (rangeRestricted) return
         withUserSeek(position) { player.seekTo(position) }
@@ -1964,6 +1999,7 @@ class PlaybackService : MediaSessionService() {
         rangeRestricted = false
         biliRefreshing = false
         biliRefreshTried = false
+        driveRefreshTried = false
         feedback.begin(false,false)
         current = null
         rollingWindow = false

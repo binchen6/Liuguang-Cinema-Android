@@ -34,7 +34,7 @@ internal object AliSpaces {
     private const val ROOT = "ali-root."
     private const val ENTRY = "ali-item."
     internal const val DISCOVERY_TTL_MS = 5 * 60_000L
-    internal const val DISCOVERY_FAILURE_TTL_MS = 60_000L
+    internal const val DISCOVERY_FAILURE_TTL_MS = 5_000L
     private class Discovery(val spaces: AliDriveSet?, val expiresAt: Long)
     internal data class CachedDiscovery(val spaces: AliDriveSet?)
     private val discoveryCache = object : LinkedHashMap<String, Discovery>(8, 0.75f, true) {

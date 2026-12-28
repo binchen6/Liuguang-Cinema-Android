@@ -26,10 +26,54 @@ internal class LocalProxyEndpoint private constructor(private val prefix: String
         if (!raw.trimStart().startsWith("{") || raw.length > 2 * 1024 * 1024) return raw
         val page = try { JSONObject(raw) } catch (_: org.json.JSONException) { return raw }
         var changed = false
+        fun convertString(value: String, depth: Int): String {
+            val trimmed = value.trim()
+            if (depth < 4 && trimmed.startsWith("[") && trimmed.endsWith("]") && "/proxy" in trimmed) {
+                val arr = try { JSONArray(trimmed) } catch (_: org.json.JSONException) { null }
+                if (arr != null) {
+                    val before = changed
+                    changed = false
+                    for (i in 0 until minOf(arr.length(), 512)) {
+                        val el = arr.opt(i)
+                        if (el is String) {
+                            val next = convertString(el, depth + 1)
+                            if (next != el) { arr.put(i, next); changed = true }
+                        } else if (el is JSONObject) {
+                            for (name in fields) if (el.has(name)) {
+                                val nested = el.opt(name)
+                                if (nested is String) {
+                                    val next = convertString(nested, depth + 1)
+                                    if (next != nested) { el.put(name, next); changed = true }
+                                }
+                            }
+                        }
+                    }
+                    if (changed) return arr.toString()
+                    changed = before
+                }
+            }
+            if ('$' in value || ('#' in value && "/proxy" in value)) {
+                var replaced = false
+                val mapped = value.split('#').joinToString("#") { part ->
+                    val sep = part.indexOf('$')
+                    if (sep > 0 && sep < part.lastIndex) {
+                        val tail = part.substring(sep + 1)
+                        val next = route(tail)
+                        if (next != tail) { replaced = true; part.substring(0, sep + 1) + next } else part
+                    } else {
+                        val trimmedPart = part.trim()
+                        val next = route(trimmedPart)
+                        if (next != trimmedPart) { replaced = true; next } else part
+                    }
+                }
+                if (replaced) return mapped
+            }
+            return route(value)
+        }
         fun convert(item: Any?, depth: Int): Any {
             if (item == null || depth > 5) return item ?: JSONObject.NULL
             when (item) {
-                is String -> return route(item).also { if (it != item) changed = true }
+                is String -> return convertString(item, depth).also { if (it != item) changed = true }
                 is JSONArray -> for (i in 0 until minOf(item.length(),512)) item.put(i,convert(item.opt(i),depth+1))
                 is JSONObject -> for (name in fields) if (item.has(name)) item.put(name,convert(item.opt(name),depth+1))
             }
@@ -77,6 +121,18 @@ internal class LocalProxyEndpoint private constructor(private val prefix: String
             value.none(Char::isISOControl) && value == value.trim() && '\\' !in value &&
                 !value.startsWith("//") && value.split('/').none { it == ".." }
 
+        private fun safeJsonValue(item: Any?, depth: Int = 0): Boolean {
+            if (depth > 4) return false
+            return when (item) {
+                null, JSONObject.NULL, is Number, is Boolean -> true
+                is String -> if ("://" in item || forbiddenScheme.containsMatchIn(item))
+                    cn.liuguang.cinema.data.Net.isPublicEndpoint(item) else !item.any(Char::isISOControl)
+                is JSONArray -> item.length() <= 64 && (0 until item.length()).all { safeJsonValue(item.opt(it), depth + 1) }
+                is JSONObject -> item.length() <= 64 && item.keys().asSequence().all { k -> safeJsonValue(item.opt(k), depth + 1) }
+                else -> false
+            }
+        }
+
         // Some SDKs encode the nested media URL once. Check the same public
         // destination policy as plain URLs, then forward the original query
         // unchanged. Never expose an unverified opaque token as a route.
@@ -107,8 +163,8 @@ internal class LocalProxyEndpoint private constructor(private val prefix: String
                 else -> return raw
             }
             val query = raw.substring(prefix.length)
-            val fields = query.split('&',limit=34)
-            if (fields.size !in 2..33) return raw
+            val fields = query.split('&',limit=65)
+            if (fields.size !in 2..64) return raw
             var doIndex = -1
             var doValue = ""
             val seen = mutableSetOf("site")
@@ -130,8 +186,14 @@ internal class LocalProxyEndpoint private constructor(private val prefix: String
                 if (mediaOnly && key != "url" && !(key=="type" && slot.matches(value))) return raw
                 if (key.equals("url",true)) {
                     if (!publicMedia(value)) return raw
-                } else if (("://" in value || forbiddenScheme.containsMatchIn(value)) &&
-                    !cn.liuguang.cinema.data.Net.isPublicEndpoint(value)) return raw
+                } else if ("://" in value || forbiddenScheme.containsMatchIn(value)) {
+                    val trimmed = value.trim()
+                    val jsonOk = (trimmed.startsWith("{") && trimmed.endsWith("}")) &&
+                        runCatching { safeJsonValue(JSONObject(trimmed)) }.getOrDefault(false) ||
+                        (trimmed.startsWith("[") && trimmed.endsWith("]")) &&
+                        runCatching { safeJsonValue(JSONArray(trimmed)) }.getOrDefault(false)
+                    if (!jsonOk && !cn.liuguang.cinema.data.Net.isPublicEndpoint(value)) return raw
+                }
             }
             if (doIndex < 0 || mediaOnly && "url" !in seen) return raw
             if (doIndex == 0) return "proxy://$query"

@@ -28,11 +28,41 @@ internal fun Vault.linkSensitiveValues(): Set<String> = synchronized(this) {
             cookie.split(';').forEach { include(it.substringAfter('=',"").trim()) }
         }
         include(json("bili.sync").text("proof"))
+        include(string("ai.key"))
+        include(string("tmdb.apiKey"))
         for (account in Account.read(this@linkSensitiveValues)) {
             include(account.secret)
             include(account.refreshToken)
             if (account.type.browser) account.secret.split(';').forEach {
                 include(it.substringAfter('=',"").trim())
+            }
+        }
+        val nativeKeys = LinkedHashSet<String>(loadedKeys("local.repoNativeCreds.v1."))
+        array("repos").objects().forEach { row ->
+            val origin = row.text("origin")
+            if (origin.isNotBlank()) nativeKeys.add(cn.liuguang.cinema.catalog.DirectoryNativeCredentials.vaultKey(origin))
+        }
+        for (name in nativeKeys) {
+            val raw = string(name)
+            if (raw.isEmpty() || raw == "{}") continue
+            runCatching {
+                val root = JSONObject(raw)
+                root.optJSONObject("prefs")?.let { prefs ->
+                    for (ns in prefs.keys()) prefs.optJSONObject(ns)?.let { obj ->
+                        for (k in obj.keys()) {
+                            val v = obj.optString(k)
+                            include(v)
+                            if (';' in v) v.split(';').forEach { include(it.substringAfter('=',"").trim()) }
+                        }
+                    }
+                }
+                root.optJSONObject("files")?.let { files ->
+                    for (rel in files.keys()) {
+                        val v = files.optString(rel).trim()
+                        include(v)
+                        if (';' in v) v.split(';').forEach { include(it.substringAfter('=',"").trim()) }
+                    }
+                }
             }
         }
     }
@@ -46,6 +76,7 @@ internal class SiteAccounts(private val store: Vault) {
     companion object {
         const val KEY = "local.siteAccounts.v1"
         private const val LIMIT = 4096
+        private fun cookieLimit(login: LoginSite) = if (login == LoginSite.BILI) 4096 else 8192
         // A logout must outlive a future sign-in with the same provider ID.
         // Keep the explicit local block instead of exposing a stale private
         // cookie when the bridge is no longer linked to the previous owner.
@@ -132,7 +163,7 @@ internal class SiteAccounts(private val store: Vault) {
         /** A preferences editor may copy back a snapshot or delete individual
          * fields. Only a complete, changed credential can propose a login. */
         internal fun candidate(login: LoginSite, input: String, current: String): String? {
-            if (input.length > 4096 || input.any { it.code !in 32..126 }) return null
+            if (input.length > cookieLimit(login) || input.any { it.code !in 32..126 }) return null
             val value = cookieBody(input)
             if (cookiePrefix.containsMatchIn(value) || !valid(login,value)) return null
             val values = pairs(value)
@@ -155,7 +186,7 @@ internal class SiteAccounts(private val store: Vault) {
             return value
         }
         fun valid(login: LoginSite, input: String): Boolean {
-            if (input.length !in 1..4096 || input.any { it.code !in 32..126 } || !CredentialsInput.valid(login,input)) return false
+            if (input.length !in 1..cookieLimit(login) || input.any { it.code !in 32..126 } || !CredentialsInput.valid(login,input)) return false
             val names = pairs(input).filter { it.substringAfter('=',"").isNotBlank() }
                 .map { it.substringBefore('=').trim() }
             return when (login) {
@@ -226,11 +257,17 @@ internal class SiteAccounts(private val store: Vault) {
         if (store.flag("private")) return@synchronized SiteAccess.CHANGED
         val id = repoEntry.text("owner")
         if (id.isEmpty() || id != current(login)) return@synchronized SiteAccess.CHANGED
-        if (!digest(site).matches(digestPattern)) return@synchronized SiteAccess.NATIVE
+        val actualDigest = digest(site)
+        if (!actualDigest.matches(digestPattern)) return@synchronized SiteAccess.NATIVE
+        val pinnedDigests = repoEntry.optJSONObject("digests")
+        val pinnedValue = pinnedDigests?.optString(site.componentId).orEmpty()
+        val digestPinned = pinnedDigests == null || pinnedValue.isEmpty() || pinnedValue == actualDigest
         if (site.script) {
-            if (canDelegateScript(site,login)) SiteAccess.LINKED else SiteAccess.NATIVE
+            if (!digestPinned) SiteAccess.CHANGED
+            else if (canDelegateScript(site,login)) SiteAccess.LINKED else SiteAccess.NATIVE
         } else if (canShare(site)) {
-            if (repoEntry.optBoolean("shared")) SiteAccess.SHARED
+            if (!digestPinned) SiteAccess.CHANGED
+            else if (repoEntry.optBoolean("shared")) SiteAccess.SHARED
             else if (login == LoginSite.ALI) SiteAccess.NATIVE
             else SiteAccess.LINKED
         } else SiteAccess.NATIVE
@@ -267,9 +304,16 @@ internal class SiteAccounts(private val store: Vault) {
         val entries = store.json(KEY)
         val group = UUID.randomUUID().toString()
         val rKey = repoKey(source,login)
+        val pinned = JSONObject()
+        for (site in sites) {
+            if (!eligible(site) || site.source != source) continue
+            val jar = digests[site.hash]?.takeIf { it.matches(digestPattern) && it == digest(site) } ?: continue
+            pinned.put(site.componentId, jar)
+        }
         entries.put(rKey,JSONObject().put("repo",true).put("source",source).put("owner",owner)
             .put("off",false).put("shared",useShared)
             .put("publicSearch",login == LoginSite.BILI).put("officialPlayback",login == LoginSite.BILI)
+            .put("digests",pinned)
             .put("group",group).put("id",UUID.randomUUID().toString()))
         var count = 0
         for (site in sites) {

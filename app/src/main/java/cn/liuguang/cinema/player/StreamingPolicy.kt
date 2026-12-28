@@ -136,12 +136,18 @@ object WarmCache {
     @Synchronized private fun disk(context: Context): SimpleCache {
         if (!::cache.isInitialized) {
             val dir = File(context.cacheDir,"preload")
-            val size = minOf(384L * 1024 * 1024,context.cacheDir.usableSpace / 10)
+            val size = minOf(96L * 1024 * 1024, context.cacheDir.usableSpace / 12)
             cache = SimpleCache(dir,LeastRecentlyUsedCacheEvictor(size),StandaloneDatabaseProvider(context))
         }
         return cache
     }
-    internal fun bytes(context: Context) = disk(context).cacheSpace
+    internal fun warmAsync(context: Context) {
+        if (!::cache.isInitialized) Thread({ runCatching { disk(context.applicationContext) } }, "warm-cache-init").apply { isDaemon = true }.start()
+    }
+    internal fun bytes(context: Context) = if (::cache.isInitialized) cache.cacheSpace else {
+        val dir = File(context.cacheDir, "preload")
+        if (dir.isDirectory) dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+    }
     internal suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
         val target = disk(context)
         for (key in target.keys.toList()) {
@@ -154,8 +160,10 @@ object WarmCache {
     internal fun source(context: Context, play: Playback, userAgent: String, probe: ManifestProbe?): CacheDataSource.Factory =
         CacheDataSource.Factory().setCache(disk(context))
             .setCacheKeyFactory { spec ->
+                // Public non-credential media only (enforced by eligible()); omit process UUID
+                // so cached bytes remain reusable across restarts instead of turning into dead flash data.
                 val referer = play.headers.entries.firstOrNull { it.key.equals("referer",true) }?.value.orEmpty().lowercase()
-                listOf(process,play.film.site,play.publicOnly.toString(),spec.uri.toString(),userAgent,referer)
+                listOf(play.film.site,play.publicOnly.toString(),spec.uri.toString(),userAgent,referer)
                     .joinToString("\u0000").sha256()
             }
             .setUpstreamDataSourceFactory(MediaNetwork.source(play,userAgent,probe=probe))

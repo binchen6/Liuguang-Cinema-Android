@@ -39,7 +39,7 @@ import kotlinx.coroutines.*
         }
         return
     }
-    key(site,unified,jar) {
+    key(site,unified) {
         var selected by remember(unified) { mutableStateOf(unified?.login) }
         var signingIn by remember { mutableStateOf<Consent?>(null) }
         var autoLoginTried by remember(unified) { mutableStateOf(false) }
@@ -117,7 +117,7 @@ import kotlinx.coroutines.*
                                 ?: Repository(site.source, repoName, org.json.JSONObject(), repoSites, emptyList())
                             model.catalog.grantRepositoryAccount(
                                 targetRepo, login,
-                                shared = !site.script && (preferDirectReuse || login == LoginSite.ALI),
+                                shared = repoSites.any { !it.script } && (preferDirectReuse || login == LoginSite.ALI),
                                 expected = freshLogin, expectedAccess = freshAccess
                             )
                             model.store.flush(SiteAccounts.KEY)
@@ -216,7 +216,7 @@ import kotlinx.coroutines.*
                                     val targetRepo = repo ?: Repository(site.source,repoName,org.json.JSONObject(),repoSites,emptyList())
                                     withContext(Dispatchers.IO) {
                                         model.catalog.grantRepositoryAccount(targetRepo,login,
-                                            shared = !site.script && (preferDirectReuse || login == LoginSite.ALI),
+                                            shared = repoSites.any { !it.script } && (preferDirectReuse || login == LoginSite.ALI),
                                             expected = snapshot.login,expectedAccess = snapshot.access)
                                     }
                                     model.store.flush(SiteAccounts.KEY)

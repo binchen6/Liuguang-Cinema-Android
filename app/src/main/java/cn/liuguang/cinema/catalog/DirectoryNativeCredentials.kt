@@ -11,14 +11,16 @@ import org.json.JSONObject
  * credentials (preferences rejected by DirectoryOptions and small text files).
  * Never synced, never shared across repositories, cleared only for this repo. */
 internal object DirectoryNativeCredentials {
-    const val MAX_TOTAL = 64 * 1024
-    const val MAX_PREF_VALUE = 8192
-    const val MAX_FILE_BYTES = 16384
-    private const val MAX_NAMESPACES = 24
-    private const val MAX_PREFS_PER_NS = 32
-    private const val MAX_FILES = 24
-    private val safeRelPath = Regex("""^(?:files|files/TV|cache|cache/TV|ext_files|ext_files/TV)/[A-Za-z0-9._-]{1,96}$""")
+    const val MAX_TOTAL = 131072
+    const val MAX_PREF_VALUE = 32768
+    const val MAX_FILE_BYTES = 65536
+    private const val MAX_NAMESPACES = 32
+    private const val MAX_PREFS_PER_NS = 48
+    private const val MAX_FILES = 36
+    private val safeRelPath = Regex("""^(?:files|files/TV|files/tv|cache|cache/TV|cache/tv|ext_files|ext_files/TV|ext_files/tv|ext_cache|ext_cache/TV)(?:/[A-Za-z0-9._\u4E00-\u9FFF-]{1,64}){1,3}$""")
     private val excludedSuffix = Regex("""(?i)\.(?:so|dex|jar|png|jpe?g|webp|gif|zip|db|sqlite|tmp|part)$""")
+    private val ucMatch = Regex("(?i)(?:^|[._-])uc(?:[._-]|$|cookie|ck|token|pan)")
+    private val aliMatch = Regex("(?i)(?:^|[._-])(?:ali|alipan|aliyun|aliyundrive)(?:[._-]|$|token|cookie|ck|drive|pan)")
 
     fun vaultKey(source: String): String = "local.repoNativeCreds.v1." + source.sha256()
 
@@ -96,6 +98,82 @@ internal object DirectoryNativeCredentials {
         return if (encoded.length <= MAX_TOTAL) encoded else raw.ifBlank { "{}" }
     }
 
+    /** Merges two staged delta JSON strings while preserving the delta schema
+     * (`prefs[ns] = [clear: Boolean, {k: v | null}]` and `files[rel] = text | null`). */
+    fun mergeDeltas(firstRaw: String, secondRaw: String): String {
+        if (firstRaw.isBlank()) return secondRaw.ifBlank { "{}" }
+        if (secondRaw.isBlank() || secondRaw.length > MAX_TOTAL) return firstRaw
+        val first = runCatching { JSONObject(firstRaw) }.getOrNull() ?: return secondRaw
+        val second = runCatching { JSONObject(secondRaw) }.getOrNull() ?: return firstRaw
+        val out = JSONObject()
+
+        val prefs = JSONObject()
+        first.optJSONObject("prefs")?.let { p1 ->
+            for (ns in p1.keys()) {
+                val row = p1.optJSONArray(ns) ?: continue
+                if (row.length() == 2 && row.opt(0) is Boolean) {
+                    val vals = row.optJSONObject(1)?.let { JSONObject(it.toString()) } ?: JSONObject()
+                    prefs.put(ns, JSONArray().put(row.getBoolean(0)).put(vals))
+                }
+            }
+        }
+        second.optJSONObject("prefs")?.let { p2 ->
+            for (ns in p2.keys()) {
+                if (ns.length !in 1..256 || ns.any(Char::isISOControl)) continue
+                val row = p2.optJSONArray(ns) ?: continue
+                if (row.length() != 2 || row.opt(0) !is Boolean) continue
+                val clear2 = row.getBoolean(0)
+                val existing = prefs.optJSONArray(ns)
+                val clear1 = existing?.optBoolean(0) == true
+                val target = if (clear2) JSONObject() else (existing?.optJSONObject(1) ?: JSONObject())
+                val changes = row.optJSONObject(1) ?: JSONObject()
+                for (key in changes.keys()) {
+                    if (key.length !in 1..256 || key.any(Char::isISOControl)) continue
+                    if (changes.isNull(key)) target.put(key, JSONObject.NULL)
+                    else {
+                        val value = changes.opt(key) as? String ?: continue
+                        if (value.length <= MAX_PREF_VALUE && (target.has(key) || target.length() < MAX_PREFS_PER_NS)) {
+                            target.put(key, value)
+                        }
+                    }
+                }
+                if (clear1 || clear2 || target.length() > 0) {
+                    if (prefs.has(ns) || prefs.length() < MAX_NAMESPACES) {
+                        prefs.put(ns, JSONArray().put(clear1 || clear2).put(target))
+                    }
+                }
+            }
+        }
+        if (prefs.length() > 0) out.put("prefs", prefs)
+
+        val files = JSONObject()
+        first.optJSONObject("files")?.let { f1 ->
+            for (rel in f1.keys()) {
+                if (!safeRelPath.matches(rel) || excludedSuffix.containsMatchIn(rel)) continue
+                if (f1.isNull(rel)) files.put(rel, JSONObject.NULL)
+                else (f1.opt(rel) as? String)?.let { files.put(rel, it) }
+            }
+        }
+        second.optJSONObject("files")?.let { f2 ->
+            for (rel in f2.keys()) {
+                if (!safeRelPath.matches(rel) || excludedSuffix.containsMatchIn(rel)) continue
+                if (f2.isNull(rel)) files.put(rel, JSONObject.NULL)
+                else {
+                    val content = f2.opt(rel) as? String ?: continue
+                    val size = content.toByteArray(Charsets.UTF_8).size
+                    if (size <= MAX_FILE_BYTES && '\u0000' !in content &&
+                        (files.has(rel) || files.length() < MAX_FILES)) {
+                        files.put(rel, content)
+                    }
+                }
+            }
+        }
+        if (files.length() > 0) out.put("files", files)
+
+        val encoded = out.toString()
+        return if (encoded.length <= MAX_TOTAL) encoded else firstRaw
+    }
+
     fun save(store: Vault, source: String, deltaRaw: String): Boolean = synchronized(store) {
         if (source.isBlank() || store.flag("private") || deltaRaw.isBlank()) return@synchronized false
         val key = vaultKey(source)
@@ -124,10 +202,10 @@ internal object DirectoryNativeCredentials {
                         ?: SiteAccounts.alias(k)
                     val matchesName = when (login) {
                         LoginSite.QUARK -> k.contains("quark", true)
-                        LoginSite.UC -> Regex("(?i)(?:^|[._-])uc(?:[._-]|$|cookie|ck|token|pan)").containsMatchIn(k)
+                        LoginSite.UC -> ucMatch.containsMatchIn(k)
                         LoginSite.BAIDU -> k.contains("baidu", true) || k.contains("bduss", true) || k.contains("bd_ck", true) || k.contains("bd_cookie", true)
                         LoginSite.BILI -> k.contains("bili", true) || k.equals("SESSDATA", true)
-                        LoginSite.ALI -> k.contains("ali", true)
+                        LoginSite.ALI -> aliMatch.containsMatchIn(k)
                     }
                     if (mapped == login || matchesName) {
                         obj.remove(k)
@@ -172,6 +250,14 @@ internal object DirectoryNativeCredentials {
             }
             if (clear || values.length() > 0) {
                 prefDelta.put(namespace, JSONArray().put(clear || prevClear).put(values))
+            }
+        }
+
+        @Synchronized fun recordTypedPref(namespace: String, key: String, value: Any?) {
+            when (value) {
+                null -> recordPref(namespace, false, key, null)
+                is String -> recordPref(namespace, false, key, value)
+                is Boolean, is Int, is Long, is Float -> recordPref(namespace, false, key, value.toString())
             }
         }
 

@@ -17,7 +17,9 @@ internal data class StorageUsage(val posters: Long, val preload: Long, val downl
             val folder = File(context.noBackupFilesDir,"media")
             val offline = folder.walkTopDown().maxDepth(3).onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
                 .filter { it.isFile && it.extension == "exo" }.sumOf { it.length() }
-            return StorageUsage(SingletonImageLoader.get(context).diskCache?.size ?: 0,WarmCache.bytes(context),offline)
+            val tmdbDir = File(context.cacheDir, "tmdb")
+            val tmdbBytes = if (tmdbDir.isDirectory) tmdbDir.walkTopDown().maxDepth(1).filter { it.isFile }.sumOf { it.length() } else 0L
+            return StorageUsage((SingletonImageLoader.get(context).diskCache?.size ?: 0) + tmdbBytes,WarmCache.bytes(context),offline)
         }
     }
 }
@@ -47,5 +49,6 @@ internal fun deviceReport(context: Context,catalog: Catalog): JSONObject {
         .put("sites",repos.sumOf { it.sites.size })
         .put("posterCacheBytes",usage.posters)
         .put("preloadBytes",usage.preload)
+        .put("tmdbEnabled",TmdbService.isEnabled(CinemaData.vault))
         .put("playback",PlaybackHealth.json())
 }

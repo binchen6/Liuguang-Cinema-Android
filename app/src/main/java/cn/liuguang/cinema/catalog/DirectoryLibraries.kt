@@ -165,7 +165,7 @@ internal object DirectoryLibraries {
     private val cachedZipName = Regex("""libs-([0-9a-f]{64})\.zip""")
     private val sessionZipName = Regex("""session-catalog[0-9a-f]{32}-libs-[0-9a-f]{64}\.zip""")
     private val legacyName = Regex("session-catalog[0-9a-f]{32}")
-    private val dexName = Regex("""classes(?:[2-9]|1[0-2])?\.dex""")
+    private val dexName = Regex("""classes(?:[2-9]|[1-5][0-9]|6[0-4])?\.dex""")
     private val openedRoots = hashSetOf<String>()
 
     // POSIX unlinks read-only images directly. On a Windows JVM the DOS
@@ -319,7 +319,7 @@ internal object DirectoryLibraries {
      * A DexClassLoader must own both the DEX and libraries. Calling System.load
      * here would register JNI with the host and lose per-directory ownership. */
     fun legacyImage(base: File, files: Map<String,ByteArray>, dex: Map<Int,ByteBuffer>): File {
-        require(safeNames(files) && 1 in dex && dex.keys.all { it in 1..12 })
+        require(safeNames(files) && 1 in dex && dex.keys.all { it in 1..64 })
         require(safeDirectory(base))
         val directory = File(base,"session-" + imageId())
         check(directory.mkdir())

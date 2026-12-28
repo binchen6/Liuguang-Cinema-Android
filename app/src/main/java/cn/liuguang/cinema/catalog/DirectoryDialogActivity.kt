@@ -344,12 +344,20 @@ class DirectoryDialogActivity : ComponentActivity() {
         request?.contentChanged(visible)
     }
 
-    // Preferences opened from an Activity or its Dialog must reach the
-    // very same archive, never the application's unscoped preferences.
+    // Preferences and filesystem storage opened from an Activity or its Dialog must reach the
+    // very same archive, never the application's unscoped storage.
     override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
         request?.owner?.getSharedPreferences(name,mode) ?: super.getSharedPreferences(name,mode)
     override fun deleteSharedPreferences(name: String?): Boolean =
         request?.owner?.deleteSharedPreferences(name) ?: super.deleteSharedPreferences(name)
+    override fun getFilesDir(): java.io.File = request?.owner?.filesDir ?: super.getFilesDir()
+    override fun getCacheDir(): java.io.File = request?.owner?.cacheDir ?: super.getCacheDir()
+    override fun getCodeCacheDir(): java.io.File = request?.owner?.codeCacheDir ?: super.getCodeCacheDir()
+    override fun getExternalFilesDir(type: String?): java.io.File? = request?.owner?.getExternalFilesDir(type) ?: super.getExternalFilesDir(type)
+    override fun getExternalCacheDir(): java.io.File? = request?.owner?.externalCacheDir ?: super.getExternalCacheDir()
+    override fun getNoBackupFilesDir(): java.io.File = request?.owner?.noBackupFilesDir ?: super.getNoBackupFilesDir()
+    override fun getDir(name: String?, mode: Int): java.io.File = request?.owner?.getDir(name, mode) ?: super.getDir(name, mode)
+    override fun getApplicationContext(): android.content.Context = request?.owner ?: super.getApplicationContext()
     private var assistant: DirectoryQrAssist? = null
     private val timer = Handler(Looper.getMainLooper())
     private val expire = Runnable { request?.cancelled() }

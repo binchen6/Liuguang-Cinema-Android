@@ -320,7 +320,27 @@
         for (let i = bytes.length - n; i < bytes.length; i++) if (bytes[i] !== n) return bytes;
         return bytes.slice(0, bytes.length - n);
     }
-    const Config = { mode: { CBC: 'CBC', ECB: 'ECB' }, pad: { Pkcs7: 'Pkcs7', NoPadding: 'NoPadding' } };
+    function zeroPad(bytes) {
+        const rem = bytes.length % 16;
+        return rem === 0 ? bytes.slice() : bytes.concat(new Array(16 - rem).fill(0));
+    }
+    function zeroUnpad(bytes) {
+        let end = bytes.length;
+        while (end > 0 && bytes[end - 1] === 0) end--;
+        return bytes.slice(0, end);
+    }
+    function hmac(hashFn, blockSize, keyInput, messageInput) {
+        let key = toBytes(keyInput);
+        if (key.length > blockSize) key = hashFn(key);
+        while (key.length < blockSize) key.push(0);
+        const ipad = key.map(b => b ^ 0x36);
+        const opad = key.map(b => b ^ 0x5c);
+        return hashFn(opad.concat(hashFn(ipad.concat(toBytes(messageInput)))));
+    }
+    const Config = {
+        mode: { CBC: 'CBC', ECB: 'ECB' },
+        pad: { Pkcs7: 'Pkcs7', PKCS7: 'Pkcs7', ZeroPadding: 'ZeroPadding', NoPadding: 'NoPadding' }
+    };
     const AES = {
         encrypt(message, key, cfg = {}) {
             const plain = message instanceof WordArray ? message.bytes : toBytes(message);
@@ -338,16 +358,23 @@
                 prefix = utf8Bytes('Salted__').concat(salt);
             }
             const cipherKey = expandKey(actualKey);
+            const isEcb = cfg.mode === Config.mode.ECB || String(cfg.mode || '').toUpperCase() === 'ECB';
             const ivBytes = cfg.iv ? normalKey(cfg.iv) : (iv || new Array(16).fill(0));
-            const pad = (cfg.padding || cfg.pad) === Config.pad.NoPadding ? plain : pkcs7(plain);
+            const padding = cfg.padding || cfg.pad;
+            const pad = padding === Config.pad.NoPadding ? plain
+                : padding === Config.pad.ZeroPadding ? zeroPad(plain)
+                : pkcs7(plain);
             const out = [];
             let prev = ivBytes.slice(0, 16);
             while (prev.length < 16) prev.push(0);
             for (let i = 0; i < pad.length; i += 16) {
                 const block = pad.slice(i, i + 16);
-                for (let j = 0; j < 16; j++) block[j] ^= prev[j];
-                prev = encryptBlock(block, cipherKey);
-                out.push(...prev);
+                if (!isEcb) {
+                    for (let j = 0; j < 16; j++) block[j] ^= prev[j];
+                }
+                const enc = encryptBlock(block, cipherKey);
+                if (!isEcb) prev = enc;
+                out.push(...enc);
             }
             const ciphertext = new WordArray(prefix.concat(out));
             const params = {
@@ -357,7 +384,8 @@
             return params;
         },
         decrypt(ciphertext, key, cfg = {}) {
-            let bytes = ciphertext instanceof WordArray ? ciphertext.bytes : typeof ciphertext === 'string' ? b64Decode(ciphertext) : toBytes(ciphertext);
+            const unwrapped = (ciphertext && typeof ciphertext === 'object' && ciphertext.ciphertext) ? ciphertext.ciphertext : ciphertext;
+            let bytes = unwrapped instanceof WordArray ? unwrapped.bytes : typeof unwrapped === 'string' ? b64Decode(unwrapped) : toBytes(unwrapped);
             let actualKey, iv = cfg.iv ? normalKey(cfg.iv) : null;
             const rawKey = key instanceof WordArray ? key.bytes : (key && key.bytes ? key.bytes : normalKey(key));
             if (key instanceof WordArray || key && key.bytes || Array.isArray(key) || key instanceof Uint8Array) actualKey = rawKey;
@@ -371,6 +399,7 @@
             }
             if (!iv) iv = new Array(16).fill(0);
             if (actualKey.length !== 16 && actualKey.length !== 24 && actualKey.length !== 32) actualKey = actualKey.slice(0, 16);
+            const isEcb = cfg.mode === Config.mode.ECB || String(cfg.mode || '').toUpperCase() === 'ECB';
             const cipherKey = expandKey(actualKey);
             const out = [];
             let prev = iv.slice(0, 16);
@@ -378,11 +407,16 @@
             for (let i = 0; i + 15 < bytes.length; i += 16) {
                 const block = bytes.slice(i, i + 16);
                 const plain = decryptBlock(block, cipherKey);
-                for (let j = 0; j < 16; j++) plain[j] ^= prev[j];
+                if (!isEcb) {
+                    for (let j = 0; j < 16; j++) plain[j] ^= prev[j];
+                    prev = block;
+                }
                 out.push(...plain);
-                prev = block;
             }
-            const unpadded = (cfg.padding || cfg.pad) === Config.pad.NoPadding ? out : unpad(out);
+            const padding = cfg.padding || cfg.pad;
+            const unpadded = padding === Config.pad.NoPadding ? out
+                : padding === Config.pad.ZeroPadding ? zeroUnpad(out)
+                : unpad(out);
             return new WordArray(unpadded);
         }
     };
@@ -391,6 +425,9 @@
         MD5: input => new WordArray(md5(input)),
         SHA1: input => new WordArray(sha1(input)),
         SHA256: input => new WordArray(sha256(input)),
+        HmacMD5: (msg, key) => new WordArray(hmac(md5, 64, key, msg)),
+        HmacSHA1: (msg, key) => new WordArray(hmac(sha1, 64, key, msg)),
+        HmacSHA256: (msg, key) => new WordArray(hmac(sha256, 64, key, msg)),
         AES, enc: Enc, lib: { WordArray }, mode: Config.mode, pad: Config.pad,
         Base64: { stringify: s => b64Encode(toBytes(s)), parse: s => utf8String(b64Decode(s)) },
         WordArray: { create: bytes => new WordArray(bytes || []) }

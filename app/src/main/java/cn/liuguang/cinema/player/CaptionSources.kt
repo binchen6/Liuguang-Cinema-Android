@@ -29,13 +29,16 @@ internal object CaptionSources {
             return item.film.localSubtitles.entries.filter { it.value.startsWith("content://") }
                 .sortedByDescending { it.value==item.subtitle }.take(12).map { CaptionTrack(it.key,it.value) }
         }
-        if (item.driveSubtitles.isNotEmpty() && item.film.site.startsWith("server:")) {
+        if (item.driveSubtitles.isNotEmpty() && (item.film.site.startsWith("server:") || item.cloudSource.startsWith("server:"))) {
             return item.driveSubtitles.take(12).filter { !it.directory && CaptionFiles.matches(item.film.name,it.name) }
                 .map { CaptionTrack(it.name,"",it) }
         }
         val raw=item.subtitle.trim()
         if (raw.isEmpty() || raw.length>CaptionFiles.LIMIT) return emptyList()
         if (raw.startsWith("content://")) return if (item.film.site=="local") listOf(CaptionTrack("本地字幕",raw)) else emptyList()
+        if (raw.startsWith("file://") && item.film.site=="ephemeral:magnet") {
+            return listOf(CaptionTrack("内嵌/同目录字幕", raw))
+        }
         val result=mutableListOf<CaptionTrack>()
         fun add(name:String, value:String) {
             val url=remote(value.trim()) ?: return
@@ -149,6 +152,14 @@ internal object CaptionSources {
         val raw=track.value
         when {
             raw.startsWith("content://") && item.film.site=="local" -> MediaExtras.readText(context,raw.toUri())
+            raw.startsWith("file://") && item.film.site=="ephemeral:magnet" -> {
+                val target = java.io.File(java.net.URI(raw)).canonicalFile
+                val base = java.io.File(context.cacheDir, item.film.id).canonicalFile
+                val prefix = base.path.trimEnd(java.io.File.separatorChar) + java.io.File.separatorChar
+                if (!target.path.startsWith(prefix) || !target.isFile || target.length() > CaptionFiles.LIMIT)
+                    throw UserProblem("无法读取该磁力字幕")
+                CaptionFiles.decode(target.readBytes())
+            }
             raw.web() -> {
                 // No playback headers or credentials are copied to arbitrary subtitle hosts.
                 val headers=if (track.bili) mapOf("Referer" to "https://www.bilibili.com/") else emptyMap()

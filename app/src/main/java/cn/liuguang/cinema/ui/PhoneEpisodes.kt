@@ -134,6 +134,7 @@ internal fun episodeDisplayName(name: String, wide: Boolean = false): String {
 
 @Composable internal fun EpisodeShelf(model: CinemaModel, film: Film, lineIndex: Int, current: Int,
                                       selection: Set<Int>? = null, locked: Set<Int> = emptySet(), allowSort: Boolean = true,
+                                      tmdbEpisodes: Map<Int, TmdbEpisodeMeta> = emptyMap(),
                                       onPlay: (Int) -> Unit) {
     val line = film.lines.getOrNull(lineIndex) ?: return
     var fullName by remember(film.identity,lineIndex) { mutableStateOf<String?>(null) }
@@ -209,9 +210,19 @@ internal fun episodeDisplayName(name: String, wide: Boolean = false): String {
     if (search) Field("输入集号或集名", text,limit = 60) { text = it }
     if (shown.isEmpty()) Hint("没找到这一集","清除搜索") { text = "" }
     else BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val numeric = standard && selection == null
-        val labels = remember(line,shown,numeric) {
-            shown.map { i -> i to if (numeric) (i+1).toString() else episodeDisplayName(line.episodes[i].name,wide=true) }
+        val numeric = standard && selection == null && tmdbEpisodes.isEmpty()
+        val labels = remember(line,shown,numeric,tmdbEpisodes) {
+            shown.map { i ->
+                val rawName = line.episodes[i].name
+                val epNum = Regex("""^第?\s*0*(\d+)\s*集?$""").matchEntire(rawName.trim())?.groupValues?.get(1)?.toIntOrNull()
+                val tmdbName = epNum?.let { tmdbEpisodes[it]?.name?.takeIf(String::isNotBlank) }
+                val title = when {
+                    numeric -> (i + 1).toString()
+                    epNum != null && tmdbName != null -> "$epNum · $tmdbName"
+                    else -> episodeDisplayName(rawName, wide = true)
+                }
+                i to title
+            }
         }
         val size = with(LocalDensity.current) { typography.labelMedium.fontSize.toDp().value }
         // Reserve a consistent column for the common two-line number/size

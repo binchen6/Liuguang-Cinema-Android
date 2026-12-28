@@ -787,7 +787,7 @@ internal enum class Drawer(val title: String) {
                                 } else {
                                     PlayerControls(state, item, activity, actionFocus) { pointer = it }
                                 }
-                                if (!locked) {
+                                if (!locked && !layout.tv) {
                                     Box(Modifier.align(Alignment.TopEnd).padding(top = 62.dp, end = 6.dp)) {
                                         Tool(Icons.Outlined.Share, "分享") { model.sharePlayback(item) }
                                     }

@@ -254,6 +254,7 @@ internal fun LazyListScope.section(id: String, block: @Composable ColumnScope.()
                     SavedToggle(model,"douban.enabled","豆瓣封面与评分","为目录和详情补全豆瓣封面与评分，无痕时暂停",true)
                 }
                 SavedChoice(model,"vod.recommendations","推荐来源",listOf("站点推荐","豆瓣推荐"),listOf("0","1"),"0")
+                TmdbSettingsSection(model)
             }
         }
         if ("network" in groups) {
@@ -298,6 +299,73 @@ internal fun LazyListScope.section(id: String, block: @Composable ColumnScope.()
     }
 }
 
+@Composable private fun TmdbSettingsSection(model: CinemaModel) {
+    val store = model.store
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var keyDraft by remember { mutableStateOf(store.string(TmdbService.KEY_API_KEY)) }
+    var apiBase by remember { mutableStateOf(store.string(TmdbService.KEY_API_BASE).ifBlank { TmdbService.DEFAULT_API_BASE }) }
+    var imageBase by remember { mutableStateOf(store.string(TmdbService.KEY_IMAGE_BASE).ifBlank { TmdbService.DEFAULT_IMAGE_BASE }) }
+    var status by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    Section("TMDB 元数据")
+    Panel {
+        SavedToggle(model, TmdbService.KEY_ENABLED, "启用 TMDB 元数据增强",
+            "无感补全海报、16:9 横幅剧照、简介、评分、演员阵容与分集标题（不改写原片名/集名/续播键）")
+        Field("TMDB API Key 或 Read Access Token", keyDraft, secret = true, limit = 1024) {
+            keyDraft = it
+            store.put(TmdbService.KEY_API_KEY, it.trim().ifEmpty { null })
+            TmdbService.clearMemoryCache()
+            status = ""
+        }
+        Field("API 地址（支持 HTTPS 镜像）", apiBase, limit = 256) {
+            apiBase = it
+            val trimmed = it.trim()
+            if (trimmed.isEmpty() || trimmed == TmdbService.DEFAULT_API_BASE) {
+                store.put(TmdbService.KEY_API_BASE, null)
+                status = ""
+            } else if (trimmed.startsWith("https://", true) && trimmed.web()) {
+                store.put(TmdbService.KEY_API_BASE, trimmed.trimEnd('/'))
+                status = ""
+            } else {
+                status = "API 地址需为有效的 HTTPS 地址"
+            }
+        }
+        Field("图片 CDN 地址（支持 HTTPS 镜像）", imageBase, limit = 256) {
+            imageBase = it
+            val trimmed = it.trim()
+            if (trimmed.isEmpty() || trimmed == TmdbService.DEFAULT_IMAGE_BASE) {
+                store.put(TmdbService.KEY_IMAGE_BASE, null)
+                status = ""
+            } else if (trimmed.startsWith("https://", true) && trimmed.web()) {
+                store.put(TmdbService.KEY_IMAGE_BASE, trimmed.trimEnd('/'))
+                status = ""
+            } else {
+                status = "图片 CDN 地址需为有效的 HTTPS 地址"
+            }
+        }
+        if (status.isNotBlank()) {
+            Text(status, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = typography.bodySmall,
+                color = if ("成功" in status || "已清理" in status) LocalPositive.current else palette.error)
+        }
+        FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action(if (testing) "测试中…" else "测试连接", Icons.Outlined.NetworkCheck, primary = false, enabled = !testing) {
+                testing = true; status = ""
+                scope.launch {
+                    val (ok, msg) = TmdbService.testConnection(store)
+                    status = msg
+                    testing = false
+                    if (ok) model.alert(msg)
+                }
+            }
+            Action("清理 TMDB 缓存", Icons.Outlined.DeleteSweep, primary = false) {
+                TmdbService.clearCache(context)
+                status = "已清理 TMDB 缓存"
+            }
+        }
+    }
+}
+
 @Composable internal fun PlaybackBehaviour(model: CinemaModel) {
     val layout = LocalLayout.current
     val store = model.store
@@ -309,13 +377,13 @@ internal fun LazyListScope.section(id: String, block: @Composable ColumnScope.()
     }
     GlobalTiming(model)
     SavedChoice(model, "speed", "默认倍速", listOf("0.5","0.75","1.0","1.25","1.5","1.75","2.0","2.5","3.0"), initial = "1.0")
+    SavedChoice(model, "seek", "快进与后退步长", listOf("5 秒","10 秒","15 秒","30 秒"), listOf("5","10","15","30"))
     if (!layout.tv) {
         Section("触控手势")
         Panel {
             SavedToggle(model,"gestureBoost","长按临时加速","松开后恢复原倍速",true)
             SavedToggle(model,"gestureLight","竖滑调亮度和音量","左侧调当前窗口，右侧调播放器音量",true)
         }
-        SavedChoice(model, "seek", "双击快进与后退", listOf("5 秒","10 秒","15 秒","30 秒"), listOf("5","10","15","30"))
     }
 }
 

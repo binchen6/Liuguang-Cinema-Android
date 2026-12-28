@@ -11,6 +11,7 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -422,7 +423,8 @@ object CoverArt {
                 recordHostFailure(currentUrl.toString())
                 throw ex
             }
-            recordHostSuccess(currentUrl.toString())
+            if (response.isSuccessful) recordHostSuccess(currentUrl.toString())
+            else if (response.code >= 500 || response.code == 403 || response.code == 429) recordHostFailure(currentUrl.toString())
 
             if (response.code in setOf(301, 302, 303, 307, 308)) {
                 val location = response.header("Location")
@@ -525,6 +527,7 @@ object CoverArt {
             .httpHeaders(headers)
             .memoryCacheKey(key)
             .diskCacheKey(if (url.web()) key else null)
+            .allowRgb565(true)
             .build()
     }
 
@@ -607,7 +610,7 @@ object CoverArt {
             }
         }
         synchronized(flushLock) {
-            if (generation != cacheGeneration) return
+            if (generation != cacheGeneration || store.flag("private")) return
             runCatching { store.put(CACHE_KEY, out) }
         }
     }
@@ -648,19 +651,20 @@ object CoverArt {
         return try {
             val resolved = withContext(Dispatchers.IO) {
                 doubanGate.withPermit {
-                    val wait = nextDoubanAt.get() - System.currentTimeMillis()
+                    val nowMs = System.currentTimeMillis()
+                    val scheduled = nextDoubanAt.getAndUpdate { prev -> maxOf(prev, nowMs) + DOUBAN_SPACING_MS }
+                    val wait = scheduled - nowMs
                     if (wait in 1..600) delay(wait)
-                    nextDoubanAt.set(System.currentTimeMillis() + DOUBAN_SPACING_MS)
                     fetchDoubanCoverUrl(clean, year)
                 }
             }
-            withContext(Dispatchers.IO) {
+            if (!store.flag("private")) withContext(Dispatchers.IO) {
                 saveCache(store, key, resolved, if (resolved.isNotEmpty()) POSITIVE_TTL_MS else NEGATIVE_TTL_MS)
             }
             fresh.complete(resolved)
             resolved
         } catch (ex: CancellationException) {
-            fresh.complete("")
+            fresh.cancel(ex)
             throw ex
         } catch (_: Exception) {
             memory[key] = CacheEntry("", System.currentTimeMillis() + 60_000L)

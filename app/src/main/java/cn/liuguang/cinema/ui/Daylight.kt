@@ -143,11 +143,13 @@ internal class TiltFilter(private val damping: Float = 8f) {
 @Composable internal fun rememberTilt(active: Boolean, damping: Float = 8f): State<Offset> {
     val context = LocalContext.current
     val view = LocalView.current
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val manager = remember(context) { context.getSystemService(Context.SENSOR_SERVICE) as SensorManager }
     val tilt = remember { mutableStateOf(Offset.Zero) }
-    LifecycleResumeEffect(active, damping, manager, view) {
+    val engaged = active && windowFocused
+    LifecycleResumeEffect(engaged, damping, manager, view) {
         val filter = TiltFilter(damping)
-        val sensor = if (active) manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        val sensor = if (engaged) manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
         val listener = object : SensorEventListener {
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -155,10 +157,10 @@ internal class TiltFilter(private val damping: Float = 8f) {
                 if (event.values.size < 3 || !view.isShown) return
                 val v = event.values
                 val sample = filter.update(v[0],v[1],v[2],view.display?.rotation ?: 0,event.timestamp) ?: return
-                if ((sample-tilt.value).getDistanceSquared() >= .0005f || sample == Offset.Zero) tilt.value = sample
+                if ((sample-tilt.value).getDistanceSquared() >= .0016f || sample == Offset.Zero) tilt.value = sample
             }
         }
-        if (sensor != null) manager.registerListener(listener,sensor,50_000)
+        if (sensor != null) manager.registerListener(listener,sensor,66_667)
         onPauseOrDispose {
             manager.unregisterListener(listener)
             tilt.value = Offset.Zero

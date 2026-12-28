@@ -155,6 +155,10 @@ private fun CloudFileCard(
     }
 }
 
+private val naturalDigits = Regex("[0-9]+")
+private fun naturalSortKey(name: String): String =
+    naturalDigits.replace(name.lowercase()) { it.value.padStart(12, '0') }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Cloud(model: CinemaModel, screen: Screen) {
     val layout = LocalLayout.current
@@ -163,8 +167,12 @@ private fun CloudFileCard(
     val choices = Provider.entries.filter { it.server == server }
     val scope = rememberCoroutineScope()
     val revision by model.store.revision.collectAsState()
+    val driveRev by model.store.driveRevision.collectAsState()
+    val driveCredRev by model.store.driveCredentialRevision.collectAsState()
     val tool = model.toolProvider?.takeIf { it.server == server }
-    var accounts by remember(screen,tool) { mutableStateOf(Account.read(model.store).filter { it.type.server == server }) }
+    var accounts by remember(screen, tool, driveRev, driveCredRev) {
+        mutableStateOf(Account.read(model.store).filter { it.type.server == server })
+    }
     val shortcut = tool?.let { CloudCredentials.preferred(model.store,it,accounts) }
     var selected by rememberSaveable {
         mutableStateOf((if (tool == null) accounts.firstOrNull() else shortcut)?.id.orEmpty())
@@ -322,7 +330,7 @@ private fun CloudFileCard(
             else -> result.items
         }
         when (sortKind) {
-            1 -> filtered.sortedWith(compareByDescending<RemoteFile> { it.directory }.thenBy { it.name.lowercase() })
+            1 -> filtered.sortedWith(compareByDescending<RemoteFile> { it.directory }.thenBy { naturalSortKey(it.name) })
             2 -> filtered.sortedWith(compareByDescending<RemoteFile> { it.directory }.thenByDescending { it.size })
             else -> filtered
         }
@@ -586,7 +594,13 @@ private fun CloudFileCard(
                             }
                         }
                         if (error.isNotBlank() && marker.isEmpty()) {
-                            item("error") { Hint(error, "重试") { refresh++ } }
+                            item("error") {
+                                val needsAuth = listOf("登录", "失效", "验证", "授权", "401", "403").any(error::contains)
+                                Hint(error, if (needsAuth && !server) "重新验证" else "重试") {
+                                    if (needsAuth && !server) { origin = null; adding = account.type }
+                                    else refresh++
+                                }
+                            }
                         }
                         if (displayed.isEmpty() && !busy && error.isEmpty()) {
                             item("empty") {
@@ -601,9 +615,9 @@ private fun CloudFileCard(
                                             else -> "当前目录为空"
                                         },style = typography.titleSmall, color = palette.onSurface)
                                         if (filterKind != 0 && result.items.isNotEmpty()) {
-                                            TextButton({ filterKind = 0 }) { Text("显示全部文件") }
+                                            TextButton({ filterKind = 0 }, Modifier.focusRing()) { Text("显示全部文件") }
                                         } else if (term.isNotBlank()) {
-                                            TextButton({ navigate(pathIds, pathNames) }) { Text("清除搜索") }
+                                            TextButton({ navigate(pathIds, pathNames) }, Modifier.focusRing()) { Text("清除搜索") }
                                         }
                                     }
                                 }
@@ -614,6 +628,8 @@ private fun CloudFileCard(
                                 if (file.directory) {
                                     filterKind = 0
                                     navigate(pathIds + file.id, pathNames + file.name)
+                                } else if (!file.playable()) {
+                                    model.alert("暂不支持直接播放该文件格式")
                                 } else {
                                     playback?.cancel()
                                     playingId = file.id
@@ -711,10 +727,11 @@ private fun CloudFileCard(
                                 Provider.BAIDU to CredentialsInput.normalize(LoginSite.BAIDU, baidu))
                             for ((type, credential) in entries) {
                                 if (credential.isBlank()) continue
-                                if (credential.length > 4096 || credential.any(Char::isISOControl))
+                                if (credential.length > 8192 || credential.any(Char::isISOControl))
                                     throw UserProblem("${type.label}凭据格式不正确")
                                 val verified = Servers.verify(Account(type, type.label, secret = credential))
                                 CloudCredentials.replace(model.store, verified)
+                                model.catalog.accountChanged(LoginSite.of(type))
                             }
                             if (panSoo.isNotBlank() && !CloudSettings.savePanSooKey(model.store, panSoo))
                                 throw UserProblem("请检查九七盘搜 API Key 格式")
@@ -729,14 +746,14 @@ private fun CloudFileCard(
                 }
                 if (CloudSettings.panSooConfigured(model.store)) TextButton({
                     CloudSettings.removePanSooKey(model.store); status = "已移除九七盘搜密钥"; reloadAccounts()
-                }) { Text("移除九七盘搜密钥") }
+                }, Modifier.focusRing()) { Text("移除九七盘搜密钥") }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((type, label) in listOf(Provider.ALI to "阿里",Provider.QUARK to "夸克",
                     Provider.UC to "UC",Provider.BAIDU to "百度")) {
                     if (CloudCredentials.saved(model.store, type)) TextButton({
-                        CloudCredentials.remove(model.store, type); status = "已移除${label}凭据"; reloadAccounts()
-                    }) { Text("移除${label}") }
+                        CloudCredentials.remove(model.store, type); model.catalog.accountChanged(LoginSite.of(type)); status = "已移除${label}凭据"; reloadAccounts()
+                    }, Modifier.focusRing()) { Text("移除${label}") }
                 }
             }
         }
@@ -782,7 +799,7 @@ private fun CloudFileCard(
 @Composable internal fun CloudLogin(account: Account, error: String, busy: Boolean, close: () -> Unit, connect: (Account) -> Unit) {
     val provider = account.type
     var status by remember { mutableStateOf("") }
-    val browser = remember(provider) { VerificationBrowser(provider.web,provider::loginHost,desktopMode=true) }
+    val browser = remember(provider) { VerificationBrowser(provider.web, provider::loginHost, provider::loginAssetHost, desktopMode = true) }
     Column(Modifier.fillMaxSize()) {
         BackHandler { close() }
         Head("网页登录", close) {

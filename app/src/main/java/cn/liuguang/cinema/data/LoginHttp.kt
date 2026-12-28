@@ -35,8 +35,16 @@ internal class LoginHttp(private val site: LoginSite, private val transport: Log
         val target = url.toHttpUrl()
         checkOrigin(target)
         val now = System.currentTimeMillis()
-        return cookies.filter { it.expiresAt > now && it.matches(target) }
-            .sortedByDescending { it.path.length }.joinToString("; ") { "${it.name}=${it.value}" }
+        // Deduplicate by cookie name (most-specific host, longest path, most recent wins) so Baidu never receives duplicate STOKENs.
+        val best = linkedMapOf<String, Cookie>()
+        cookies.withIndex()
+            .filter { (_, c) -> c.expiresAt > now && c.matches(target) }
+            .sortedWith(compareByDescending<IndexedValue<Cookie>> { if (it.value.hostOnly) 1 else 0 }
+                .thenByDescending { if (it.value.domain == target.host) 1 else 0 }
+                .thenByDescending { it.value.path.length }
+                .thenByDescending { it.index })
+            .forEach { (_, c) -> best.putIfAbsent(c.name, c) }
+        return best.values.joinToString("; ") { "${it.name}=${it.value}" }
     }
 
     private fun receive(url: HttpUrl, values: Headers) {

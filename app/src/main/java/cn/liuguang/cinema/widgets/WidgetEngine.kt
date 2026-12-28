@@ -150,7 +150,11 @@ object WidgetEngine {
             val title = label(row.opt("title")).ifBlank { label(row.opt("name")) }.take(256)
             if (title.isBlank()) return@mapNotNull null
             var picture = listOf("posterUrl","posterPath","poster","cover","icon").firstNotNullOfOrNull { row.text(it).takeIf(String::isNotBlank) }.orEmpty()
-            if (picture.startsWith("/") && !picture.startsWith("//")) picture = "https://image.tmdb.org/t/p/w500$picture"
+            if (picture.startsWith("/") && !picture.startsWith("//")) {
+                val imgBase = if (cn.liuguang.cinema.data.CinemaData.ready) cn.liuguang.cinema.data.TmdbService.imageBase(cn.liuguang.cinema.data.CinemaData.vault)
+                else cn.liuguang.cinema.data.TmdbService.DEFAULT_IMAGE_BASE
+                picture = "$imgBase/w500$picture"
+            }
             if (!picture.startsWith("https://") || !picture.web()) picture = ""
             val film = Film("widget", row.text("id").ifBlank { title },title,picture,remark = row.text("subTitle").take(90),
                 score = row.text("rating").take(8), year = row.text("releaseDate").ifBlank { row.text("year") }.take(4),

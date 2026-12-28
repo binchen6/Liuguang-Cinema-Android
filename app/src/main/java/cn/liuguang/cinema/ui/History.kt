@@ -31,13 +31,16 @@ internal fun dateGroup(updated: Long, today: LocalDate, zone: ZoneId): String {
 
 @Composable internal fun HistoryRow(model: CinemaModel, film: Film, resume: Resume, selecting: Boolean,
     checked: Boolean, toggle: () -> Unit, remove: () -> Unit, remoteOnly: Boolean = false, allowBatch: Boolean = true) {
-    val info = when {
-        film.site == "local" -> "本地文件"
-        film.site == "direct" -> "媒体链接"
-        film.site == "bili" -> if (remoteOnly) "B 站云端" else "哔哩哔哩"
-        film.site == "download" -> "离线下载"
-        film.site.startsWith("server:") -> "媒体服务器"
-        else -> model.catalog.find(film.site)?.name ?: "片源已移除"
+    val driveRev by model.store.driveRevision.collectAsState()
+    val info = remember(film.site, remoteOnly, driveRev) {
+        when {
+            film.site == "local" -> "本地文件"
+            film.site == "direct" -> "媒体链接"
+            film.site == "bili" -> if (remoteOnly) "B 站云端" else "哔哩哔哩"
+            film.site == "download" -> "离线下载"
+            film.site.startsWith("server:") -> Account.read(model.store).firstOrNull { it.source == film.site }?.type?.label ?: "媒体服务器"
+            else -> model.catalog.find(film.site)?.name ?: "片源已移除"
+        }
     }
     val prefix = listOf(resume.episode.takeIf { it != film.name }.orEmpty(),info).filter(String::isNotEmpty).joinToString("  ·  ")
     val caption = when {

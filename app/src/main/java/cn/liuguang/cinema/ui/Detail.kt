@@ -194,10 +194,19 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
     val metadata: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(if(short) 8.dp else 14.dp)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                Artwork(film,false,Modifier.fillMaxWidth(.35f).aspectRatio(.7f))
+                Artwork(film,false,Modifier.fillMaxWidth(.35f).aspectRatio(.7f),tmdbSummary=state.tmdb?.summary)
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Text(film.name,style=typography.headlineMedium,maxLines=4,overflow=TextOverflow.Ellipsis)
-                    ScoreLabel(film.score,false)
+                    val scoreText = film.score.ifBlank { state.tmdb?.summary?.rating?.takeIf { it > 0.0 }?.let { "%.1f".format(it) }.orEmpty() }
+                    ScoreLabel(scoreText,false)
+                    state.tmdb?.let { tmdb ->
+                        val extraMeta = buildList {
+                            tmdb.summary.genres.takeIf { it.isNotEmpty() }?.let { add(it.joinToString(" / ")) }
+                            tmdb.runtime.takeIf { it > 0 }?.let { add("${it} 分钟") }
+                        }
+                        if (extraMeta.isNotEmpty()) Text(extraMeta.joinToString(" · "), color=palette.onSurfaceVariant, style=typography.labelMedium)
+                        if (tmdb.tagline.isNotBlank()) Text(tmdb.tagline, color=palette.primary, style=typography.bodySmall, maxLines=2, overflow=TextOverflow.Ellipsis)
+                    }
                     if (film.subtitle.isNotEmpty()) Text(film.subtitle,color=palette.onSurfaceVariant,style=typography.bodyMedium)
                     if (film.director.isNotBlank()) Text("导演  "+film.director,maxLines=2,overflow=TextOverflow.Ellipsis,style=typography.bodySmall)
                     if (film.actor.isNotBlank()) Text("主演  "+film.actor,maxLines=3,overflow=TextOverflow.Ellipsis,style=typography.bodySmall)
@@ -246,7 +255,13 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
             if (film.description.isNotBlank()) Text(film.description,Modifier.fillMaxWidth().focusRing().clickable { expanded=!expanded }
                 .padding(vertical=6.dp),style=typography.bodyMedium,color=palette.onSurfaceVariant,
                 maxLines=if(expanded) Int.MAX_VALUE else 5,overflow=TextOverflow.Ellipsis)
+            else state.tmdb?.summary?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+                Text(overview,Modifier.fillMaxWidth().focusRing().clickable { expanded=!expanded }
+                    .padding(vertical=6.dp),style=typography.bodyMedium,color=palette.onSurfaceVariant,
+                    maxLines=if(expanded) Int.MAX_VALUE else 5,overflow=TextOverflow.Ellipsis)
+            }
             if (expanded || film.description.isBlank()) DoubanLink(model,film)
+            state.tmdb?.cast?.takeIf { it.isNotEmpty() }?.let { CastRail(it, Modifier.padding(top = 10.dp)) }
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -274,7 +289,7 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
                     }
                     if (line!=null && line.episodes.size>1) item("episodes") {
                         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            EpisodeShelf(model,film,state.line,state.index) { i -> model.play(model.currentPlayback(i)) }
+                            EpisodeShelf(model,film,state.line,state.index,tmdbEpisodes=state.tmdb?.episodes.orEmpty()) { i -> model.play(model.currentPlayback(i)) }
                         }
                     }
                     if (!state.loading && state.error.isBlank() && shouldAggregateInline(film,site)) item("aggregated") {

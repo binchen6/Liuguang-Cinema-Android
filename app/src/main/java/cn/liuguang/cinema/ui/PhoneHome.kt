@@ -356,7 +356,7 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
             if (remaining.isNotEmpty() && (landing || !showMenu)) full("picks") {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { HomeSection(if (tools) site?.name.orEmpty() else "精选片单") }
-                    if (!showMenu) LayoutSelector(presentation) { presentation = it; model.store.put("catalogLayout."+site?.hash,it.name) }
+                    if (!showMenu) LayoutSelector(presentation) { presentation = it; if (!model.store.flag("private")) model.store.put("catalogLayout."+site?.hash,it.name) }
                 }
             }
             itemsIndexed(remaining,key = { _,item -> item.identity }) { i,film ->
@@ -379,28 +379,34 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
             }
             if (page.loading && films.isEmpty()) full("starting") {
                 val reduce = layout.reduce
-                val shimmerPhase = if (reduce) 0.5f else {
+                val shimmerState = if (reduce || !model.showing(Screen.Home)) null else {
                     val transition = rememberInfiniteTransition(label = "骨架扫光")
                     transition.animateFloat(
                         initialValue = -0.35f,
                         targetValue = 1.35f,
                         animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing)),
                         label = "扫光进度"
-                    ).value
+                    )
                 }
                 val baseFill = palette.surfaceVariant.copy(alpha = 0.62f)
                 val highlight = palette.onSurface.copy(alpha = if (LocalGlass.current.light) 0.08f else 0.12f)
                 fun Modifier.shimmer(shape: Shape): Modifier = this.clip(shape).drawWithCache {
+                    val band = size.width * 0.42f
+                    val brush = Brush.linearGradient(
+                        listOf(Color.Transparent, highlight, Color.Transparent),
+                        start = androidx.compose.ui.geometry.Offset(-band, 0f),
+                        end = androidx.compose.ui.geometry.Offset(band, size.height * 0.35f)
+                    )
                     onDrawBehind {
                         drawRect(baseFill)
-                        if (!reduce && size.width > 0f) {
-                            val cx = shimmerPhase * size.width
-                            val band = size.width * 0.42f
-                            drawRect(Brush.linearGradient(
-                                listOf(Color.Transparent, highlight, Color.Transparent),
-                                start = androidx.compose.ui.geometry.Offset(cx - band, 0f),
-                                end = androidx.compose.ui.geometry.Offset(cx + band, size.height * 0.35f)
-                            ))
+                        val phase = shimmerState?.value
+                        if (phase != null && size.width > 0f) {
+                            val cx = phase * size.width
+                            drawContext.canvas.save()
+                            drawContext.canvas.translate(cx, 0f)
+                            drawRect(brush, topLeft = androidx.compose.ui.geometry.Offset(-band, 0f),
+                                size = androidx.compose.ui.geometry.Size(band * 2f, size.height))
+                            drawContext.canvas.restore()
                         }
                     }
                 }
@@ -459,7 +465,7 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
                 CategoryStrip(menu.map { it.name },menu.indexOfFirst { it.id == page.category },Modifier.weight(1f)) {
                     if (menu[it].id != page.category) model.load(menu[it].id, emptyMap())
                 }
-                LayoutSelector(presentation) { presentation = it; model.store.put("catalogLayout."+site?.hash,it.name) }
+                LayoutSelector(presentation) { presentation = it; if (!model.store.flag("private")) model.store.put("catalogLayout."+site?.hash,it.name) }
                 if (filters.isNotEmpty()) Tool(if (page.filters.isEmpty()) Icons.Outlined.FilterList else Icons.Outlined.FilterAlt,"筛选") { showFilter = true }
             }
         }

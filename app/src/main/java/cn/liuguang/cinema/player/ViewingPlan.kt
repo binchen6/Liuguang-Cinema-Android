@@ -53,6 +53,7 @@ data class EpisodeTiming(val intro: Long = 0, val tail: Long = 0, val from: Long
         .put("keepOpening",keepOpening).put("keepEnding",keepEnding)
 
     fun save(store: Vault, film: Film) {
+        if (store.flag("private")) return
         store.put(MASTER,enabled)
         store.update("seriesTiming") { rows ->
             val key = keyFor(film)

@@ -99,7 +99,7 @@ import cn.liuguang.cinema.data.*
     Box(Modifier.fillMaxWidth().stageEdge().background(lerp(light.skyTop, ink, if (light.light) .35f else .15f))) {
         val haze = if (android.os.Build.VERSION.SDK_INT >= 31 && LocalGlass.current.enabled)
             Modifier.blur(36.dp) else Modifier
-        Artwork(film,true,Modifier.matchParentSize().then(haze),edge = true)
+        Artwork(film,true,Modifier.matchParentSize().then(haze),edge = true,tmdbSummary = state.tmdb?.summary)
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(
             light.skyTop.copy(.46f),light.skyTop.copy(.70f),ink.copy(.88f)))))
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to ink.copy(.48f),.56f to Color.Transparent,1f to ink.copy(.82f))))
@@ -110,7 +110,7 @@ import cn.liuguang.cinema.data.*
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 17.dp)) {
                 val shape = RoundedCornerShape(12.dp)
                 Box(Modifier.width(poster).aspectRatio(.695f).shadow(13.dp,shape).border(1.dp,pearl.copy(.22f),shape).clip(shape)) {
-                    Artwork(film,false,Modifier.matchParentSize(),edge = true)
+                    Artwork(film,false,Modifier.matchParentSize(),edge = true,tmdbSummary = state.tmdb?.summary)
                     if (showResume && resume.duration > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(ink.copy(.64f))) {
                         Box(Modifier.fillMaxWidth(resume.progress).fillMaxHeight().background(signal))
                     }
@@ -266,6 +266,32 @@ import cn.liuguang.cinema.data.*
                     if (model.playbackIssue.isNotBlank()) Hint(model.playbackIssue,"重试播放") { model.play(model.currentPlayback()) }
                     BiliDetailAccess(model,state)
                     Credits(model,film)
+                    state.tmdb?.let { tmdb ->
+                        val meta = buildList {
+                            tmdb.summary.rating.takeIf { it > 0.0 }?.let { add("TMDB %.1f".format(it)) }
+                            tmdb.summary.genres.takeIf { it.isNotEmpty() }?.let { add(it.joinToString(" / ")) }
+                            tmdb.runtime.takeIf { it > 0 }?.let { add("${it} 分钟") }
+                        }
+                        if (meta.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(meta.joinToString("  ·  "), style = typography.labelMedium, color = palette.onSurfaceVariant)
+                        }
+                        if (tmdb.tagline.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(tmdb.tagline, style = typography.bodySmall, color = palette.primary)
+                        }
+                        if (tmdb.cast.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            CastRail(tmdb.cast)
+                        }
+                        if (film.description.isBlank() && tmdb.summary.overview.isNotBlank()) {
+                            var expandTmdb by rememberSaveable(film.identity) { mutableStateOf(false) }
+                            Spacer(Modifier.height(8.dp))
+                            Text(tmdb.summary.overview, Modifier.fillMaxWidth().focusRing().clickable { expandTmdb = !expandTmdb },
+                                style = typography.bodySmall, color = palette.onSurfaceVariant,
+                                maxLines = if (expandTmdb) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     if (film.lines.size > 1) Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                         Text("线路",Modifier.padding(end = 10.dp),style = typography.labelLarge,color = palette.onSurfaceVariant)
                         Box(Modifier.weight(1f)) { Tags(film.lines.map { it.name },state.line) { model.chooseLine(it) } }
@@ -278,7 +304,7 @@ import cn.liuguang.cinema.data.*
             if (film.lines.isNotEmpty()) item("episodes") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = LocalLayout.current.edge).padding(top = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EpisodeShelf(model,film,state.line,state.index) { index -> model.play(model.currentPlayback(index)) }
+                    EpisodeShelf(model,film,state.line,state.index,tmdbEpisodes=state.tmdb?.episodes.orEmpty()) { index -> model.play(model.currentPlayback(index)) }
                 }
             }
             if (others.isNotEmpty()) item("recommendations") {

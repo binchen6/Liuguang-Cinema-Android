@@ -17,6 +17,9 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -28,6 +31,16 @@ import kotlinx.coroutines.launch
                       lines: Int = 1, limit: Int = 4096, number: Boolean = false, decimal: Boolean = false,
                       paste: Boolean = false, edit: (String) -> Unit) {
     var show by remember { mutableStateOf(false) }
+    val tv = LocalLayout.current.tv
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val tvEscape = if (tv && lines == 1) Modifier.onPreviewKeyEvent { ev ->
+        if (ev.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
+        else when (ev.key) {
+            androidx.compose.ui.input.key.Key.DirectionDown -> focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)
+            androidx.compose.ui.input.key.Key.DirectionUp -> focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Up)
+            else -> false
+        }
+    } else Modifier
     OutlinedTextField(value, { raw ->
         val input = when {
             decimal -> raw.replace(',', '.').takeIf { it.matches(Regex("[0-9]{0,5}([.][0-9]{0,2})?")) } ?: value
@@ -35,7 +48,7 @@ import kotlinx.coroutines.launch
             else -> raw
         }
         edit(input.take(limit))
-    }, modifier.fillMaxWidth().opticalTouch(controlRadius,Optic.Control,false),
+    }, modifier.fillMaxWidth().then(tvEscape).then(if (tv) Modifier.focusRing(controlRadius) else Modifier).opticalTouch(controlRadius,Optic.Control,false),
         label = { Text(label) }, singleLine = lines == 1, minLines = lines,
         visualTransformation = if (secret && !show) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = when {
@@ -106,9 +119,7 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text(title,Modifier.weight(1f),style=typography.titleLarge,fontWeight=FontWeight.Bold)
-                    if (focusClose) SheetClose(close, initial)
-                    else if (layout.tv) Box(Modifier.focusRequester(initial)) { Tool(Icons.Outlined.Close,"关闭",close) }
-                    else Tool(Icons.Outlined.Close,"关闭",close)
+                    SheetClose(close, initial)
                 }
                 content()
             }

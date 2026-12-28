@@ -55,7 +55,9 @@ import tv.danmaku.ijk.media.player.misc.IjkTrackInfo;
 /** Media3 session adapter for the native IJK playback engine. Only the application looper owns state. */
 @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.Callback, TextureView.SurfaceTextureListener {
-    private static final ExecutorService RELEASES = Executors.newSingleThreadExecutor();
+    private static final ExecutorService RELEASES = new java.util.concurrent.ThreadPoolExecutor(
+        0, 3, 30L, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(),
+        r -> { Thread t = new Thread(r, "ijk-release"); t.setDaemon(true); return t; });
     private static final Commands COMMANDS = new Commands.Builder().addAll(
         COMMAND_PLAY_PAUSE, COMMAND_PREPARE, COMMAND_STOP, COMMAND_RELEASE,
         COMMAND_SET_VOLUME, COMMAND_GET_VOLUME, COMMAND_SET_SPEED_AND_PITCH, COMMAND_SET_VIDEO_SURFACE,
@@ -207,6 +209,8 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
             // Only the renderer waits for start(), so there is no brief play/pause or audio leak.
             if (!live) mp.setOption(p,"render-wait-start",1);
             mp.setOption(p,"enable-accurate-seek",1);
+            mp.setOption(p,"mediacodec-mpeg2", hardware ? 1 : 0);
+            mp.setOption(p,"mediacodec-mpeg4", hardware ? 1 : 0);
             mp.setOption(p,"max-accurate-seek-timeout",2200);
             mp.setOption(p,"opensles",0);
             mp.setOption(p,"soundtouch",1);
@@ -255,17 +259,21 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
             });
             mp.setOnInfoListener((sender,what,extra) -> {
                 if (core != sender || released) return true;
+                boolean changed = false;
                 if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START || what == IMediaPlayer.MEDIA_INFO_VIDEO_SEEK_RENDERING_START) {
                     firstFrame = true;
                     rendered++;
+                    changed = true;
                 }
                 if (prepared && playback != STATE_ENDED) {
+                    int prev = playback;
                     if (what == IMediaPlayer.MEDIA_INFO_BUFFERING_START) playback = STATE_BUFFERING;
                     if (what == IMediaPlayer.MEDIA_INFO_BUFFERING_END || what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START ||
                             what == IMediaPlayer.MEDIA_INFO_VIDEO_SEEK_RENDERING_START)
                         playback = STATE_READY;
+                    if (playback != prev) changed = true;
                 }
-                invalidateState();
+                if (changed) invalidateState();
                 firstFrame = false;
                 return true;
             });
@@ -297,7 +305,10 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
             String url = (item.localConfiguration != null && item.localConfiguration.uri != null)
                 ? item.localConfiguration.uri.toString() : play.getEpisode().getUrl();
             String path = Uri.parse(url).getPath();
-            boolean playlist = path != null && path.toLowerCase(java.util.Locale.ROOT).endsWith(".m3u8");
+            String mime = item.localConfiguration != null ? item.localConfiguration.mimeType : null;
+            boolean playlist = (path != null && path.toLowerCase(java.util.Locale.ROOT).endsWith(".m3u8")) ||
+                (mime != null && mime.toLowerCase(java.util.Locale.ROOT).contains("mpegurl")) ||
+                (play.getManifest() != null && play.getManifest().getMime().toLowerCase(java.util.Locale.ROOT).contains("mpegurl"));
             boolean liveProtocol = url.startsWith("rtsp://") || url.startsWith("rtmp://") || url.startsWith("rtmps://");
             if (playlist || liveProtocol) {
                 if (url.startsWith("rtsp://")) mp.setOption(f,"rtsp_transport","tcp");

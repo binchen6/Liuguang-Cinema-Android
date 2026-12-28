@@ -18,7 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.liuguang.cinema.data.*
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -127,8 +127,9 @@ import java.time.format.DateTimeFormatter
                     else Text(number.toString().padStart(2,'0'),style = typography.titleMedium,color = accent,
                         fontFamily = LocalFonts.current.family("time"),maxLines = 1)
                 }
-                if (station.logo.web()) SubcomposeAsyncImage(artworkModel(station.logo,station.fromPeer),null,Modifier.fillMaxSize().padding(5.dp),
-                    contentScale = ContentScale.Fit, error = { Box(Modifier.fillMaxSize().background(palette.surface,radius),contentAlignment = Alignment.Center) { label() } })
+                var logoFailed by remember(station.logo) { mutableStateOf(false) }
+                if (station.logo.web() && !logoFailed) AsyncImage(artworkModel(station.logo,station.fromPeer),null,Modifier.fillMaxSize().padding(5.dp),
+                    contentScale = ContentScale.Fit, onError = { logoFailed = true })
                 else label()
             }
             Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -16,10 +16,11 @@ import kotlinx.coroutines.delay
 internal suspend fun MainActivity.awaitUiIdle(quietMs: Long = 260) {
     while (true) {
         val remaining = quietMs - (SystemClock.uptimeMillis() - lastTouchTime)
-        if (!touching && remaining <= 0 && hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+        val resumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        if (!touching && remaining <= 0 && hasWindowFocus() && resumed) {
             withFrameNanos { }
             if (!touching && SystemClock.uptimeMillis() - lastTouchTime >= quietMs && hasWindowFocus()) return
-        } else delay(if (remaining > 0) remaining else 250)
+        } else delay(if (!resumed || !hasWindowFocus()) 1500L else if (remaining > 0) remaining else 250L)
     }
 }
 

@@ -67,7 +67,8 @@ internal fun CatalogPage.mergeShelfFilters(
 
 data class DetailState(
     val film: Film, val line: Int = 0, val index: Int = 0, val loading: Boolean = false,
-    val error: String = "", val alternatives: List<Film> = emptyList(), val finding: Boolean = false, val handoff: Resume? = null
+    val error: String = "", val alternatives: List<Film> = emptyList(), val finding: Boolean = false,
+    val handoff: Resume? = null, val tmdb: TmdbDetail? = null
 )
 data class SearchState(
     val keyword: String = "", val loading: Boolean = false, val results: List<Film> = emptyList(),
@@ -113,8 +114,12 @@ internal object DoubanMetadata {
             if (name.isEmpty()) continue
             var score = if (name == wanted) 90 else if (name.contains(wanted) || wanted.contains(name)) 55 else 0
             val rowYear = row.text("year").take(4)
-            if (year.length >= 4 && rowYear.length == 4)
-                score += if (rowYear == year.take(4)) 20 else if (kotlin.math.abs(rowYear.toInt() - year.take(4).toInt()) <= 1) 8 else -25
+            if (year.length >= 4 && rowYear.length == 4) {
+                val expectedYear = year.take(4).toIntOrNull()
+                val actualYear = rowYear.toIntOrNull()
+                if (expectedYear != null && actualYear != null)
+                    score += if (actualYear == expectedYear) 20 else if (kotlin.math.abs(actualYear - expectedYear) <= 1) 8 else -25
+            }
             val img = CoverArt.upgradeDoubanUrl(row.text("img")).takeIf { it.web() }.orEmpty()
             if (best == null || score > best.second) best = DoubanSuggestHit(id, img) to score
         }
@@ -454,8 +459,8 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
             try {
                 withContext(Dispatchers.IO) {
                     catalog.load()
-                    listOf("theme", Appearance.LIGHT, Appearance.DARK, "scale", "motion", "optics", "size", "history", "favorites", "progress", "active", "link.enabled",
-                        "link.peer", "folders", "searches", "live", "shows", "private").forEach { store.string(it) }
+                    listOf("theme", Appearance.LIGHT, Appearance.DARK, "scale", "motion", "optics", "tilt", "layoutMode", "size", "history", "favorites", "progress", "active", "link.enabled",
+                        "link.peer", "folders", "searches", "live", "shows", "private", AUTO_UPDATE_KEY, NEVER_CHECK_UPDATE_KEY).forEach { store.string(it) }
                     // The first TV page queries progress for many posters. Reuse one read-only
                     // view of each loaded collection rather than decoding it for every card.
                     store.progressIndex()
@@ -960,7 +965,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         boundHome = null
         homeVerification = null
         selected = site
-        store.put("active", site?.hash.orEmpty())
+        if (!store.flag("private")) store.put("active", site?.hash.orEmpty())
         page = PageState()
         if (site != null) loadPage("", emptyMap(), more = false, automatic = false,
             visit=if (explicit) ScriptVisit(site,store.siteAccountRevision.value,"home") else null)
@@ -1140,7 +1145,11 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         searchSubset = emptySet()
         catalog.clearLookupCache()
         store.put("private",enabled)
-        if (enabled) catalog.stopRelaying()
+        if (enabled) {
+            TmdbService.clearMemoryCache()
+            detail?.takeIf { it.tmdb != null }?.let { detail = it.copy(tmdb = null) }
+            catalog.stopRelaying()
+        }
     }
     private fun leaveSearch() {
         aggregate = null
@@ -1340,9 +1349,10 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (film.site == "download") {
-            work {
-                val row = cn.liuguang.cinema.player.Offline.list(getApplication()).firstOrNull { it.request.id == film.id }
-                    ?: throw UserProblem("这条下载已移除")
+            resolving = work {
+                val row = withContext(Dispatchers.IO) {
+                    cn.liuguang.cinema.player.Offline.list(getApplication()).firstOrNull { it.request.id == film.id }
+                } ?: throw UserProblem("这条下载已移除")
                 play(cn.liuguang.cinema.player.Offline.play(row))
             }
             return
@@ -1451,11 +1461,21 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 if (site != null && !opensForm && !store.flag("private") && full.name.isNotBlank() &&
                     (autoAggregate || !fromSearch && !swap && site.changeable))
                     findSources(automatic = true)
+                if (!store.flag("private") && TmdbService.isEnabled(store) && full.name.isNotBlank() && !full.publicOnly) {
+                    launch {
+                        val tmdbDetail = runCatching { withTimeoutOrNull(8000) { TmdbService.detail(getApplication(), store, full) } }.getOrNull()
+                        if (!store.flag("private") && tmdbDetail != null) {
+                            detail?.takeIf { it.film.identity == full.identity }?.let { current ->
+                                detail = current.copy(tmdb = tmdbDetail)
+                            }
+                        }
+                    }
+                }
                 if (!store.flag("private") && RecommendationSettings.doubanEnabled(store) &&
                     CoverArt.eligible(full) && (full.score.isBlank() || full.picture.isBlank())) {
                     launch {
                         val meta = runCatching { withTimeoutOrNull(4500) { doubanLookup(full.name, full.year) } }.getOrNull()
-                        if (meta != null && (meta.score.isNotBlank() || meta.picture.isNotBlank())) {
+                        if (!store.flag("private") && meta != null && (meta.score.isNotBlank() || meta.picture.isNotBlank())) {
                             detail?.takeIf { it.film.identity == full.identity }?.let { current ->
                                 detail = current.copy(film = current.film.copy(
                                     score = current.film.score.ifBlank { meta.score },
@@ -1790,6 +1810,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                     return true
                 }
                 if (directShare != null) {
+                    if (owner != playbackAttemptId) return false
                     resolving = null
                     presentShare(directShare.official, source.hash)
                     return true
@@ -1804,7 +1825,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
             val site = if (!useSite) catalog.find(value.film.site) else null
             val linked = if (initialIssue == null) site?.let { catalog.linkedCloud(store,it,value) } else null
             if (site != null && linked != null) {
-                offerFile(site,linked,value) { resolvePlayback(accept,onReady,useSite=true) { value } }
+                offerFile(site,linked,value) { resolvePlayback(accept,onReady,useSite=true,bypassUnifiedAuth=true) { value } }
                 return@work
             }
             val share = CloudShare.parse(rawUrl)
@@ -1815,15 +1836,21 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 if (accept()) presentShare(rawUrl,value.film.site,CloudEpisode.parse(rawUrl,null))
                 return@work
             }
-            if (initialIssue == null && !nativeFile && cn.liuguang.cinema.player.MagnetStream.isMagnet(rawUrl) && !value.live && value.cacheId.isEmpty()) {
-                message = "正在解析磁力节点，请稍候…"
+            if (initialIssue == null && !nativeFile && cn.liuguang.cinema.player.MagnetStream.isTorrentOrMagnet(rawUrl) && !value.live && value.cacheId.isEmpty()) {
+                message = "正在解析磁力/种子节点，请稍候…"
                 val opened = cn.liuguang.cinema.player.MagnetStream.open(
                     getApplication(), rawUrl, value.film.name, value.film.picture
                 )
-                currentCoroutineContext().ensureActive()
-                if (!accept()) return@work
-                resolving = null
-                if (showPlayer(opened)) onReady(opened)
+                try {
+                    currentCoroutineContext().ensureActive()
+                    if (!accept()) { cn.liuguang.cinema.player.MagnetStream.close(opened.film.id); return@work }
+                    resolving = null
+                    if (showPlayer(opened)) onReady(opened)
+                    else cn.liuguang.cinema.player.MagnetStream.close(opened.film.id)
+                } catch (e: CancellationException) {
+                    cn.liuguang.cinema.player.MagnetStream.close(opened.film.id)
+                    throw e
+                }
                 return@work
             }
             var qualityHeaders: Map<String, Map<String, String>> = emptyMap()
@@ -1870,7 +1897,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                                 resolvePlayback(accept,onReady,useSite,offerLogin=false,bypassUnifiedAuth=true) { value }
                         },
                         onFallbackOriginal = {
-                            if (screen == origin && detail?.film?.identity == id && accept())
+                            if (owner == playbackAttemptId && screen == origin && detail?.film?.identity == id && accept())
                                 resolvePlayback(accept,onReady,useSite=true,offerLogin=true,bypassUnifiedAuth=true) { value }
                         }
                     )
@@ -1905,7 +1932,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 val rawPending = cn.liuguang.cinema.ui.SpiderActionRequest(e.site,"${value.film.name} · ${value.currentLine.name}",e.payload,
                     initialResponse = !e.dispatchAction,
                     onAuthorized = {
-                        if (screen == currentScreen && detail === currentDetail && accept() &&
+                        if (owner == playbackAttemptId && screen == currentScreen && detail === currentDetail && accept() &&
                             catalog.find(e.site.hash) === e.site && catalog.authorized(e.site))
                             requestPlay(value,accept,onReady)
                     })
@@ -1927,12 +1954,12 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                         reason = if (detected != null) "当前播放需要${detected.label}授权，可使用应用统一授权并复用给当前仓库。"
                             else "站点提示需要登录网盘或 B 站账号，可在下方选择复用给当前仓库，或返回原仓库实现。",
                         onAuthorized = {
-                            if (screen == currentScreen && detail === currentDetail && accept() &&
+                            if (owner == playbackAttemptId && screen == currentScreen && detail === currentDetail && accept() &&
                                 catalog.find(e.site.hash) === e.site && catalog.authorized(e.site))
                                 requestPlay(value,accept,onReady)
                         },
                         onFallbackOriginal = {
-                            if (screen == currentScreen && detail === currentDetail && accept() &&
+                            if (owner == playbackAttemptId && screen == currentScreen && detail === currentDetail && accept() &&
                                 catalog.find(e.site.hash) === e.site && catalog.authorized(e.site)) {
                                 val parsed = if (!e.dispatchAction) runCatching {
                                     cn.liuguang.cinema.ui.SpiderActionParser.parse(e.payload, "${value.film.name} · ${value.currentLine.name}")
@@ -1968,12 +1995,12 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                         title = "${value.film.name} · ${value.currentLine.name}",
                         reason = e.forUser(),
                         onAuthorized = {
-                            if (screen == currentScreen && detail === currentDetail && accept() &&
+                            if (owner == playbackAttemptId && screen == currentScreen && detail === currentDetail && accept() &&
                                 catalog.find(source.hash) === source && catalog.authorized(source))
                                 requestPlay(value,accept,onReady)
                         },
                         onFallbackOriginal = {
-                            if (screen == currentScreen && detail === currentDetail && accept() &&
+                            if (owner == playbackAttemptId && screen == currentScreen && detail === currentDetail && accept() &&
                                 catalog.find(source.hash) === source && catalog.authorized(source))
                                 resolvePlayback(accept,onReady,useSite=true,bypassUnifiedAuth=true) { value }
                         }
@@ -1992,15 +2019,21 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 presentShare(resolvedUrl,request.film.site)
                 return@work
             }
-            if (cn.liuguang.cinema.player.MagnetStream.isMagnet(resolvedUrl)) {
-                message = "正在解析站点磁力资源，请稍候…"
+            if (cn.liuguang.cinema.player.MagnetStream.isTorrentOrMagnet(resolvedUrl)) {
+                message = "正在解析站点磁力/种子资源，请稍候…"
                 val opened = cn.liuguang.cinema.player.MagnetStream.open(
                     getApplication(), resolvedUrl, request.film.name, request.film.picture
                 )
-                currentCoroutineContext().ensureActive()
-                if (!accept()) return@work
-                resolving = null
-                if (showPlayer(opened)) onReady(opened)
+                try {
+                    currentCoroutineContext().ensureActive()
+                    if (!accept()) { cn.liuguang.cinema.player.MagnetStream.close(opened.film.id); return@work }
+                    resolving = null
+                    if (showPlayer(opened)) onReady(opened)
+                    else cn.liuguang.cinema.player.MagnetStream.close(opened.film.id)
+                } catch (e: CancellationException) {
+                    cn.liuguang.cinema.player.MagnetStream.close(opened.film.id)
+                    throw e
+                }
                 return@work
             }
             resolving = null

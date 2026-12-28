@@ -109,7 +109,7 @@ internal object EpisodeAddress {
 
     private fun isDirectStreamProtocol(url: String): Boolean =
         url.startsWith("rtsp://", true) || url.startsWith("rtmp://", true) ||
-            url.startsWith("rtmps://", true) || MagnetStream.isMagnet(url)
+            url.startsWith("rtmps://", true) || cn.liuguang.cinema.player.MagnetStream.isTorrentOrMagnet(url)
 
     internal fun directAfterBlank(gap: DirectoryGap, id: String): Boolean =
         (gap == DirectoryGap.EMPTY_PLAYER || gap == DirectoryGap.MISSING_PLAYER || gap == DirectoryGap.PROXY_ONLY) &&
@@ -204,7 +204,9 @@ internal object EpisodeAddress {
         }
     }
 
-    private val rowAddresses = listOf("url","play_url","playUrl","v")
+    private val rowAddresses = listOf("url","play_url","playUrl","playurl","src","video_url","m3u8","v")
+    private val multiAfterHashRegex = Regex("""#(?:[^#]*\$)?(?:https?://|proxy://|//)""", RegexOption.IGNORE_CASE)
+    private val headerNameRegex = Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
     private val notQualityLabels = setOf(
         "header","headers","referer","user-agent","cookie","authorization","sub","subtitle","subtitles",
         "danmaku","danmu","pic","poster","image","imageurl","img","cover","logo","icon","thumbnail",
@@ -271,13 +273,17 @@ internal object EpisodeAddress {
         }
         layers.forEach { interaction(site, request, it) }
         val prefix = layers.asReversed().firstNotNullOfOrNull { layer ->
-            (layer.opt("playUrl") as? String)?.trim()?.takeIf { it.isNotBlank() &&
-                listOf("url", "play_url", "urls").any { key -> layer.has(key) && !layer.isNull(key) } }
+            (layer.opt("playUrl") as? String)?.trim()?.let { raw ->
+                if (raw.startsWith("json:", true)) raw.substring(5).trim() else raw
+            }?.takeIf { it.isNotBlank() &&
+                listOf("url", "play_url", "playurl", "src", "video_url", "m3u8", "urls").any { key -> layer.has(key) && !layer.isNull(key) } }
         }.orEmpty()
         val originField = layers.asReversed().firstNotNullOfOrNull { layer ->
-            val primary = listOf("url", "play_url", "urls", "playUrl").firstNotNullOfOrNull { key ->
+            val primary = listOf("url", "play_url", "playurl", "src", "video_url", "m3u8", "urls", "playUrl").firstNotNullOfOrNull { key ->
                 if (key == "playUrl" && prefix.isNotEmpty()) null else
-                    container(layer.opt(key)?.takeUnless { it == JSONObject.NULL || it is String && it.isBlank() })
+                    container(layer.opt(key)?.takeUnless {
+                        it == JSONObject.NULL || (it is String && (it.isBlank() || it.trim().equals("null", true)))
+                    })
             } ?: layer.takeIf { it.optJSONArray("values") != null } ?: return@firstNotNullOfOrNull null
             // Some SDKs always serialize an empty single URL beside the real
             // qualities. Only consider that same response's explicit array.
@@ -393,11 +399,12 @@ internal object EpisodeAddress {
                 val row = originField.first
                 val title = row.text("quality").ifBlank { row.text("label") }
                 val trimmed = media.trim()
-                val direct = trimmed.web() || trimmed.startsWith("//") || isDirectStreamProtocol(trimmed) ||
-                    trimmed.startsWith("proxy://", true) || trimmed.startsWith("push://", true)
-                val multi = !direct && (('$' in trimmed) ||
-                    ('#' in trimmed && Regex("""(?:https?://|proxy://|//)""", RegexOption.IGNORE_CASE).findAll(trimmed).count() >= 2))
-                if (multi) {
+                val multiAfterHash = multiAfterHashRegex.containsMatchIn(trimmed)
+                val isMultiQuality = multiAfterHash ||
+                    (('$' in trimmed) && !(trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) ||
+                        trimmed.startsWith("//") || isDirectStreamProtocol(trimmed) ||
+                        trimmed.startsWith("proxy://", true) || trimmed.startsWith("push://", true)))
+                if (isMultiQuality) {
                     trimmed.split('#').take(32).forEach { part ->
                         val entry = part.trim()
                         if (entry.isEmpty()) return@forEach
@@ -599,15 +606,20 @@ internal object ParserHealth {
     private data class Stat(val failures: Int = 0, val cooldownUntilMs: Long = 0L, val avgLatencyMs: Long = 0L)
     private val stats = HashMap<String, Stat>()
     @Synchronized fun clear() = stats.clear()
+    @Synchronized fun isCoolingDown(parse: ParseItem, now: Long = System.currentTimeMillis()): Boolean {
+        val s = stats[parse.url.sha256()] ?: return false
+        return s.cooldownUntilMs > now
+    }
     @Synchronized fun order(parses: List<ParseItem>, now: Long = System.currentTimeMillis()): List<ParseItem> {
         if (parses.size <= 1) return parses
+        val lookup = parses.associateWith { stats[it.url.sha256()] }
         return parses.sortedWith(compareBy<ParseItem> {
-            val s = stats[it.url.sha256()]
+            val s = lookup[it]
             if (s != null && s.cooldownUntilMs > now) 1 else 0
         }.thenBy {
-            stats[it.url.sha256()]?.failures ?: 0
+            lookup[it]?.failures ?: 0
         }.thenBy {
-            val lat = stats[it.url.sha256()]?.avgLatencyMs ?: 0L
+            val lat = lookup[it]?.avgLatencyMs ?: 0L
             if (lat > 0L) lat else 3000L
         })
     }
@@ -633,9 +645,26 @@ private suspend fun Catalog.resolveParses(request: Playback, site: Site, mediaUr
                                           onQualities: (Map<String, Map<String, String>>) -> Unit): Playback? {
     if (!Net.isPublicEndpoint(mediaUrl) || isLoginPage(mediaUrl) || CloudShare.parse(mediaUrl) != null) return null
     val repository = repositoryFor(site) ?: return null
-    val rawCandidates = repository.parses.filter { it.type in 1..3 }
+    val rawCandidates = repository.parses.filter { it.type in 0..3 }
     if (rawCandidates.isEmpty()) return null
-    val ordered = (if (publicOnly) rawCandidates else ParserHealth.order(rawCandidates)).take(10)
+    val lineName = request.currentLine.name.trim().lowercase()
+    val flagMatched = rawCandidates.filter { parse ->
+        val flags = (parse.ext as? JSONObject)?.optJSONArray("flag") ?: return@filter false
+        (0 until flags.length()).any { idx ->
+            val f = flags.optString(idx).trim().lowercase()
+            f.isNotEmpty() && (lineName == f || lineName.contains(f))
+        }
+    }
+    val prioritized = if (flagMatched.isNotEmpty()) flagMatched + rawCandidates.filter { it !in flagMatched } else rawCandidates
+    val ordered = (if (publicOnly) prioritized else {
+        val flagSet = flagMatched.toSet()
+        val healthOrdered = ParserHealth.order(prioritized)
+        val now = System.currentTimeMillis()
+        healthOrdered.sortedWith(compareBy<ParseItem>(
+            { ParserHealth.isCoolingDown(it, now) },
+            { it !in flagSet }
+        ))
+    }).take(10)
     val perCallTimeout = timeoutSeconds.coerceIn(4, 8)
     suspend fun tryParse(parse: ParseItem): Playback? {
         val target = parserTarget(parse.url, mediaUrl) ?: return null
@@ -868,9 +897,9 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
             }
             if (resolved != null && resolved.stream.web()) return resolved
         }
-        val found = sniffAndFallback(target,headers,parsed.parse && !parsed.jx)
+        val found = sniffAndFallback(target,headers,(parsed.parse || parsed.jx))
             ?: if (parsed.parse && !parsed.jx && Net.isPublicEndpoint(target) &&
-                repository?.parses?.any { it.type in 1..3 } == true) {
+                repository?.parses?.any { it.type in 0..3 } == true) {
                 withTimeoutOrNull(10_000) {
                     resolveParses(request,site,target,headers,publicOnly,timeout,onQualities)
                 }?.takeIf { it.stream.web() }
@@ -910,7 +939,7 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
             currentCoroutineContext().ensureActive()
             val direct = when {
                 e.gap == DirectoryGap.MISSING_PLAYER && site.requiresDirectory && !site.fromPeer &&
-                    (CloudShare.parse(id) != null || MagnetStream.isMagnet(id)) && !id.hasSiteMarker() ->
+                    (CloudShare.parse(id) != null || MagnetStream.isTorrentOrMagnet(id)) && !id.hasSiteMarker() ->
                     request.copy(stream=id,resolvedIndex=request.index,headers=emptyMap(),publicOnly=publicOnly)
                 EpisodeAddress.proxyAfterMissing(e.gap,id) && site.requiresDirectory && !site.fromPeer -> {
                     // A proxy-only component already owns its episode address.
@@ -969,9 +998,9 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
                 val headerOrigin = if (spiderOwned) parsed.parseUrl else (id.takeIf(String::web) ?: parsed.parseUrl)
                 val baseHeaders = playbackHeaders(site, headerOrigin, parsed.parseUrl,
                     parsed.choiceHeaders[parsed.parseUrl] ?: parsed.headers)
-                val target = parsed.parseUrl
+                val target = parsed.parseUrl.ifBlank { if (id.web()) id else "" }
                 if (parsed.parse || parsed.jx) {
-                    parsePage(parsed,target,baseHeaders)?.let { return it }
+                    parsePage(parsed,target,if (target == parsed.parseUrl) baseHeaders else playbackHeaders(site, headerOrigin, target, parsed.headers))?.let { return it }
                     playerError = UserProblem(when {
                         target.isBlank() -> "站点请求解析但没有返回目标地址，请切换线路"
                         parsed.jx -> "站点解析未返回播放地址，请检查原站或切换线路"
@@ -981,7 +1010,7 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
                     val first = parsed.choices.first().url
                     val unwrapped = if (first.startsWith("push://", true)) first.substring(7).trim() else first
                     BiliWebPage.parse(unwrapped)?.let { return publicBili(site,request,it) }
-                    if (CloudShare.parse(unwrapped) != null || MagnetStream.isMagnet(unwrapped)) {
+                    if (CloudShare.parse(unwrapped) != null || MagnetStream.isTorrentOrMagnet(unwrapped)) {
                         return request.copy(stream = unwrapped, resolvedIndex = request.index, publicOnly = publicOnly)
                     }
                     val finalUrl = mapProxy(first, site)
@@ -997,7 +1026,8 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
                             parsed.danmaku, parsed.subtitle, publicOnly, qualities, onQualities)
                     }
                 } else if (parsed.fallbackPageUrl.isNotBlank() && parsed.refusal == null) {
-                    sniffAndFallback(parsed.fallbackPageUrl, baseHeaders, explicit = true)?.let { found ->
+                    val fallbackHeaders = playbackHeaders(site, headerOrigin, parsed.fallbackPageUrl, parsed.headers)
+                    sniffAndFallback(parsed.fallbackPageUrl, fallbackHeaders, explicit = true)?.let { found ->
                         return found.copy(danmaku = parsed.danmaku.ifBlank { found.danmaku },
                             subtitle = parsed.subtitle.ifBlank { found.subtitle })
                     }
@@ -1005,7 +1035,7 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
             }
         }
         val unwrappedId = if (id.startsWith("push://", true)) id.substring(7).trim() else id
-        if (site.requiresDirectory && !site.fromPeer && (CloudShare.parse(unwrappedId) != null || MagnetStream.isMagnet(unwrappedId))) {
+        if (site.requiresDirectory && !site.fromPeer && (CloudShare.parse(unwrappedId) != null || MagnetStream.isTorrentOrMagnet(unwrappedId))) {
             // An explicit handoff is handled above. Never convert an error,
             // empty result or refused parse into a host download.
             if (playerError is UserProblem) throw playerError
@@ -1013,7 +1043,7 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
             if (unsupported) throw UnsupportedDirectAddress()
             throw UserProblem("本站没有交回可用地址，请核对本站的授权、下载任务和播放方案")
         }
-        if (CloudShare.parse(unwrappedId) != null || MagnetStream.isMagnet(unwrappedId) ||
+        if (CloudShare.parse(unwrappedId) != null || MagnetStream.isTorrentOrMagnet(unwrappedId) ||
             id.startsWith("rtsp://", true) || id.startsWith("rtmp://", true) || id.startsWith("rtmps://", true)) {
             return request.copy(stream = unwrappedId, resolvedIndex = request.index, publicOnly = publicOnly)
         }
@@ -1037,11 +1067,11 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
         if (playerError != null && !publicOnly) throw playerError
         if (emptyAddress) throw EmptyPlaybackAddress()
         if (unsupported) throw UnsupportedDirectAddress()
-        throw UserProblem("站点没有返回可播放地址，请切换线路")
+        throw EmptyPlaybackAddress()
     }
 
     if (!EpisodeAddress.needsLookup(site, id)) {
-        if (MagnetStream.isMagnet(id) || id.startsWith("rtsp://", true) ||
+        if (MagnetStream.isTorrentOrMagnet(id) || id.startsWith("rtsp://", true) ||
             id.startsWith("rtmp://", true) || id.startsWith("rtmps://", true)) {
             return request.copy(stream = id, resolvedIndex = request.index, headers = site.headers, publicOnly = publicOnly)
         }
@@ -1072,9 +1102,18 @@ private suspend fun Catalog.preparePlaybackCurrent(request: Playback,
             throw UserProblem("该线路需要额外解析，请切换直连线路")
         }
         if (parsed.emptyAddress) throw EmptyPlaybackAddress()
-        if (parsed.choices.isEmpty()) throw UserProblem("线路未给出可用的网络媒体地址")
+        if (parsed.choices.isEmpty()) {
+            if (parsed.fallbackPageUrl.isNotBlank() && parsed.refusal == null) {
+                val fallbackHeaders = playbackHeaders(site, answer.url, parsed.fallbackPageUrl, parsed.headers)
+                sniffAndFallback(parsed.fallbackPageUrl, fallbackHeaders, explicit = true)?.let { found ->
+                    return@withContext found.copy(danmaku = parsed.danmaku.ifBlank { found.danmaku },
+                        subtitle = parsed.subtitle.ifBlank { found.subtitle })
+                }
+            }
+            throw UserProblem("线路未给出可用的网络媒体地址")
+        }
         val first = parsed.choices.first().url
-        if (CloudShare.parse(first) != null || MagnetStream.isMagnet(first)) {
+        if (CloudShare.parse(first) != null || MagnetStream.isTorrentOrMagnet(first)) {
             return@withContext request.copy(stream = first, resolvedIndex = request.index, publicOnly = publicOnly)
         }
         val finalUrl = mapProxy(first, site)

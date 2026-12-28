@@ -1,0 +1,35 @@
+package com.alibaba.fastjson.serializer;
+
+/** Minimal FastJSON SerializerFeature enum shim. */
+public enum SerializerFeature {
+    QuoteFieldNames,
+    UseSingleQuotes,
+    WriteMapNullValue,
+    WriteEnumUsingToString,
+    WriteEnumUsingName,
+    UseISO8601DateFormat,
+    WriteNullListAsEmpty,
+    WriteNullStringAsEmpty,
+    WriteNullNumberAsZero,
+    WriteNullBooleanAsFalse,
+    SkipTransientField,
+    SortField,
+    WriteTabAsSpecial,
+    PrettyFormat,
+    WriteClassName,
+    DisableCircularReferenceDetect,
+    WriteSlashAsSpecial,
+    BrowserCompatible,
+    WriteDateUseDateFormat,
+    NotWriteRootClassName,
+    DisableCheckSpecialChar,
+    BeanToArray,
+    WriteNonStringKeyAsString,
+    NotWriteDefaultValue,
+    BrowserSecure,
+    IgnoreNonFieldGetter,
+    WriteNonStringValueAsString,
+    IgnoreErrorGetter,
+    WriteBigDecimalAsPlain,
+    MapSortField
+}

@@ -42,48 +42,55 @@ object NotificationChannels {
     const val AUTH_PENDING = "auth_waiting"
     val all = listOf(MEDIA, LINK, DOWNLOADS, UPDATES, LIVE_ISLAND, AUTH_PENDING, AUTH)
 
+    private val ensured = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun ensure(context: Context) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        runCatching {
-            manager.createNotificationChannel(NotificationChannel(MEDIA, "媒体播放", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "媒体会话播放控制"
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            })
-            manager.createNotificationChannel(NotificationChannel(LINK, "站点解析深度联动", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "电脑联动状态，静默提醒"
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            })
-            manager.createNotificationChannel(NotificationChannel(DOWNLOADS, "离线下载", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "离线下载与传输进度"
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            })
-            manager.createNotificationChannel(NotificationChannel(UPDATES, "版本更新", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "应用与组件更新提示"
-            })
-            manager.createNotificationChannel(NotificationChannel(LIVE_ISLAND, "超级岛与实时状态", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "电脑联动与通知演示的静默进度"
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            })
-            manager.createNotificationChannel(NotificationChannel(AUTH_PENDING, "正在授权", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "显示扫码、客户端确认、网络重试与账号验证进度"
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            })
-            manager.createNotificationChannel(NotificationChannel(AUTH, "授权完成提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "提示授权结果、二维码过期或需要再次扫码，点按可返回流光影院"
-                setShowBadge(true)
-                enableVibration(false)
-            })
+        if (!ensured.compareAndSet(false, true)) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: run {
+            ensured.set(false); return
         }
+        runCatching {
+            manager.createNotificationChannels(listOf(
+                NotificationChannel(MEDIA, "媒体播放", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "媒体会话播放控制"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+                NotificationChannel(LINK, "站点解析深度联动", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "电脑联动状态，静默提醒"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+                NotificationChannel(DOWNLOADS, "离线下载", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "离线下载与传输进度"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+                NotificationChannel(UPDATES, "版本更新", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "应用与组件更新提示"
+                },
+                NotificationChannel(LIVE_ISLAND, "超级岛与实时状态", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "电脑联动与通知演示的静默进度"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+                NotificationChannel(AUTH_PENDING, "正在授权", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "显示扫码、客户端确认、网络重试与账号验证进度"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+                NotificationChannel(AUTH, "授权完成提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "提示授权结果、二维码过期或需要再次扫码，点按可返回流光影院"
+                    setShowBadge(true)
+                    enableVibration(false)
+                }
+            ))
+        }.onFailure { ensured.set(false) }
     }
 }
 

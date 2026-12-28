@@ -90,9 +90,10 @@ internal object AliPlayback {
         val ref = AliSpaces.file(account,item.id)
         fun base() = JSONObject().put("drive_id",ref.driveId).put("file_id",ref.fileId)
         currentCoroutineContext().ensureActive()
-        val reply = read(AliSession.url(account,"getDownloadUrl"),base().put("expire_sec",14400))
+        val downloadBody = if (account.aliWeb) base().put("expire_sec",14400) else base()
+        val reply = read(AliSession.url(account,"getDownloadUrl"), downloadBody)
         currentCoroutineContext().ensureActive()
-        original(reply,ref)?.let { return it }
+        original(reply, ref)?.let { return it }
         // Only an explicitly successful response without a URL can use the
         // provider's preview of this exact file. Never retry a denial as preview.
         val action = if (item.audio) "getAudioPlayInfo" else "getVideoPreviewPlayInfo"

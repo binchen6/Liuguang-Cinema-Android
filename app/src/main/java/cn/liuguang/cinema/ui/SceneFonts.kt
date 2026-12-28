@@ -32,30 +32,58 @@ internal class SceneFonts(private val map: Map<String, Typeface> = emptyMap(), b
 }
 internal val LocalFonts = staticCompositionLocalOf { SceneFonts() }
 
+private object BuiltinFontCache {
+    @Volatile var loaded: Pair<Typeface, FontFamily>? = null
+    private val lock = Any()
+
+    fun getOrLoad(context: Context): Pair<Typeface, FontFamily>? {
+        loaded?.let { return it }
+        synchronized(lock) {
+            loaded?.let { return it }
+            val result = runCatching {
+                val out = File(context.codeCacheDir, "MiSansVF-v1.ttf")
+                if (!out.isFile || out.length() < 1_000_000L) {
+                    val tmp = File(context.codeCacheDir, "MiSansVF-v1.ttf.tmp")
+                    context.assets.open("fonts/MiSansVF.ttf").use { src ->
+                        tmp.outputStream().use { dst -> src.copyTo(dst, 65536) }
+                    }
+                    if (!tmp.renameTo(out)) {
+                        tmp.copyTo(out, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+                val base = Typeface.Builder(out).build() ?: return null
+                // Build real weight instances from the single mmap'd file instead of decompressing 20 MB x 5.
+                val family = FontFamily(
+                    *listOf(400 to 330, 500 to 410, 600 to 490, 700 to 560).map { (css, axis) ->
+                        Font(out, weight = FontWeight(css),
+                            variationSettings = FontVariation.Settings(FontVariation.weight(axis)))
+                    }.toTypedArray()
+                )
+                base to family
+            }.getOrNull()
+            if (result != null) loaded = result
+            return result
+        }
+    }
+}
+
 @Composable internal fun rememberSceneFonts(model: CinemaModel): SceneFonts {
     val context = LocalContext.current.applicationContext
     val store = model.store
-    val revision by store.revision.collectAsState()
+    val revision by store.preferenceRevision.collectAsState()
     val selection = remember(revision) { roles.keys.associateWith { store.string("font.$it",if (it == "body") "mi" else "inherit") } }
     val stamp = remember(revision) { store.string("font.stamp") }
-    val builtin by produceState<Typeface?>(null,context) {
-        value = withContext(Dispatchers.IO) { runCatching { Typeface.createFromAsset(context.assets,"fonts/MiSansVF.ttf") }.getOrNull() }
+    val builtinPair by produceState(BuiltinFontCache.loaded, context) {
+        if (value == null) value = withContext(Dispatchers.IO) { BuiltinFontCache.getOrLoad(context) }
     }
     val custom by produceState<Typeface?>(null,stamp) {
         value = if (stamp.isBlank()) null else withContext(Dispatchers.IO) {
             runCatching { Typeface.Builder(File(context.filesDir,FILE)).build() }.getOrNull()
         }
     }
-    // MiSans VF uses a nonstandard 330 default and tops out at 700. Give Compose
-    // real instances for each role instead of asking Android to synthesize bold.
-    val mi = remember(builtin) {
-        if (builtin == null) null else FontFamily(
-            *listOf(400 to 330,500 to 410,600 to 490,700 to 560).map { (css,axis) ->
-                Font("fonts/MiSansVF.ttf",context.assets,weight = FontWeight(css),
-                    variationSettings = FontVariation.Settings(FontVariation.weight(axis)))
-            }.toTypedArray()
-        )
-    }
+    val builtin = builtinPair?.first
+    val mi = builtinPair?.second
     return remember(selection,builtin,custom,mi) {
         val faces = mapOf("mi" to (builtin ?: Typeface.DEFAULT), "system" to Typeface.DEFAULT, "serif" to Typeface.SERIF,
             "mono" to Typeface.MONOSPACE, "file" to (custom ?: Typeface.DEFAULT))
@@ -98,7 +126,7 @@ private suspend fun importFont(context: Context, uri: Uri): String = withContext
 @Composable internal fun FontChooser(model: CinemaModel) {
     val context = LocalContext.current
     val store = model.store
-    val revision by store.revision.collectAsState()
+    val revision by store.preferenceRevision.collectAsState()
     val face = remember(revision) { store.string("font.name") }
     var editing by rememberSaveable { mutableStateOf(false) }
     var remove by rememberSaveable { mutableStateOf(false) }

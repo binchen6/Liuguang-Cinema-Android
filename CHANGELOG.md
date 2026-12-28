@@ -1,3 +1,28 @@
+# 流光影院 Android 3.2.4
+
+## TMDB 元数据增强、百度网盘播放与磁力引擎升级
+
+- 新增可选 TMDB 元数据服务（`TmdbService`）：支持自定义公开 HTTPS 镜像、获取封面/详情/演员/集名并按内存覆盖层呈现（不改写 `historyKey` 或原分集顺序）；修复 429 退避、原子缓存写入与无痕模式写保护。
+- 修复百度网盘与已登录网盘资源播放：新增 `api/streaming` M3U8 回退（`errno == 31326` 或空 `dlink`）及同域分片 Cookie 继承，补全 `CloudRangeProxy` 401/403/404/410 一次性凭据刷新与 `CloudBlockCache` 4 MiB 重叠子范围命中。
+- 深度重构模块化 `player/torrent/` 磁力与 `.torrent` 边下边播引擎：修复 v1/v2 `info_hashes`、分片锁与关闭竞态、字幕优先调度（`/sub/`）、连接饱和 503 与 60s 空闲自动回收，解锁 IJK 内核并启用 `setPosixDiskIO`。
+
+## TV 遥控、兼容层与账号持久化
+
+- 全面提升 TV 模式遥控覆盖率与焦点可见性：修复抽屉/弹窗开关拦截、`STEP_*` 滚动窗口边界与静音逻辑，补齐多行表单上下导航及 `.focusRing()`。
+- 修复 CatVod/TVBox 外部站点兼容与凭证持久化：完善 FastJSON/OkCookieJar/DigestUtils/OkGo/Init 兼容垫片、扩展 `DirectoryContext` 偏好类型强转与临时目录回溯、`mergeDeltas` 增量合并保留扫码凭据，并修复 `Modules.js` ECB/CipherParams 与 `Python.js` HTML 实体/元组编码。
+- 完善 7 套零依赖确定性属性测试（`AuthPersistencePropertyTest`、`CatalogCompatPropertyTest`、`CloudDrivePropertyTest`、`CoreInvariantsPropertyTest`、`MagnetPropertyTest`、`TmdbPropertyTest`、`TvRemotePropertyTest`）。
+
+## 性能、能耗、动画与安装包瘦身
+
+- 启用 Release R8 代码混淆/裁剪与 `shrinkResources`，过滤冗余语言资源，启用 `jniLibs.useLegacyPackaging = true` 压缩原生库，并将位图图标替换为矢量图标：**通用正式版 APK 体积由 `131.75 MB` 降至约 `59.86 MB`（缩减约 54.6%）**。
+- 优化冷启动、浏览帧率与功耗：`SceneFonts` 单次提取共享 mmap 字体缓存、`DisplayCadence` 停止无效高刷锁定、`Daylight` 失焦冻结与死区抑制、`WarmCache` 限额 96 MiB 并移除孤儿缓存、封面解码支持 RGB565 与熔断保护、`History`/`PhoneHome`/`CoverLight`/`DanmakuView`/`IjkEngine` 降低重绘与线程池开销。
+
+## 安装与升级
+
+从官方 3.2.3（或 3.2.2 / 3.2.1 / 3.2.0 / 3.0.6）升级请直接覆盖安装，保留原应用和数据。正式包为 `cn.liuguang.cinema`，版本码 `30204`，签名证书 SHA-256 为 `ec4cfb37ef3e86e0470b4790c6e044832dd37929c41bf2c9a5d625aa7695e429`。应用不预装片源，所有兼容改进均为协议级通用实现，不针对特定站点或仓库硬编码。
+
+---
+
 # 流光影院 Android 3.2.3
 
 ## 通用解析提速与自动换线恢复

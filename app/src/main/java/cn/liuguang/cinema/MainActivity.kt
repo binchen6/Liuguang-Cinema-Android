@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
                 val visible = header.top ?: model.screen
                 val drawnTop = visible.underStatusBar(fold?.area(display) ?: display)
                 val darkHeader = fold != null && !fold.vertical || drawnTop && header.canvas[visible] != true
-                val settings by model.store.revision.collectAsState()
+                val settings by model.store.preferenceRevision.collectAsState()
                 val awake = remember(settings) { model.store.flag("awake", true) }
                 val theatre = display.tv && display.rail && display.width > display.height
                 // A dialog, the search keyboard or the system player can return a
@@ -195,8 +195,32 @@ class MainActivity : ComponentActivity() {
     }
     private fun handle(request: Intent?) {
         when (request?.action) {
-            Intent.ACTION_VIEW -> request.data?.takeIf { it.scheme == "content" }?.let {
-                model.playExternal(it, request.type)
+            Intent.ACTION_VIEW -> {
+                val uri = request.data
+                when {
+                    uri?.scheme.equals("magnet", ignoreCase = true) -> {
+                        model.pendingShare = uri.toString().take(8192)
+                    }
+                    uri?.scheme == "content" && (request.type == "application/x-bittorrent" ||
+                        (request.type == "application/octet-stream" && uri.toString().endsWith(".torrent", true))) -> {
+                        model.work {
+                            val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                contentResolver.openInputStream(uri)?.use { it.bounded(8 * 1024 * 1024) }
+                            }
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val opened = cn.liuguang.cinema.player.MagnetStream.openTorrentBytes(applicationContext, bytes)
+                                var handedOff = false
+                                try {
+                                    model.play(opened)
+                                    handedOff = true
+                                } finally {
+                                    if (!handedOff) cn.liuguang.cinema.player.MagnetStream.close(opened.film.id)
+                                }
+                            }
+                        }
+                    }
+                    uri?.scheme == "content" -> model.playExternal(uri, request.type)
+                }
             }
             Intent.ACTION_SEND -> (request.getStringExtra(Intent.EXTRA_TEXT)
                 ?: request.getStringExtra(Intent.EXTRA_SUBJECT))?.trim()?.takeIf { it.length <= 8192 }?.let {

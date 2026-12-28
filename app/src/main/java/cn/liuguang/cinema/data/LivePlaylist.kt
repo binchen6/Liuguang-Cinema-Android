@@ -44,7 +44,25 @@ internal class LivePlaylist(private val origin: String) {
             if (address.isEmpty() || address.length > 8192) continue
             val suffix = address.substringAfterLast('$',"").trim()
                 .takeIf { it.matches(lineName) && '?' !in address && '#' !in address }.orEmpty()
-            val path = if (suffix.isEmpty()) address else address.substringBeforeLast('$').trim()
+            val withoutSuffix = if (suffix.isEmpty()) address else address.substringBeforeLast('$').trim()
+            val pipeIdx = withoutSuffix.indexOf('|')
+            var inlineUa = ""
+            var inlineRef = ""
+            var inlineOrigin = ""
+            if (pipeIdx > 0) {
+                withoutSuffix.substring(pipeIdx + 1).split('&').forEach { kv ->
+                    val k = kv.substringBefore('=').trim().lowercase()
+                    val v = kv.substringAfter('=', "").trim()
+                    if (v.length in 1..512 && v.all { it.code in 32..126 } && !v.hasSiteMarker()) {
+                        when (k) {
+                            "user-agent" -> if (inlineUa.isEmpty()) inlineUa = v
+                            "referer", "referrer" -> if (inlineRef.isEmpty() && v.web()) inlineRef = v
+                            "origin" -> if (inlineOrigin.isEmpty() && v.web()) inlineOrigin = v
+                        }
+                    }
+                }
+            }
+            val path = if (pipeIdx > 0) withoutSuffix.substring(0, pipeIdx).trim() else withoutSuffix
             val link = resolve(path)
             if (!link.web() && !nativeStream(link)) continue
             val previous = rows[key]
@@ -53,13 +71,17 @@ internal class LivePlaylist(private val origin: String) {
             val names = previous?.lineNames.orEmpty()
             val display = label.trim().takeIf { it.length in 1..48 && it.none(Char::isISOControl) } ?: suffix
             val labels = if (display.isEmpty()) names else names + (link to display)
-            val ua = info["http-user-agent"].orEmpty()
+            val ua = info["http-user-agent"].orEmpty().ifBlank { inlineUa }
+            val ref = info["http-referrer"].orEmpty().ifBlank { inlineRef }
+            val orig = info["http-origin"].orEmpty().ifBlank { inlineOrigin }
             rows[key] = previous?.copy(urls = previous.urls + link,lineNames = labels,
-                userAgent = previous.userAgent.ifBlank { ua }) ?:
+                userAgent = previous.userAgent.ifBlank { ua },
+                referer = previous.referer.ifBlank { ref },
+                origin = previous.origin.ifBlank { orig }) ?:
                 Channel(category,name,listOf(link),web(info["tvg-logo"].orEmpty()),
                     info["tvg-id"].orEmpty().ifBlank { info["tvg-name"].orEmpty() }.take(256),
                     (info["catchup-source"] ?: defaults["catchup-source"]).orEmpty().take(4096),
-                    lineNames = labels, userAgent = ua)
+                    lineNames = labels, userAgent = ua, referer = ref, origin = orig)
         }
     }
 
@@ -92,6 +114,14 @@ internal class LivePlaylist(private val origin: String) {
                 line.startsWith("#EXTVLCOPT:http-user-agent=",true) -> {
                     val ua = line.substringAfter('=').trim()
                     if (ua.length in 1..512 && ua.all { it.code in 32..126 } && !ua.hasSiteMarker()) pendingUa = ua
+                }
+                line.startsWith("#EXTVLCOPT:http-referrer=",true) -> {
+                    val ref = line.substringAfter('=').trim()
+                    if (ref.web() && !ref.hasSiteMarker()) info = info + ("http-referrer" to ref)
+                }
+                line.startsWith("#EXTVLCOPT:http-origin=",true) -> {
+                    val orig = line.substringAfter('=').trim()
+                    if (orig.web() && !orig.hasSiteMarker()) info = info + ("http-origin" to orig)
                 }
                 line.startsWith("#EXTGRP:",true) -> scope = line.substringAfter(':').trim()
                 line.equals("#genre#",true) -> group = DEFAULT_GROUP

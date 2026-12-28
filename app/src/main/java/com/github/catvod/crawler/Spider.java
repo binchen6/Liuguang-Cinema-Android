@@ -27,6 +27,8 @@ public abstract class Spider implements AutoCloseable {
     public static void installDirectoryTransport(OkHttpClient value) { DirectoryTransport.install(value); }
     public static OkHttpClient client() { return DirectoryTransport.client(); }
     public static Dns safeDns() { return client().dns(); }
+    public void init() throws Exception {}
+    public void init(String extend) throws Exception { init(context, extend); }
     public void init(Context context) throws Exception {}
     public void init(Context context, String extend) throws Exception { init(context); }
     public String homeContent(boolean filters) throws Exception { return ""; }
@@ -47,6 +49,9 @@ public abstract class Spider implements AutoCloseable {
     public Object[] proxy(Map<String,String> params) throws Exception { return proxyLocal(params); }
     public String action(String action) throws Exception { return ""; }
     public void cancelByTag() {}
+    public void cancelByTag(String tag) { cancelByTag(); }
+    public static String getProxyUrl() { return com.github.catvod.proxy.Proxy.getProxyUrl(); }
+    public static String getProxyUrl(boolean local) { return com.github.catvod.proxy.Proxy.getUrl(local); }
     public void destroy() {}
     @Override public void close() { destroy(); }
 }

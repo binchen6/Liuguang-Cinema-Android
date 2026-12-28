@@ -421,7 +421,9 @@ open class DirectoryService : Service() {
                     val single = native != null && (request.optBoolean("_singleAttempt") || request.optString("op") == "action")
                     val route = if (native == null || mapped) transport(network,native)
                         else okhttp3.Interceptor { chain -> chain.proceed(chain.request()) }
-                    val active = runtime.transport.open(request.getString("site"),native ?: directClient,route,single,mapped)
+                    val active = runtime.transport.open(request.getString("site"),
+                        if (request.optString("op") == "proxy" && native != null) streamClient(request.optString("_directoryDns"))
+                        else (native ?: directClient), route, single, mapped)
                     networkScope = active
                     work.attach(active)
                     com.github.catvod.utils.Notify.clear()
@@ -434,7 +436,8 @@ open class DirectoryService : Service() {
                     runtime.editSettings(edits)
                     runtime.editNativeCredentials(nativeCreds)
                     editing = edits != null
-                    val fileSnapshot = if (nativeCreds != null) runtime.snapshotTextFiles() else emptyMap()
+                    val preInitSnapshot = runtime.consumePreInitSnapshot()
+                    val fileSnapshot = if (nativeCreds != null) (preInitSnapshot ?: runtime.snapshotTextFiles()) else emptyMap()
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     if (!isolated && request.optString("_window") == requestId) {
                         if (request.optBoolean("_windowLazy")) DirectoryWindow.defer(requestId)
@@ -450,28 +453,33 @@ open class DirectoryService : Service() {
                         }
                         // Keep the caller's offset even if the component edits its parameter map.
                         val requestedRange = params["range"]
-                        writeProxy(spider.directoryProxy(params) ?: com.github.catvod.proxy.Proxy.proxy(params),
+                        writeProxy(spider.directoryProxy(params)
+                            ?: com.github.catvod.proxy.Proxy.proxy(params)
+                            ?: invokeStaticSpiderProxy(spider.javaClass.classLoader, params),
                             result,network,work,requestedRange,lease::releaseLane)
                         return@execute
                     }
                     val raw = execute(spider, request)
                     val json = if (request.optString("op") == "player") {
-                        val possible = "/proxy" in raw && ("127.0.0.1:" in raw || "localhost:" in raw)
+                        val normalizedRaw = raw.replace("\\/proxy", "/proxy")
+                        val possible = "/proxy" in normalizedRaw && ("127.0.0.1:" in normalizedRaw || "localhost:" in normalizedRaw)
                         val endpoint = proxyEndpoint(discover = possible)
-                        val mapped = endpoint?.player(raw) ?: raw
-                        if (!isolated && possible && mapped === raw) {
+                        val mapped = endpoint?.player(normalizedRaw) ?: normalizedRaw
+                        if (!isolated && possible && mapped === normalizedRaw) {
                             val owner = com.github.catvod.Init.context()?.classLoader as? JarFirstClassLoader
                             when {
-                                "127.0.0.1:-1" in raw -> owner?.let { LocalProxyEndpoint.instanceCallback(spider, it::owns) }?.player(raw) ?: raw
-                                ("127.0.0.1:9978/proxy?" in raw || "localhost:9978/proxy?" in raw) &&
+                                "127.0.0.1:-1" in normalizedRaw -> owner?.let { LocalProxyEndpoint.instanceCallback(spider, it::owns) }?.player(normalizedRaw) ?: normalizedRaw
+                                ("127.0.0.1:9978/proxy?" in normalizedRaw || "localhost:9978/proxy?" in normalizedRaw ||
+                                    "127.0.0.1:0/proxy?" in normalizedRaw || "localhost:0/proxy?" in normalizedRaw) &&
                                     owner != null && (LocalProxyEndpoint.hasProxyHandler(spider, owner::owns) || owner.hasProxyBridge()) ->
-                                    LocalProxyEndpoint.split().player(raw)
+                                    LocalProxyEndpoint.split().player(normalizedRaw)
                                 else -> mapped
                             }
-                        } else mapped
+                        } else if (mapped !== normalizedRaw) mapped else raw
                     } else raw
                     window?.awaitDialog()
-                    if (mapped && !isolated) runtime.detectClearedSyncedProviders()
+                    val allowClear = !request.optBoolean("_windowLazy") && request.optString("op") in setOf("action", "detail")
+                    if (mapped && !isolated) runtime.detectClearedSyncedProviders(allowClear)
                     if (nativeCreds != null && !isolated) runtime.diffNativeCredentialFiles(fileSnapshot, nativeCreds)
                     val value = when (val operation = request.optString("op")) {
                         "detail" -> DirectoryDetailResult.encode(json,window?.presented == true)
@@ -598,12 +606,19 @@ open class DirectoryService : Service() {
                 }
                 is Number -> if (first && value.toInt() in 200..599) status = value.toInt()
                 is Map<*, *> -> value.forEach { (k, v) ->
-                    if (k != null && v != null) DirectoryMedia.addHeader(headers,k.toString(),v)
+                    if (k != null && v != null) {
+                        val key = k.toString().trim()
+                        if (key.isEmpty()) return@forEach
+                        // Deduplicate case-insensitive headers before strict DirectoryMedia.addHeader framing check.
+                        headers.keys.removeAll { it.equals(key, true) }
+                        if (key.equals("Content-Range", true) && status == 200) return@forEach
+                        DirectoryMedia.addHeader(headers, key, v)
+                    }
                 }
                 is String -> {
                     val trimmed = value.trim()
                     if (trimmed.matches(Regex("^[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+.*$")) && contentType == "application/octet-stream")
-                        contentType = trimmed.take(256)
+                        contentType = normalizeProxyMime(trimmed.take(256))
                     else if (body == null && source == null) body = value.toByteArray(Charsets.UTF_8)
                 }
                 is ByteArrayOutputStream -> body = value.toByteArray()
@@ -622,6 +637,18 @@ open class DirectoryService : Service() {
                 result.forEachIndexed { i,item -> if (item !is Map<*,*>) consume(item,i == 0) }
                 result.forEach { item -> if (item is Map<*,*>) consume(item,false) }
             } else consume(result,true)
+            if (status == 200) headers.keys.removeAll { it.equals("Content-Range", true) }
+            val headerCt = headers.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value
+            if (headerCt != null) {
+                val hBase = normalizeProxyMime(headerCt.substringBefore(';').trim().lowercase())
+                val cBase = normalizeProxyMime(contentType.substringBefore(';').trim().lowercase())
+                if (hBase != cBase && (hBase.startsWith("video/") || hBase.startsWith("audio/") ||
+                        hBase == "application/octet-stream" || cBase == "application/octet-stream" ||
+                        "mpegurl" in hBase || "mpegurl" in cBase)) {
+                    contentType = headerCt
+                }
+            }
+            contentType = normalizeProxyMime(contentType)
             val reader = source?.buffered()?.also { pending.reading(it) }
             val prefix = if (isolated || reader == null) null else LiveFlv.header(reader,status,contentType)
             if (prefix != null) headers.keys.retainAll(DirectoryMedia.liveHeaders(headers).keys)
@@ -689,6 +716,31 @@ open class DirectoryService : Service() {
                 chain.proceed(request)
             }
             .build()
+    }
+
+    private fun normalizeProxyMime(raw: String): String {
+        val base = raw.substringBefore(';').trim().lowercase()
+        return if (base == "binary/octet-stream" || base == "application/force-download") "application/octet-stream" else raw
+    }
+
+    private fun invokeStaticSpiderProxy(loader: ClassLoader?, params: Map<String, String>): Array<out Any?>? {
+        if (loader == null) return null
+        return try {
+            val type = loader.loadClass("com.github.catvod.spider.Proxy")
+            val method = type.getMethod("proxy", Map::class.java)
+            if (java.lang.reflect.Modifier.isStatic(method.modifiers)) JarFirstClassLoader.unwrapProxyResult(method.invoke(null, params)) else null
+        } catch (_: Throwable) { null }
+    }
+
+    private val streamClients = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
+    private fun streamClient(provider: String): OkHttpClient {
+        val selection = PublicLookup.canonical(provider)
+        return streamClients.computeIfAbsent(selection) {
+            nativeClient(it).newBuilder()
+                .callTimeout(0, TimeUnit.MILLISECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
     }
 
     // At most one client per built-in resolver. Share the dispatcher and pool,

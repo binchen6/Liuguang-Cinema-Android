@@ -207,6 +207,10 @@ class Vault(context: Context) {
         return ChoiceRecord.forLegacy(name,value).ifEmpty { fallback }
     }
 
+    @Synchronized internal fun loadedKeys(prefix: String): List<String> =
+        memory.keys.filter { it.startsWith(prefix) }
+
+
     // Read encrypted legacy settings before entering the history merge. A cold
     // Keystore lookup should not hold the application's lock for the whole batch.
     internal fun warmPreferences() {
@@ -266,7 +270,7 @@ class Vault(context: Context) {
             if (id in preferences) {
                 string(id)
                 val before=choices[id]
-                if (before!=null && (before.at>record.at || before==record)) continue
+                if (before!=null && (before.at>record.at || before==record || before.at==record.at && before.value>=record.value)) continue
                 if (!LinkedChoices.valid(id,record.value)) continue
                 applyChoice(id,record)
                 applied++
@@ -396,16 +400,17 @@ class Vault(context: Context) {
             AliSpaces.clearDiscoveryCache()
             driveRevision.value++
         }
-        if (changed && (name == "bili.session" || accountAccessChanged || name == "private" ||
-            name == SiteAccounts.KEY || name.startsWith("local.siteOriginal."))) {
+        if (changed && (name == "bili.session" || name == "accounts" || accountAccessChanged || name == "private" ||
+            name == SiteAccounts.KEY || name.startsWith("local.siteOriginal.") || name.startsWith("local.repoNativeCreds.v1."))) {
             siteAccountRevision.value++
         }
         if (changed) when (name) {
             "history", "favorites", "downloads", "accounts", "bili.session", "bili.profile", "private" ->
                 roomRevision.value++
         }
-        if (changed && name !in setOf("progress", "history", "favorites", "resume")) preferenceRevision.value++
-        revision.value++
+        if (changed && name !in setOf("progress", "history", "favorites", "resume", "cover.douban.cache"))
+            preferenceRevision.value++
+        if (changed) revision.value++
     }
     companion object {
         private const val IV_BYTES = 12
@@ -475,13 +480,16 @@ class Vault(context: Context) {
         val key = play.film.identity
         val progress = json("progress")
         val now = ChoiceRecord.next(progress.optJSONObject(key)?.optLong("updated") ?: 0L)
+        val existingHistory = array("history").objects()
+        val alreadyHead = completed == null && existingHistory.firstOrNull()?.text("identity") == key
         val last = Resume(play.currentLine.name, play.episode.name, position, duration.coerceAtLeast(0),completed).json().put("updated",now)
-        val history = listOf(play.film.bookmark().put("identity", key).put("updated",now)) +
-            array("history").objects().filterNot { it.text("identity") == key }.take(299)
+        val history = if (alreadyHead) existingHistory else
+            listOf(play.film.bookmark().put("identity", key).put("updated",now)) +
+                existingHistory.filterNot { it.text("identity") == key }.take(299)
         progress.put(key, last).put(play.historyKey, last)
         trimProgress(progress,history,setOf(key))
         put("progress",progress)
-        put("history", JSONArray(history))
+        if (!alreadyHead) put("history", JSONArray(history))
         // Remote progress uses stage(), never this local playback signal.
         if (play.film.site == "bili") biliLibrary.played(play,position,duration,completed)
         if (play.film.site.length == 64 && cn.liuguang.cinema.link.SyncRow.portableId(play.film.id)) historyChanges.value++

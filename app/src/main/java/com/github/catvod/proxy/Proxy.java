@@ -5,9 +5,16 @@ import java.util.Map;
 /** Lightweight compatibility facade for spiders that ask the host proxy endpoint. */
 public final class Proxy {
     private Proxy() {}
-    public static int getPort() { return 0; }
+    private static int port = 0;
+    public static int getPort() { return port; }
+    public static void set(int p) { port = p; }
+    public static void init() {}
+    public static void start() {}
+    public static void stop() {}
     public static String getUrl() { return "proxy://"; }
     public static String getUrl(boolean local) { return "proxy://"; }
+    public static String getUrl(String doName, String param) { return getProxyUrlDo(doName) + (param == null || param.isEmpty() ? "" : "&" + param); }
+    public static String getProxyUrl() { return "proxy://"; }
 
     /** The host maps this URI to its own loopback endpoint and binds the site
      * after playerContent returns. The route is a value, never extra parameters. */

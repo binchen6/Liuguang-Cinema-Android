@@ -89,7 +89,15 @@ internal object RepositoryInput {
                 continue
             }
             when {
+                c == '\u00A0' -> {
+                    out.append(' ')
+                    continue
+                }
                 c == '"' || c == '\'' -> quote = c
+                c == '#' -> {
+                    while (cursor < source.length && source[cursor] !in "\n\r") cursor++
+                    continue
+                }
                 c == '/' && source.getOrNull(cursor) == '/' -> {
                     while (cursor < source.length && source[cursor] !in "\n\r") cursor++
                     continue
