@@ -28,8 +28,10 @@ final class IjkInput extends android.media.MediaDataSource implements IMediaData
         if (source != null && cursor == at) return;
         drop();
         source = factory.createDataSource();
+        if (cancelled) { drop(); throw new InterruptedIOException(); }
         try {
             long count = source.open(new DataSpec.Builder().setUri(uri).setPosition(at).build());
+            if (cancelled) { drop(); throw new InterruptedIOException(); }
             if (count >= 0) total = at + count;
             cursor = at;
             lastFailure = null;
@@ -74,9 +76,15 @@ final class IjkInput extends android.media.MediaDataSource implements IMediaData
     }
     void cancel() {
         cancelled = true;
-        DataSource active = source;
+        final DataSource active = source;
         if (active != null) {
-            try { active.close(); } catch (IOException ignored) {}
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    try { active.close(); } catch (IOException ignored) {}
+                });
+            } else {
+                try { active.close(); } catch (IOException ignored) {}
+            }
         }
     }
     private void drop() throws IOException {

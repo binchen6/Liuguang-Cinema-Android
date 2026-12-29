@@ -666,7 +666,7 @@ private suspend fun Catalog.resolveParses(request: Playback, site: Site, mediaUr
         ))
     }).take(10)
     val perCallTimeout = timeoutSeconds.coerceIn(4, 8)
-    suspend fun tryParse(parse: ParseItem): Playback? {
+    suspend fun tryParse(parse: ParseItem): Pair<Playback, Map<String, Map<String, String>>>? {
         val target = parserTarget(parse.url, mediaUrl) ?: return null
         if (publicOnly && !Net.isPublicEndpoint(target)) return null
         val started = System.nanoTime()
@@ -676,7 +676,7 @@ private suspend fun Catalog.resolveParses(request: Playback, site: Site, mediaUr
         val attempts = ArrayList<Pair<String, ByteArray?>>()
         val payload = playbackParsePayload(mediaUrl, target, headers)
         when (parse.type) {
-            1 -> attempts += "GET" to null
+            0, 1 -> attempts += "GET" to null
             2 -> attempts += "POST" to payload
             else -> { attempts += "GET" to null; attempts += "POST" to payload }
         }
@@ -708,13 +708,13 @@ private suspend fun Catalog.resolveParses(request: Playback, site: Site, mediaUr
             val choices = parsed?.choices.orEmpty().filter { choice ->
                 !publicOnly || Net.isPublicEndpoint(choice.url) || choice.url.startsWith("proxy://", true)
             }.map { choice -> choice.copy(url = mapProxy(choice.url, site)) }
-            onQualities(parsed?.choices.orEmpty().associate { choice -> mapProxy(choice.url, site) to
+            val qualityHeaders = parsed?.choices.orEmpty().associate { choice -> mapProxy(choice.url, site) to
                 combineHeaders(playbackScopedHeaders(mediaUrl, choice.url, headers),
-                    playbackScopedHeaders(response.url, choice.url, parsed?.choiceHeaders?.get(choice.url).orEmpty())) })
+                    playbackScopedHeaders(response.url, choice.url, parsed?.choiceHeaders?.get(choice.url).orEmpty())) }
             return request.copy(stream = mapped, resolvedIndex = request.index, headers = finalHeaders,
                 publicOnly = publicOnly, streams = if (choices.size > 1) choices else emptyList(),
                 danmaku = parsed?.danmaku?.ifEmpty { request.danmaku } ?: request.danmaku,
-                subtitle = parsed?.subtitle?.ifEmpty { request.subtitle } ?: request.subtitle)
+                subtitle = parsed?.subtitle?.ifEmpty { request.subtitle } ?: request.subtitle) to qualityHeaders
         }
         if (!publicOnly) ParserHealth.failure(parse.url)
         return null
@@ -728,9 +728,9 @@ private suspend fun Catalog.resolveParses(request: Playback, site: Site, mediaUr
                 }
             }
             val remaining = jobs.toMutableList()
-            var found: Playback? = null
+            var found: Pair<Playback, Map<String, Map<String, String>>>? = null
             while (remaining.isNotEmpty() && found == null) {
-                val finished = kotlinx.coroutines.selects.select<Pair<Deferred<Playback?>, Playback?>> {
+                val finished = kotlinx.coroutines.selects.select<Pair<Deferred<Pair<Playback, Map<String, Map<String, String>>>?>, Pair<Playback, Map<String, Map<String, String>>>?>> {
                     remaining.forEach { d -> d.onAwait { d to it } }
                 }
                 remaining.remove(finished.first)
@@ -741,7 +741,10 @@ private suspend fun Catalog.resolveParses(request: Playback, site: Site, mediaUr
             }
             found
         }
-        if (winner != null) return winner
+        if (winner != null) {
+            onQualities(winner.second)
+            return winner.first
+        }
     }
     return null
 }

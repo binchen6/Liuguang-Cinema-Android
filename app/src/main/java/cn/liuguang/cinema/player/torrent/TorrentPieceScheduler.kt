@@ -204,20 +204,19 @@ internal class TorrentPieceScheduler(
         while (true) {
             if (closed || !handle.isValid) throw IOException("Stream closed")
             if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
-            val ready = runCatching { handle.havePiece(piece) }.getOrDefault(false) &&
-                entry.file.exists() && entry.file.length() >= position + cap
+            val hasPiece = runCatching { handle.havePiece(piece) }.getOrDefault(false)
+            val ready = hasPiece && entry.file.exists() && entry.file.length() >= position + cap
             if (ready) break
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0) throw IOException("Piece timeout")
-            runCatching { handle.setPieceDeadline(piece, 0) }
+            if (!hasPiece) runCatching { handle.setPieceDeadline(piece, 0) }
             waitLock.withLock {
                 if (closed) throw IOException("Stream closed")
-                if (!runCatching { handle.havePiece(piece) }.getOrDefault(false)) {
-                    try {
-                        pieceReady.await(minOf(remaining, 250L), TimeUnit.MILLISECONDS)
-                    } catch (_: InterruptedException) {
-                        throw InterruptedIOException()
-                    }
+                val waitMs = if (hasPiece) minOf(remaining, 25L) else minOf(remaining, 250L)
+                try {
+                    pieceReady.await(waitMs, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    throw InterruptedIOException()
                 }
             }
         }

@@ -177,6 +177,11 @@ private fun naturalSortKey(name: String): String =
     var selected by rememberSaveable {
         mutableStateOf((if (tool == null) accounts.firstOrNull() else shortcut)?.id.orEmpty())
     }
+    LaunchedEffect(accounts, tool) {
+        if (tool == null && accounts.none { it.id == selected }) {
+            selected = accounts.firstOrNull()?.id.orEmpty()
+        }
+    }
     val account = if (tool == null) accounts.find { it.id == selected } else shortcut
     var adding by remember { mutableStateOf<Provider?>(null) }
     val anchor = remember(screen) { MenuNavigation { screen } }
@@ -706,10 +711,10 @@ private fun naturalSortKey(name: String): String =
         Form("手动输入凭据",{ if (!savingCreds) manual = false }) {
             Text("凭据只在本机加密保存，不参与双端同步或备份，并可被本机网盘站点自动复用。已保存：$savedSummary",
                 style=typography.bodySmall,color=palette.onSurfaceVariant)
-            Field("阿里 Token", ali, secret = true, paste = true, limit = 4096) { ali = it.trim() }
-            Field("夸克 Cookie", quark, secret = true, paste = true, limit = 4096) { quark = it.trim() }
-            Field("UC Cookie", uc, secret = true, paste = true, limit = 4096) { uc = it.trim() }
-            Field("百度 Cookie", baidu, secret = true, paste = true, limit = 4096) { baidu = it.trim() }
+            Field("阿里 Token", ali, secret = true, paste = true, limit = 8192) { ali = it.trim() }
+            Field("夸克 Cookie", quark, secret = true, paste = true, limit = 8192) { quark = it.trim() }
+            Field("UC Cookie", uc, secret = true, paste = true, limit = 8192) { uc = it.trim() }
+            Field("百度 Cookie", baidu, secret = true, paste = true, limit = 8192) { baidu = it.trim() }
             Field("九七盘搜 API Key", panSoo, secret = true, paste = true, limit = 512) { panSoo = it.trim() }
             if (status.isNotBlank()) Text(status,style=typography.bodySmall,color=palette.onSurfaceVariant)
             if (savingCreds) LinearProgressIndicator(Modifier.fillMaxWidth())

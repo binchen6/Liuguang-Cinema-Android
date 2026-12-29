@@ -280,7 +280,7 @@
         let block = null;
         const pass = utf8Bytes(passphrase);
         while (out.length < 48) {
-            const input = block ? block.concat(salt) : pass.concat(salt);
+            const input = block ? block.concat(pass).concat(salt) : pass.concat(salt);
             block = md5(input);
             out = out.concat(block);
         }

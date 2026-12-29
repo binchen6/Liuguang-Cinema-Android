@@ -42,20 +42,24 @@ internal class LivePlaylist(private val origin: String) {
             if (++count > 80000) throw UserProblem("直播线路过多，请分批导入")
             val address = piece.trim()
             if (address.isEmpty() || address.length > 8192) continue
-            val suffix = address.substringAfterLast('$',"").trim()
-                .takeIf { it.matches(lineName) && '?' !in address && '#' !in address }.orEmpty()
+            val suffixCandidate = address.substringAfterLast('$',"").trim()
+            val suffix = suffixCandidate.takeIf {
+                it.matches(lineName) && '/' !in it && '=' !in it && '?' !in it && '#' !in it &&
+                    !address.substringBeforeLast('$').endsWith("?")
+            }.orEmpty()
             val withoutSuffix = if (suffix.isEmpty()) address else address.substringBeforeLast('$').trim()
             val pipeIdx = withoutSuffix.indexOf('|')
             var inlineUa = ""
             var inlineRef = ""
             var inlineOrigin = ""
             if (pipeIdx > 0) {
-                withoutSuffix.substring(pipeIdx + 1).split('&').forEach { kv ->
+                withoutSuffix.substring(pipeIdx + 1).split('&', '|').forEach { kv ->
                     val k = kv.substringBefore('=').trim().lowercase()
-                    val v = kv.substringAfter('=', "").trim()
+                    val rawV = kv.substringAfter('=', "").trim()
+                    val v = runCatching { java.net.URLDecoder.decode(rawV.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawV)
                     if (v.length in 1..512 && v.all { it.code in 32..126 } && !v.hasSiteMarker()) {
                         when (k) {
-                            "user-agent" -> if (inlineUa.isEmpty()) inlineUa = v
+                            "user-agent", "ua" -> if (inlineUa.isEmpty()) inlineUa = v
                             "referer", "referrer" -> if (inlineRef.isEmpty() && v.web()) inlineRef = v
                             "origin" -> if (inlineOrigin.isEmpty() && v.web()) inlineOrigin = v
                         }
@@ -261,6 +265,10 @@ internal class LivePlaylist(private val origin: String) {
             // Leave JSON / JSONC to the structural parser even when it contains a URL.
             if (value.startsWith('{') || value.startsWith('<') || value.startsWith("//") || value.startsWith("/*") ||
                 value.startsWith('[') && !value.lineSequence().first().trim().matches(section)) return false
+            if (value.startsWith('#') && !value.startsWith("#EXTM3U", true) && !value.startsWith("#EXTINF:", true)) {
+                val firstCode = value.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith('#') }
+                if (firstCode != null && (firstCode.startsWith('{') || firstCode.startsWith('['))) return false
+            }
             return value.lineSequence().take(96).any { input ->
                 val line = input.trim()
                 if (line.startsWith("#EXTM3U",true) || line.startsWith("#EXTINF:",true)) return@any true

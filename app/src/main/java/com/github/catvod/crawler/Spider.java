@@ -29,7 +29,7 @@ public abstract class Spider implements AutoCloseable {
     public static Dns safeDns() { return client().dns(); }
     public void init() throws Exception {}
     public void init(String extend) throws Exception { init(context, extend); }
-    public void init(Context context) throws Exception {}
+    public void init(Context context) throws Exception { init(); }
     public void init(Context context, String extend) throws Exception { init(context); }
     public String homeContent(boolean filters) throws Exception { return ""; }
     public String homeVideoContent() throws Exception { return ""; }

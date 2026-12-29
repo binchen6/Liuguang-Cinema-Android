@@ -117,7 +117,7 @@ object CinemaWidgets {
         val title: String?,
         val episode: String?,
         val position: Long?,
-        val duration: Long,
+        val duration: Long?,
         val playing: Boolean
     )
 
@@ -126,8 +126,8 @@ object CinemaWidgets {
         val item: Playback? = service?.current
         val playing = service?.playing == true && item != null && !item.live
         val main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-        val position = if (main) runCatching { service?.player?.currentPosition }.getOrNull() else null
-        val duration = if (main) runCatching { service?.player?.duration }.getOrNull() ?: 0L else 0L
+        val position = if (main) runCatching { service?.player?.currentPosition?.takeIf { it >= 0L } }.getOrNull() else null
+        val duration = if (main) runCatching { service?.player?.duration?.takeIf { it > 0L } }.getOrNull() else null
         return LivePlaybackMark(
             title = if (playing) item?.film?.name else null,
             episode = item?.episode?.name,

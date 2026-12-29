@@ -25,7 +25,7 @@ internal class UzVideoSource private constructor(
         fun restrictedField(key: String) = fieldName(key).let { it in gated || it in environment }
         private val versionSyntax = Regex("[0-9A-Za-z._-]{1,48}")
         private val identifier = Regex("""[a-zA-Z_$][a-zA-Z0-9_$]{0,95}""")
-        private val declaration = Regex("""\b(?:const|let|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]{0,95})\s*=""")
+        private val declaration = Regex("""\b(?:const|let|var|function|class)\s+([a-zA-Z_$][a-zA-Z0-9_$]{0,95})(?:\s*=|\s*\(|\s*\{)""")
         private val reserved = setOf("this","constructor","__proto__","prototype","eval","arguments",
             "globalThis","window","document","self","undefined","null","true","false","super")
 

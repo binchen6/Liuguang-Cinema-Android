@@ -423,9 +423,6 @@ object CoverArt {
                 recordHostFailure(currentUrl.toString())
                 throw ex
             }
-            if (response.isSuccessful) recordHostSuccess(currentUrl.toString())
-            else if (response.code >= 500 || response.code == 403 || response.code == 429) recordHostFailure(currentUrl.toString())
-
             if (response.code in setOf(301, 302, 303, 307, 308)) {
                 val location = response.header("Location")
                 response.close()
@@ -451,6 +448,9 @@ object CoverArt {
                 currentUrl = currentUrl.newBuilder().scheme("https").port(443).build()
                 continue
             }
+
+            if (response.isSuccessful) recordHostSuccess(currentUrl.toString())
+            else if (response.code >= 500 || response.code == 403 || response.code == 429) recordHostFailure(currentUrl.toString())
 
             return@Interceptor response
         }

@@ -431,9 +431,11 @@ object FocusIslandNotifier {
                 Intent(context, MainActivity::class.java).setAction("widget_open")
                     .putExtra("widget_target", "downloads")
                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags)
-            val toggle = PendingIntent.getService(context, 67,
-                Intent(context, cn.liuguang.cinema.player.TransferService::class.java)
-                    .setAction(if (paused) "island_resume" else "island_pause"), flags)
+            val toggleIntent = Intent(context, cn.liuguang.cinema.player.TransferService::class.java)
+                .setAction(if (paused) "island_resume" else "island_pause")
+            val toggle = if (paused && Build.VERSION.SDK_INT >= 26)
+                PendingIntent.getForegroundService(context, 67, toggleIntent, flags)
+            else PendingIntent.getService(context, 67, toggleIntent, flags)
             val privateMode = store?.flag("private") != false
             val builder = Notification.Builder.recoverBuilder(context,base)
                 .setSmallIcon(icon(payload))

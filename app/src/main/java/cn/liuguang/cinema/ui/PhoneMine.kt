@@ -67,15 +67,13 @@ private data class RoomSummary(val watched: Int, val favorites: Int, val drives:
     val linkStatus by LinkService.status.collectAsState()
     // Lists can contain thousands of rows after pairing. Parse off the first
     // frame and keep only counts. A sign-out invalidates the previous summary.
-    val summary by key(store,revision) {
-        produceState<RoomSummary?>(null) {
-            val next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                RoomSummary(store.savedFilms("history").size,store.savedFilms("favorites").size,
-                    Account.read(store).count { !it.type.server },BiliClient.profile(store) != null,
-                    store.json("downloads").length())
-            }
-            if (store.roomRevision.value == revision) value = next
+    val summary by produceState<RoomSummary?>(null, store, revision) {
+        val next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            RoomSummary(store.savedFilms("history").size,store.savedFilms("favorites").size,
+                Account.read(store).count { !it.type.server },BiliClient.profile(store) != null,
+                store.json("downloads").length())
         }
+        if (store.roomRevision.value == revision) value = next
     }
     val cloudCount = summary?.drives ?: 0
     val biliSigned = summary?.bili == true

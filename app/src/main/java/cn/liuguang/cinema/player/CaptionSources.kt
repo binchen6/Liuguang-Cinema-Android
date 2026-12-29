@@ -20,7 +20,7 @@ internal object CaptionSources {
         val url=if (value.startsWith("//")) "https:$value" else value
         if (url.length !in 9..16384) return null
         val parsed=url.toHttpUrlOrNull() ?: return null
-        if (!Net.publicTarget(parsed) || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+        if (!Net.publicEndpoint(parsed) || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
         return parsed.toString()
     }
 
@@ -36,7 +36,7 @@ internal object CaptionSources {
         val raw=item.subtitle.trim()
         if (raw.isEmpty() || raw.length>CaptionFiles.LIMIT) return emptyList()
         if (raw.startsWith("content://")) return if (item.film.site=="local") listOf(CaptionTrack("本地字幕",raw)) else emptyList()
-        if (raw.startsWith("file://") && item.film.site=="ephemeral:magnet") {
+        if ((raw.startsWith("file://") || cn.liuguang.cinema.player.torrent.TorrentEngine.isOwnSubtitleUrl(raw)) && item.film.site=="ephemeral:magnet") {
             return listOf(CaptionTrack("内嵌/同目录字幕", raw))
         }
         val result=mutableListOf<CaptionTrack>()
@@ -159,6 +159,9 @@ internal object CaptionSources {
                 if (!target.path.startsWith(prefix) || !target.isFile || target.length() > CaptionFiles.LIMIT)
                     throw UserProblem("无法读取该磁力字幕")
                 CaptionFiles.decode(target.readBytes())
+            }
+            item.film.site=="ephemeral:magnet" && cn.liuguang.cinema.player.torrent.TorrentEngine.isOwnSubtitleUrl(raw) -> {
+                CaptionFiles.decode(cn.liuguang.cinema.player.torrent.TorrentEngine.readOwnSubtitle(raw, CaptionFiles.LIMIT))
             }
             raw.web() -> {
                 // No playback headers or credentials are copied to arbitrary subtitle hosts.

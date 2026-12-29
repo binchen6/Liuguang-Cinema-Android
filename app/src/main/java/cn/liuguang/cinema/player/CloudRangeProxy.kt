@@ -678,7 +678,9 @@ internal class CloudRangeProxy {
                     throw InterruptedIOException("Interrupted")
                 } catch (e: ExecutionException) {
                     transfer.checkActive()
-                    if (e.cause !is IOException) throw IOException("Chunk worker failed",e.cause)
+                    val cause = e.cause
+                    if (cause is UpstreamStatusException && !reply.committed) throw cause
+                    if (cause !is IOException) throw IOException("Chunk worker failed",cause)
                     return delivered
                 }
                 window.removeFirst()

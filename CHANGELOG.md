@@ -1,3 +1,28 @@
+# 流光影院 Android 3.2.5
+
+## 存储故障清零与通用兼容深化
+
+- 彻底消除部分目录触发 `DirectoryFault.STORAGE`（「此目录需要单独的文件缓存，当前运行环境无法提供」）：移除无条件 `umask(0277)` 初始化，改为正常权限首次执行 `Init.init` 并在捕获 Android 14+ 可写动态代码加载拒绝或静默空加载器时才降级只读重试；`DirectoryContext.normalizeScratchDirectories()` 同步恢复非代码文件（`0600`）与目录（`0700`）权限；区分 `HttpURLConnection` / `OkHttp` HTTP 404 `FileNotFoundException`（归类为 `NETWORK`）与真实存储权限故障。
+- 补全 `DirectoryContext` 与 `DirectoryDialogActivity` 对 `getDataDir`、`openFileInput`、`openFileOutput`、`getDatabasePath`、`openOrCreateDatabase` 等流与数据库接口的沙箱重定向；扩展 `Path` 的 `/sdcard/TVBox/`、`/sdcard/tv/` 及常见凭据文件沙箱映射并将 `VIRTUAL` 按上下文隔离；`JarFirstClassLoader` 增加对 `javax.`/`androidx.`/`org.json.`/`org.xml.`/`org.w3c.` 的 JAR 兜底加载；放宽 ZIP 条目上限至 `24000` 并跳过非当前 ABI 的随包 `.so`。
+- 增强通用配置与播放兼容：`RepositoryTransport` 支持 PNG（`IEND`+4 / `**`）、GIF、WebP、BMP 伪装配置及 AES 解密 `GB18030` 回退；`RepositoryInput` 支持 `#` 注释、2 轮 `unwrap`/`unpack` 及更多多仓键名；`CatalogCodec` 保留空 `"action": {}` 并避免在 `proxy://`/`magnet:`/`rtmp:`/`rtsp:`/`push:` 内误切 `$`；修复 `XbpqEngine` `[firstPage]` 拼接、`LivePlaylist` `#` 注释 JSON 误判与 `|` 头解码、`LiveCodec` 时区解析、`Modules.js` OpenSSL `EVP_BytesToKey` 与 `Python.js` `proxy`/`Response.ok`。
+
+## 仓库级统一网盘鉴权与原站防反复扫码
+
+- 解决仓库设置项未显示已登录状态与原站点实现反复扫码问题：`DirectoryTransport.openNative()` 在保持隔离传输严格边界的同时允许已缓存原生组件携带站点头/Cookie 并将 `Referer`/`Origin` 放宽至同站点 eTLD+1；`SiteAccounts` 缩短键长下限至 4 字符（支持 `ucck`/`bdck`）、补充 `.bilibili_cookie`/`uc_token` 等别名、`repoStatus()` 检测原仓库实现与摘要漂移、`bindings()` 保留 `SiteAccess.CHANGED` 行以确保切号后向 `SiteCookieCall` 返回空串而非 `"-"`。
+- `SiteCookiePolicy.clean()` 保留 `success`/`ok`/`netdisk_name`/`baidu_name`/`vip_type`/`is_vip`/`avatar_url` 等身份字段并将写入上限提高至 `8192`；`DirectoryNativeCredentials` 扩展扫描深度至 5 层、覆盖 `no_backup`/`ext_files_*` 与过滤后的 `cache/` 凭据文件并在上限淘汰时优先保留服务商凭据文件；`DirectoryHost` 与 `DirectoryService` 解耦原生凭据采集与设置写入、修复 `dismissed` 死代码及 `committedInCall` 检查；`Vault` 同账号阿里令牌续期不再递增 `siteAccountRevision` 误伤播放与搜索。
+- UI 交互升级：授权弹窗新增「应用统一授权 / 原仓库实现」模式徽章、仓库卡片汇总复用状态、`CinemaModel.back()` 补齐弹窗退出、切到设置目录并在授权/凭据变更时自动刷新；修复 `ShareSheet`、`Cloud`、`AuthorizationPage`、`FolderPage`、`PlayerScreen`、`QrImage` 与 `SpiderAction` 若干状态与焦点缺陷。
+
+## 深度代码审查修复与 R8 规则完善
+
+- 补全 Release R8 混淆规则与 `res/raw/keep.xml`（`AlertDialog`、`zxing`、`BarcodeEncoder`、`DirectoryFault`、`DirectoryGap`、`media3.effect`、`coil3.network.okhttp`）。
+- 修复并加固播放器、磁力、联动与界面层细节：`IjkInput`/`IjkEngine` 主线程取消卸载与线程池超时、`TorrentEngine` 空闲关闭竞态与字幕读取、`TorrentPieceScheduler` 忙等、`TorrentHttpServer` 断连唤醒、`TorrentInputParser` `192.0.x.x` 段判断、`CloudRangeProxy` 未提交错误透传、`PlaybackService` 凭据刷新、`CinemaShare` 换行与端口保留、`LinkService` 早退前台服务生命周期、`WidgetEngine` 损坏条目隔离、`Forms`/`Design` 弹窗关闭动画软锁、`TabletPanel` 窄屏 `coerceIn` 崩溃、自动画中画弹窗守卫与 `QrScannerActivity` 生命周期保护。
+
+## 安装与升级
+
+从官方 3.2.4（或 3.2.3 / 3.2.2 / 3.2.1 / 3.2.0 / 3.0.6）升级请直接覆盖安装，保留原应用和数据。正式包为 `cn.liuguang.cinema`，版本码 `30205`，签名证书 SHA-256 为 `ec4cfb37ef3e86e0470b4790c6e044832dd37929c41bf2c9a5d625aa7695e429`。应用不预装片源，所有兼容改进均为协议级通用实现，不针对特定站点或仓库硬编码。
+
+---
+
 # 流光影院 Android 3.2.4
 
 ## TMDB 元数据增强、百度网盘播放与磁力引擎升级

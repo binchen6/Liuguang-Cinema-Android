@@ -65,7 +65,10 @@ internal enum class DirectoryProtocol(val provider: Provider? = null) {
                 "emby","embydiy" -> Emby
                 "jellyfin","jellyfindiy" -> Jellyfin
                 "local","localfile" -> Files
-                "config","configcenter","setting","settings","panconfig","aaconfig","fishconfig" -> Settings
+                "config","configcenter","setting","settings","panconfig","aaconfig","fishconfig",
+                "token","aliconfig","quarkconfig","ucconfig","baiduconfig","pansetting","settingcenter",
+                "userconfig","myconfig","appconfig","woggconfig","pgconfig","okconfig","panlogin","login",
+                "doubanconfig" -> Settings
                 "fishdrive" -> Library
                 "wallpaper","wpbzm" -> Wallpaper
                 "wogg","newwogg","ainewwogg","mogg","fishcloud","pomo","seedhub","ypanso","bpanso","kkss","uuss","s_zps","fishps","aliso","yunpan" -> CloudPlayback

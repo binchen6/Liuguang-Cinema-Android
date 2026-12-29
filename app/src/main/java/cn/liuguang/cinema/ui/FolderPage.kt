@@ -95,7 +95,7 @@ import kotlinx.coroutines.ensureActive
         } catch (e: CancellationException) { throw e }
         catch (e: SiteCatalogInteractionException) {
             error = "请在弹窗完成站点操作后再试"
-            model.openSpiderAction(site,folder.name,e.payload,initialResponse=true)
+            model.openSpiderAction(site,folder.name,e.payload,initialResponse=true,onAuthorized={ reload++; next = failedPage })
         } catch (e: Exception) { error = e.forUser() }
         next = 0
     }
@@ -112,7 +112,7 @@ import kotlinx.coroutines.ensureActive
             if (grid.layoutInfo.visibleItemsInfo.none { it.index == focusIndex }) grid.scrollToItem(focusIndex)
             withFrameNanos { }
             if (model.folder === folder && grid.layoutInfo.visibleItemsInfo.any { it.index == focusIndex }) {
-                focus.requestFocus()
+                runCatching { focus.requestFocus() }
             }
         }
     }

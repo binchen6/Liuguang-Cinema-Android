@@ -34,7 +34,7 @@ internal data class ScriptBundle(val entry:String,val rules:String?,val uzHome:S
         }
 
         private fun checked(spec: DirectoryPackage, bytes: ByteArray): String {
-            if (bytes.size !in 8..LIMIT) throw UserProblem("脚本文件为空或超过 1 MB")
+            if (bytes.size !in 8..LIMIT) throw UserProblem("脚本文件为空或超过 4 MB")
             spec.verifyChecksum(bytes)
             val body = try { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\ufeff") }
                 catch (_: java.nio.charset.CharacterCodingException) { throw UserProblem("脚本需要 UTF-8 编码") }

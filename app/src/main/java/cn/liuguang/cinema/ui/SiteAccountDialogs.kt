@@ -62,9 +62,8 @@ import kotlinx.coroutines.*
             val fallback = unified?.onFallbackOriginal
             val target = service ?: unified?.login
             if (target != null) model.catalog.useOriginalSiteImpl(site,target,true)
-            else LoginSite.entries.filter {
-                accounts.repoStatus(site.source,repoSites,it) in setOf(SiteAccess.SHARED,SiteAccess.LINKED)
-            }.forEach { model.catalog.useOriginalSiteImpl(site,it,true) }
+            else LoginSite.entries.filter { !site.script || SiteAccounts.canDelegateScript(site,it) }
+                .forEach { model.catalog.useOriginalSiteImpl(site,it,true) }
             model.dismissUnifiedAuth()
             if (fallback != null) fallback()
             else model.alert("已切换为使用原仓库实现，请重新触发站点操作")
@@ -107,6 +106,8 @@ import kotlinx.coroutines.*
             ) {
                 signingIn = null
                 retry = null
+                saving = true
+                failure = ""
                 authScope.launch {
                     try {
                         withContext(Dispatchers.IO) {
@@ -125,8 +126,11 @@ import kotlinx.coroutines.*
                         model.alert("已登录并自动复用给当前仓库")
                         applied(true)
                     } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) {
+                    catch (e: Exception) {
+                        failure = if (e is UserProblem) e.forUser() else "本机已登录，请确认授权复用给当前仓库"
                         model.alert("本机已登录，请确认授权复用给当前仓库")
+                    } finally {
+                        saving = false
                     }
                 }
             }
@@ -138,6 +142,14 @@ import kotlinx.coroutines.*
                 Text(unified.reason,style=typography.bodySmall,color=palette.primary)
             }
             if (login == null) {
+                val services = LoginSite.entries.filter { !site.script || SiteAccounts.canDelegateScript(site,it) }
+                val anyOriginal = services.any { accounts.isUsingOriginalImpl(site.source,it) }
+                val anyGranted = services.any { accounts.repoStatus(site.source,repoSites,it) in setOf(SiteAccess.SHARED,SiteAccess.LINKED) }
+                Text(if (anyOriginal) "当前模式：原仓库实现（可切换为统一授权）"
+                    else if (anyGranted) "当前模式：应用统一授权（已对当前仓库复用）"
+                    else "当前模式：应用统一授权",
+                    style=typography.labelMedium,
+                    color=if (anyOriginal) palette.tertiary else palette.primary)
                 val blocked = retry
                 if (blocked != null && model.spiderAction === blocked)
                     Action("重试原线路",Icons.Outlined.PlayCircle,primary=true,modifier=Modifier.fillMaxWidth()) {
@@ -157,7 +169,7 @@ import kotlinx.coroutines.*
                 }
                 Text("选择网盘或 B 站服务：已登录账号可直接授权复用给整个当前仓库；未登录将自动弹出应用统一登录页。",style=typography.bodyMedium)
                 Panel {
-                    LoginSite.entries.filter { !site.script || SiteAccounts.canDelegateScript(site,it) }.forEach { service ->
+                    services.forEach { service ->
                         val state = accounts.repoStatus(site.source,repoSites,service)
                         val signed = accounts.label(service)
                         val original = accounts.isUsingOriginalImpl(site.source,service)
@@ -177,20 +189,26 @@ import kotlinx.coroutines.*
                         }
                     }
                 }
-                if (unified?.onFallbackOriginal != null) {
+                if (unified?.onFallbackOriginal != null && !services.all { accounts.isUsingOriginalImpl(site.source,it) }) {
                     Action("返回原仓库实现",Icons.Outlined.SettingsBackupRestore,modifier=Modifier.fillMaxWidth()) {
                         returnToOriginal(null)
                     }
                 }
             } else {
-                val snapshot = remember(login,version) { synchronized(model.store) {
+                val revision by model.store.siteAccountRevision.collectAsState()
+                val snapshot = remember(login,version,revision) { synchronized(model.store) {
                     Consent(model.store.loginRevision(login),model.store.siteAccountRevision.value,accounts.label(login))
                 } }
                 val owner = snapshot.owner
                 val state = accounts.repoStatus(site.source,repoSites,login)
+                val usingOriginal = accounts.isUsingOriginalImpl(site.source,login)
                 val receive = owner.isEmpty()
-                val revision by model.store.siteAccountRevision.collectAsState()
                 val scope = rememberCoroutineScope()
+                Text(if (usingOriginal) "当前模式：原仓库实现"
+                    else if (state in setOf(SiteAccess.SHARED,SiteAccess.LINKED)) "当前模式：应用统一授权（已复用）"
+                    else "当前模式：应用统一授权（待授权）",
+                    style=typography.labelMedium,
+                    color=if (usingOriginal) palette.tertiary else palette.primary)
                 if (!saving && snapshot.access != revision) {
                     Text("账号或授权已变化，请返回重新核对。",color=palette.error)
                 } else {
@@ -239,8 +257,10 @@ import kotlinx.coroutines.*
                             signingIn = snapshot
                         }
                     }
-                    Action("返回原仓库实现",Icons.Outlined.SettingsBackupRestore,enabled=!saving,modifier=Modifier.fillMaxWidth()) {
-                        returnToOriginal(login)
+                    if (!usingOriginal) {
+                        Action("返回原仓库实现",Icons.Outlined.SettingsBackupRestore,enabled=!saving,modifier=Modifier.fillMaxWidth()) {
+                            returnToOriginal(login)
+                        }
                     }
                     if (!receive && state in setOf(SiteAccess.LINKED,SiteAccess.SHARED)) {
                         var disconnect by remember(login) { mutableStateOf(false) }
@@ -250,12 +270,21 @@ import kotlinx.coroutines.*
                         if (disconnect) Confirm("撤销当前仓库授权？",
                             "停止向「${repoName.take(40)}」继续提供${login.label}账号复用，保留应用内登录和网盘数据。","撤销",{ disconnect = false }) {
                             disconnect = false
-                            try {
-                                val targetRepo = repo ?: Repository(site.source,repoName,org.json.JSONObject(),repoSites,emptyList())
-                                model.catalog.detachRepositoryAccount(targetRepo,login,snapshot.access)
-                                model.alert("已撤销当前仓库授权")
-                                applied(false)
-                            } catch (_: Exception) { failure = "授权已变化，请返回重试" }
+                            saving = true
+                            failure = ""
+                            scope.launch {
+                                try {
+                                    val targetRepo = repo ?: Repository(site.source,repoName,org.json.JSONObject(),repoSites,emptyList())
+                                    withContext(Dispatchers.IO) {
+                                        model.catalog.detachRepositoryAccount(targetRepo,login,snapshot.access)
+                                        model.store.flush(SiteAccounts.KEY)
+                                    }
+                                    model.alert("已撤销当前仓库授权")
+                                    applied(false)
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { failure = "授权已变化，请返回重试" }
+                                finally { saving = false }
+                            }
                         }
                     }
                 }
@@ -302,10 +331,13 @@ private class Consent(val login: Long, val access: Long, val owner: String)
                         try {
                             val checked = Servers.verify(candidate)
                             ensureActive()
-                            LocalAuthorization.commit(model.store,login,LoginStep.Drive(checked),snapshot.login,beforeSave={
-                                if (!current() || website !== page || model.store.siteAccountRevision.value != snapshot.access)
-                                    throw UserProblem("账号或授权已变化，请返回重试")
-                            })
+                            withContext(Dispatchers.IO) {
+                                LocalAuthorization.commit(model.store,login,LoginStep.Drive(checked),snapshot.login,beforeSave={
+                                    if (!current() || website !== page || model.store.siteAccountRevision.value != snapshot.access)
+                                        throw UserProblem("账号或授权已变化，请返回重试")
+                                })
+                                model.store.flush(SiteAccounts.KEY)
+                            }
                             model.catalog.accountChanged(login)
                             if (current() && website === page) done() else close()
                         } catch (e: CancellationException) { throw e }

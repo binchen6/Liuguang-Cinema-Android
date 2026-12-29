@@ -40,7 +40,10 @@ internal object SubscriptionBranches {
                     val old = originals[address]
                     val linked = item.fromPeer || address in linkedOrigins
                     val nested = item.input == 0 || old?.nested == true
-                    val publicOnly = linked || nested
+                    val parentIsPublic = item.parent.isNotBlank() && Net.isPublicEndpoint(item.parent)
+                    // Public parent repos can never pivot to LAN children (SSRF).
+                    // An explicitly imported private/LAN parent repo may reference its own LAN children.
+                    val publicOnly = linked || (nested && (item.parent.isBlank() || parentIsPublic))
                     val importTimeout = if (roots.size > 1 || nested) 12L else 23L
                     val choices = listOf(address) + item.mirrors
                     for ((index,target) in choices.withIndex()) {

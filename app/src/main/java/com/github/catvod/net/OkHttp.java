@@ -129,7 +129,17 @@ public final class OkHttp {
         return post(url, Collections.emptyMap(), body);
     }
     public static OkResult post(String url, Map<String,String> headers, String body) throws IOException {
-        return result(postRequest(url, headers, RequestBody.create(JSON, body == null ? "" : body)));
+        okhttp3.MediaType mediaType = JSON;
+        if (headers != null) {
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                if (entry.getKey() != null && entry.getKey().equalsIgnoreCase("Content-Type") && entry.getValue() != null) {
+                    okhttp3.MediaType parsed = okhttp3.MediaType.parse(entry.getValue());
+                    if (parsed != null) mediaType = parsed;
+                    break;
+                }
+            }
+        }
+        return result(postRequest(url, headers, RequestBody.create(mediaType, body == null ? "" : body)));
     }
     public static OkResult post(String url, String body, Map<String,String> headers) throws IOException {
         return post(url, headers, body);

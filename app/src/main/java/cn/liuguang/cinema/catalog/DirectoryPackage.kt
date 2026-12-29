@@ -41,7 +41,8 @@ internal class DirectoryPackage private constructor(val address: String, val dig
             // Fast central-directory inspection avoids full-stream decompression on CPU.
             val tmp = File.createTempFile("jarcheck-", ".zip")
             try {
-                tmp.writeBytes(bytes)
+                if (offset > 0) tmp.writeBytes(bytes.copyOfRange(offset, bytes.size))
+                else tmp.writeBytes(bytes)
                 verifyZipFile(tmp)
                 return sha
             } finally { tmp.delete() }
@@ -60,9 +61,10 @@ internal class DirectoryPackage private constructor(val address: String, val dig
                         val entry = archive.nextEntry ?: break
                         val name = entry.name
                         val isMeta = name.startsWith("META-INF/", true) || (name.startsWith("classes", true) && name.endsWith(".dex", true) && '/' !in name)
-                        if (++entries > 12000 || !names.add(name) || (isMeta && !lowerMeta.add(name.lowercase())) ||
-                            name.startsWith('/') || name.length > 512 ||
+                        if (++entries > 24000 || name.startsWith('/') || name.length > 512 ||
                             ".." in name.split('/') || '\\' in name) throw UserProblem("组件的文件结构异常")
+                        if (!entry.isDirectory && isMeta && !lowerMeta.add(name.lowercase())) throw UserProblem("组件的文件结构异常")
+                        names.add(name)
                         var size = 0
                         while (true) {
                             val count = archive.read(buffer)
@@ -93,9 +95,10 @@ internal class DirectoryPackage private constructor(val address: String, val dig
                     val entry = all.nextElement()
                     val name = entry.name
                     val isMeta = name.startsWith("META-INF/", true) || (name.startsWith("classes", true) && name.endsWith(".dex", true) && '/' !in name)
-                    if (++entries > 12000 || !names.add(name) || (isMeta && !lowerMeta.add(name.lowercase())) ||
-                        name.startsWith('/') || name.length > 512 ||
+                    if (++entries > 24000 || name.startsWith('/') || name.length > 512 ||
                         ".." in name.split('/') || '\\' in name) throw UserProblem("组件的文件结构异常")
+                    if (!entry.isDirectory && isMeta && !lowerMeta.add(name.lowercase())) throw UserProblem("组件的文件结构异常")
+                    names.add(name)
                     val size = entry.size
                     if (size < 0) throw java.io.IOException("Unknown entry size")
                     unpacked += size
@@ -122,10 +125,11 @@ internal class DirectoryPackage private constructor(val address: String, val dig
                 bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() && bytes[8] == 0x57.toByte() &&
                 bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
             val isBmp = bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte()
-            if (!isPng && !isJpeg && !isGif && !isWebp && !isBmp) return -1
             val limit = minOf(bytes.size - 4, 2 * 1024 * 1024)
-            // Prefer exact EOCD calculation so embedded PK\x03\x04 bytes inside image metadata cannot spoof the start.
+            // Prefer exact EOCD calculation unconditionally so non-image disguised TVBox JARs also work
+            // while embedded PK\x03\x04 bytes inside metadata cannot spoof the start.
             eocdZipStart(bytes, limit)?.let { return it }
+            if (!isPng && !isJpeg && !isGif && !isWebp && !isBmp) return -1
             for (i in 4..limit) {
                 if (isLocalZipHeader(bytes, i)) return i
             }

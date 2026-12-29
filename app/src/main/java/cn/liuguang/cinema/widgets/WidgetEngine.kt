@@ -91,11 +91,13 @@ object WidgetEngine {
         return Widget(id,title.take(120),info.text("version"),label(info.opt("description")).take(1000),
             label(info.opt("author")).take(120),source,code.sha256(),modules,code,info)
     }
-    fun installed(store: Vault): List<Widget> = store.array("widgets").objects().map { row ->
-        val code = row.text("script") // Preserve script bytes for digest comparison below.
-        val exact = row.optString("script",code)
-        if (row.text("digest") != exact.sha256()) throw UserProblem("组件摘要不匹配，请移除后重新安装")
-        parse(row.getJSONObject("meta"),exact,row.text("source"))
+    fun installed(store: Vault): List<Widget> = store.array("widgets").objects().mapNotNull { row ->
+        runCatching {
+            val code = row.text("script") // Preserve script bytes for digest comparison below.
+            val exact = row.optString("script", code)
+            if (row.text("digest") != exact.sha256()) return@mapNotNull null
+            parse(row.getJSONObject("meta"), exact, row.text("source"))
+        }.getOrNull()
     }
     fun install(store: Vault, widget: Widget) {
         val current = installed(store)
@@ -109,7 +111,10 @@ object WidgetEngine {
         store.put("widgets",JSONArray((listOf(widget) + current.filterNot { it.id == widget.id }).map { it.json() }))
     }
     fun remove(store: Vault, widget: Widget) {
-        store.put("widgets",JSONArray(installed(store).filterNot { it.id == widget.id }.map { it.json() }))
+        val kept = store.array("widgets").objects().filterNot { row ->
+            row.optJSONObject("meta")?.optString("id") == widget.id || row.text("digest") == widget.digest
+        }
+        store.put("widgets", JSONArray(kept))
         memories.remove(widget.digest)
     }
     fun newer(incoming: String, previous: String): Boolean {

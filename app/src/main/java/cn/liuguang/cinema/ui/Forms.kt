@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import cn.liuguang.cinema.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable fun Field(label: String, value: String, modifier: Modifier = Modifier, secret: Boolean = false,
@@ -99,8 +100,15 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
         val close: () -> Unit = {
             if (!closing) {
                 closing = true
-                if (reduce) dismiss() else scope.launch {
+                if (reduce) {
+                    dismiss()
+                    closing = false
+                } else scope.launch {
                     try { enter.animateTo(0f, tween(180, easing = returnEase)) } finally { dismiss() }
+                    if (isActive) {
+                        closing = false
+                        enter.snapTo(1f)
+                    }
                 }
             }
         }
@@ -158,9 +166,16 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
     ModalBottomSheet(onDismissRequest = {
         if (!closing) {
             closing = true
-            if (reduce || !sheet.isVisible) dismiss()
-            else scope.launch {
+            if (reduce || !sheet.isVisible) {
+                dismiss()
+                closing = false
+            } else scope.launch {
                 try { enter.animateTo(0f, tween(160, easing = returnEase)) } finally { dismiss() }
+                if (isActive) {
+                    closing = false
+                    enter.snapTo(1f)
+                    runCatching { sheet.show() }
+                }
             }
         }
     },sheetState = sheet, sheetMaxWidth = 640.dp,shape = shape,
@@ -210,13 +225,20 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
     val formClose: () -> Unit = {
         if (!formClosing) {
             formClosing = true
-            if (formReduce) dismiss() else formScope.launch {
+            if (formReduce) {
+                dismiss()
+                formClosing = false
+            } else formScope.launch {
                 try { formEnter.animateTo(0f, tween(180, easing = returnEase)) } finally { dismiss() }
+                if (isActive) {
+                    formClosing = false
+                    formEnter.snapTo(1f)
+                }
             }
         }
     }
     LaunchedEffect(Unit) { if (!formReduce) formEnter.animateTo(1f, tween(230, easing = pageEase)) }
-    Dialog(onDismissRequest = formClose, properties = androidx.compose.ui.window.DialogProperties(decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = formClose, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(
             modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding().graphicsLayer {
                 val v = formEnter.value

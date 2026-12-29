@@ -110,8 +110,9 @@ internal object SiteCookiePolicy {
         return Target(api,post.toString().toByteArray(),true)
     }
 
-    private val identity = setOf("code","errno","status","data","result","info","isLogin","mid","name","uname",
-        "uid","user_id","userId","uk","nickname","nick_name","nickName","username","vip","vipType","vipStatus","vip_type","is_vip","svip",
+    private val identity = setOf("code","errno","status","success","ok","data","result","info","isLogin","mid","name","uname",
+        "uid","user_id","userId","uk","nickname","nick_name","nickName","username","netdisk_name","baidu_name",
+        "avatar","avatarUri","avatar_url","face","vip","vipType","vipStatus","vip_type","is_vip","svip",
         "is_svip","member_type","member_level","member_status","member_info","membership","level","type","identity")
     private val publicFields = setOf("code","data","result","page","pagesize","numResults","numPages",
         "result_type","type","aid","bvid","author","title","description","pic","cover","duration",
@@ -200,7 +201,7 @@ internal class SiteCookieCall(private val accounts: SiteAccounts, private val st
         val current = if (state == SiteAccess.SHARED) accounts.credential(grant) else ""
         // Never let a partial cookie, an echoed credential, or a component's
         // own Ali token replace the user's verified session.
-        if (write && field == null && interactive && value.length <= 4096 && !value.hasSiteMarker() &&
+        if (write && field == null && interactive && value.length <= 8192 && !value.hasSiteMarker() &&
             state in setOf(SiteAccess.LINKED,SiteAccess.SHARED,SiteAccess.RECEIVE)) {
             if (value.isEmpty() && state in setOf(SiteAccess.LINKED,SiteAccess.SHARED) && onRepoClear != null) {
                 clearedProviders += provider

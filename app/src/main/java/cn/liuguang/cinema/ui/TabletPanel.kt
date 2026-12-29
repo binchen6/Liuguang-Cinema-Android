@@ -14,8 +14,8 @@ import androidx.compose.ui.unit.*
 
 /** Film stays at least half the window. The real fold always wins over a stored divider. */
 internal object TabletPanel {
-    fun minSide(width: Dp) = maxOf(322.dp,width*.24f)
-    fun maxSide(width: Dp) = minOf(640.dp,width*.49f)
+    fun maxSide(width: Dp) = maxOf(0.dp, minOf(640.dp, width * .49f))
+    fun minSide(width: Dp) = minOf(maxOf(322.dp, width * .24f), maxSide(width))
     fun divide(width: Dp,fraction: Float): Fold {
         val boundary = width-(width*fraction).coerceIn(minSide(width),maxSide(width))
         return Fold(true,boundary,boundary)

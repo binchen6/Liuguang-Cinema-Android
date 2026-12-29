@@ -218,7 +218,7 @@ internal data class SearchFilter(val genre: String = "",val year: String = "",va
     val applied get() = genre.isNotEmpty() || year.isNotEmpty() || area.isNotEmpty() || sort != SearchSort.Match || currentRepoOnly
     fun groups(films: List<Film>,keyword: String): List<SearchGroup> = groups(films,keyword,emptySet(),"")
     fun groups(films: List<Film>,keyword: String,preferredSites: Set<String>,selectedSite: String = ""): List<SearchGroup> {
-        val repoScoped = if (currentRepoOnly && preferredSites.isNotEmpty()) films.filter { it.site in preferredSites } else films
+        val repoScoped = if (currentRepoOnly) films.filter { it.site in preferredSites } else films
         val filtered = if (genre.isBlank() && year.isBlank() && area.isBlank()) repoScoped else repoScoped.filter {
             (year.isBlank() || it.work.year == year) && (genre.isBlank() || it.genre == genre) &&
                 (area.isBlank() || it.work.region == area)

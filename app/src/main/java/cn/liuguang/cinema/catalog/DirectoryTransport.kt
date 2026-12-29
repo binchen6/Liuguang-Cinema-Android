@@ -24,12 +24,20 @@ internal class DirectoryTransport {
     private val tickets = WeakHashMap<Call,WeakReference<Scope>>()
 
     fun open(site: String, base: OkHttpClient, route: Interceptor = DIRECT, singleAttempt: Boolean = false,
-             mapped: Boolean = false): Scope {
+             mapped: Boolean = false): Scope =
+        openInternal(site, base, route, singleAttempt, mapped, nativeArchivePassthrough = false)
+
+    fun openNative(site: String, base: OkHttpClient, route: Interceptor = DIRECT, singleAttempt: Boolean = false,
+                   mapped: Boolean = false): Scope =
+        openInternal(site, base, route, singleAttempt, mapped, nativeArchivePassthrough = true)
+
+    private fun openInternal(site: String, base: OkHttpClient, route: Interceptor, singleAttempt: Boolean,
+                             mapped: Boolean, nativeArchivePassthrough: Boolean): Scope {
         require(site.isNotBlank())
         require(!mapped || route !== DIRECT)
         check(local.get() == null)
         val strict = if (singleAttempt) base.newBuilder().singleTransmission().addInterceptor(route).build() else null
-        return Scope(this,site,facade(site,base),Route(base,route,strict,mapped)).also(local::set)
+        return Scope(this,site,facade(site,base),Route(base,route,strict,mapped,nativeArchivePassthrough)).also(local::set)
     }
 
     // Only the synchronous, loader-wide Init can acquire a shared template.
@@ -80,7 +88,13 @@ internal class DirectoryTransport {
         }
     }
 
-    internal class Route(val base: OkHttpClient,val interceptor: Interceptor,val strict: OkHttpClient?,val mapped: Boolean)
+    internal class Route(
+        val base: OkHttpClient,
+        val interceptor: Interceptor,
+        val strict: OkHttpClient?,
+        val mapped: Boolean,
+        val nativeArchivePassthrough: Boolean = false
+    )
 
     internal class Scope(
         val owner: DirectoryTransport?, val site: String, val client: OkHttpClient,
@@ -90,7 +104,13 @@ internal class DirectoryTransport {
         private val guarded = mutableMapOf<Call,Call>()
         val active get() = route != null
         val base get() = route?.base ?: throw Expired()
-        fun portableRequest(request: Request) = route?.let { portable(request,it.mapped) } == true
+        fun portableRequest(request: Request): Boolean {
+            val current = route ?: return false
+            if (current.nativeArchivePassthrough && owner != null) {
+                return nativeSafe(request, current.mapped)
+            }
+            return portable(request, current.mapped)
+        }
 
         @Synchronized fun track(call: Call): Boolean {
             if (!active || local.get()?.let { it !== this } == true) return false
@@ -128,7 +148,10 @@ internal class DirectoryTransport {
             // An archive client can be rebuilt by any site, including on
             // the return path. Never proceed through its cookie jar, cache,
             // authenticators or application interceptors, even at site one.
-            if (archive && !portable(chain.request(),current.mapped)) throw ExpiredCall()
+            val ok = if (current.nativeArchivePassthrough && owner != null)
+                nativeSafe(chain.request(), current.mapped)
+            else portable(chain.request(), current.mapped)
+            if (archive && !ok) throw ExpiredCall()
             val delegate = current.strict ?: if (archive)
                 current.base.newBuilder().addInterceptor(current.interceptor).build() else null
             val response = if (delegate == null) current.interceptor.intercept(chain) else submit(delegate,chain)
@@ -159,6 +182,37 @@ internal class DirectoryTransport {
         private val ordinary = setOf("accept","accept-language","accept-encoding","content-type","content-length",
             "range","user-agent","cache-control","connection")
 
+        private fun sameSiteOrigin(url: okhttp3.HttpUrl, origin: okhttp3.HttpUrl): Boolean {
+            if (origin == url.newBuilder().encodedPath("/").query(null).fragment(null).build()) return true
+            if (origin.scheme != url.scheme || origin.port != url.port) return false
+            val h1 = url.host.lowercase().trimEnd('.')
+            val h2 = origin.host.lowercase().trimEnd('.')
+            if (h1 == h2) return true
+            val p1 = h1.split('.')
+            val p2 = h2.split('.')
+            if (p1.size >= 2 && p2.size >= 2) {
+                val base1 = p1.takeLast(2).joinToString(".")
+                val base2 = p2.takeLast(2).joinToString(".")
+                if (base1 == base2) return true
+            }
+            return false
+        }
+
+        private fun nativeSafe(request: Request, mapped: Boolean): Boolean {
+            val url = request.url
+            if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.toString().hasSiteMarker()) return false
+            for ((key, value) in request.headers) {
+                if (key.equals("Cookie", true)) {
+                    if (value.hasSiteMarker()) {
+                        if (!mapped || request.headers("Cookie").size != 1 || SiteCookiePolicy.reference(value) != value) return false
+                    }
+                    continue
+                }
+                if (value.hasSiteMarker()) return false
+            }
+            return true
+        }
+
         private fun portable(request: Request, mapped: Boolean): Boolean {
             val url = request.url
             if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.toString().hasSiteMarker()) return false
@@ -173,7 +227,7 @@ internal class DirectoryTransport {
                 if (key.lowercase() in ordinary) continue
                 if (!key.equals("Referer",true) && !key.equals("Origin",true)) return false
                 val origin = value.toHttpUrlOrNull() ?: return false
-                if (origin != url.newBuilder().encodedPath("/").query(null).fragment(null).build()) return false
+                if (!sameSiteOrigin(url, origin)) return false
             }
             return true
         }

@@ -55,9 +55,14 @@ import tv.danmaku.ijk.media.player.misc.IjkTrackInfo;
 /** Media3 session adapter for the native IJK playback engine. Only the application looper owns state. */
 @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.Callback, TextureView.SurfaceTextureListener {
-    private static final ExecutorService RELEASES = new java.util.concurrent.ThreadPoolExecutor(
-        0, 3, 30L, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(),
-        r -> { Thread t = new Thread(r, "ijk-release"); t.setDaemon(true); return t; });
+    private static final ExecutorService RELEASES = createReleaseExecutor();
+    private static ExecutorService createReleaseExecutor() {
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+            3, 3, 30L, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<>(),
+            r -> { Thread t = new Thread(r, "ijk-release"); t.setDaemon(true); return t; });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
     private static final Commands COMMANDS = new Commands.Builder().addAll(
         COMMAND_PLAY_PAUSE, COMMAND_PREPARE, COMMAND_STOP, COMMAND_RELEASE,
         COMMAND_SET_VOLUME, COMMAND_GET_VOLUME, COMMAND_SET_SPEED_AND_PITCH, COMMAND_SET_VIDEO_SURFACE,
@@ -515,6 +520,8 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
             if (value.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
                 int text = core.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
                 if (text >= 0) core.deselectTrack(text);
+                int sub = core.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_SUBTITLE);
+                if (sub >= 0 && sub != text) core.deselectTrack(sub);
                 cues = CueGroup.EMPTY_TIME_ZERO;
             }
             populateTracks(core);
@@ -548,7 +555,8 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
             if (texture.isAvailable() && texture.getSurfaceTexture() != null)
                 onSurfaceTextureAvailable(texture.getSurfaceTexture(), texture.getWidth(), texture.getHeight());
         } else {
-            holder = next instanceof SurfaceView ? ((SurfaceView) next).getHolder() : (SurfaceHolder)next;
+            holder = next instanceof SurfaceView ? ((SurfaceView) next).getHolder()
+                : (next instanceof SurfaceHolder ? (SurfaceHolder) next : null);
             if (holder != null) {
                 holder.addCallback(this);
                 if (holder.getSurface().isValid()) bind(holder.getSurface());

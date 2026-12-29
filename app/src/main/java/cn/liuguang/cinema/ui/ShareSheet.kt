@@ -29,6 +29,7 @@ private class Browsing(val api: ShareBrowser, val path: List<SharedItem>, val pa
     val revision by model.store.revision.collectAsState()
     val accounts = remember(link,revision) { if (model.store.flag("private")) emptyList() else Account.read(model.store).filter { it.type == link?.provider } }
     var authorizing by remember { mutableStateOf(model.shareNeedsLogin && accounts.isEmpty()) }
+    var pendingLoginRead by remember { mutableStateOf(false) }
     val account = remember(link,accounts,revision) {
         link?.let { CloudCredentials.preferred(model.store,it.provider,accounts) }
     }
@@ -75,8 +76,10 @@ private class Browsing(val api: ShareBrowser, val path: List<SharedItem>, val pa
                     if (result is LoginStep.Drive) {
                         authorizing = false
                         model.shareNeedsLogin = false
+                        editing = false
                         reading = null
                         choice = null
+                        pendingLoginRead = true
                     }
                 }
             }
@@ -97,9 +100,11 @@ private class Browsing(val api: ShareBrowser, val path: List<SharedItem>, val pa
             }
         }
     }
-    LaunchedEffect(link, account, incognito, initial, authorizing) {
-        if (authorizing || editing || initial.isBlank() || link == null || reading != null || job != null) return@LaunchedEffect
+    LaunchedEffect(link, account, incognito, initial, authorizing, pendingLoginRead) {
+        if (authorizing || editing || link == null || reading != null || job != null) return@LaunchedEffect
+        if (initial.isBlank() && !pendingLoginRead) return@LaunchedEffect
         if (link.provider == Provider.BAIDU && account == null) return@LaunchedEffect
+        pendingLoginRead = false
         readShare(link)
     }
     val current = reading
@@ -231,7 +236,13 @@ private class Browsing(val api: ShareBrowser, val path: List<SharedItem>, val pa
         if (message.isNotBlank()) Text(message,color = palette.error)
         if (target != null && request.site != null &&
             model.catalog.siteGrant(request.site) != null && !saving && job == null && !incognito)
-            TextButton({ model.openUnifiedAuth(request.site) },Modifier.focusRing(controlRadius)) { Text("仓库账号授权") }
+            TextButton({
+                model.openUnifiedAuth(
+                    site = request.site,
+                    login = link?.provider?.let(LoginSite::of),
+                    onAuthorized = { reading = null; choice = null; link?.let(::readShare) }
+                )
+            },Modifier.focusRing(controlRadius)) { Text("仓库账号授权") }
         if (target != null && request.useSite != null && !saving) {
             Action("使用站点原线路",Icons.Outlined.PlayCircle,modifier=Modifier.fillMaxWidth()) {
                 close()

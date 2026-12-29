@@ -152,6 +152,21 @@ internal class TorrentHttpServer {
             if (request.method == "HEAD" || length == 0L) return
 
             conn.soTimeout = 0
+            val worker = Thread.currentThread()
+            val closedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+            val watcher = Thread {
+                try {
+                    while (!closedFlag.get() && !conn.isClosed) {
+                        val b = input.read()
+                        if (b < 0) break
+                    }
+                } catch (_: IOException) {
+                    // Socket closed by player during seek/teardown.
+                } finally {
+                    if (closedFlag.compareAndSet(false, true)) worker.interrupt()
+                }
+            }.apply { isDaemon = true; name = "torrent-disconnect" }
+            watcher.start()
             val buf = ByteArray(64 * 1024)
             var pos = start
             var left = length
@@ -167,6 +182,10 @@ internal class TorrentHttpServer {
                 output.flush()
             } catch (_: IOException) {
                 // Client disconnected or stream closed during seek/teardown.
+            } finally {
+                closedFlag.set(true)
+                runCatching { watcher.interrupt() }
+                Thread.interrupted()
             }
         }
     }

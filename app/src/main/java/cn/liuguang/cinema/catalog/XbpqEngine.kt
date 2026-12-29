@@ -119,9 +119,9 @@ object XbpqEngine {
         for ((k, v) in filters) out = out.replace("{{fl.$k}}", v).replace("{{fl.$k||}}", v)
         val section = Regex("""\[([^\]]+)]$""").find(out)
         if (section != null) {
-            val first = section.groupValues[1]
-            out = if (page <= 1) out.substring(0, section.range.first) + first
-            else out.substring(0, section.range.first)
+            val first = section.groupValues[1].trim()
+            val main = out.substring(0, section.range.first)
+            out = if (page <= 1 && first.isNotEmpty()) first else main
         }
         return out
     }

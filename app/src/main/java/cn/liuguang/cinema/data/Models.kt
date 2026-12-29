@@ -111,8 +111,7 @@ data class Site(
     }
 
     val isSpider get() = type == 3 && (api.startsWith("csp_", true) || api.startsWith("com.github.catvod.spider."))
-    val xbpq get() = type == 3 && XbpqEngine.matches(api) &&
-        (jar.isBlank() || api.equals("csp_xbpq", true) || api.equals("csp_xbpqguard", true) || api.equals("csp_hbpqcat", true) || api.equals("csp_xbpqcat", true))
+    val xbpq get() = type == 3 && XbpqEngine.matches(api) && jar.isBlank()
     val curated by lazy { CuratedDirectory.supports(this) }
     internal val protocol by lazy { DirectoryProtocol.classify(type,api) }
     internal val recommendationShelf get() = protocol == DirectoryProtocol.Shelf
@@ -497,7 +496,7 @@ data class Programme(val channel: String, val title: String, val start: Long, va
 class Broadcast(val stations: List<Channel>, val source: String, val guide: Map<String, List<Programme>>) {
     fun at(i: Int, now: Long): Programme? {
         val channel = stations.getOrNull(i) ?: return null
-        val rows = guide[channel.tvgId] ?: guide[channel.name]
+        val rows = LiveCodec.programmesFor(guide, channel).takeIf { it.isNotEmpty() }
             ?: guide.entries.firstOrNull {
                 (channel.tvgId.isNotEmpty() && it.key.equals(channel.tvgId, true)) ||
                     it.key.equals(channel.name, true)

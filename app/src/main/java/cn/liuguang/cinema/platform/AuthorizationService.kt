@@ -237,6 +237,10 @@ internal class AuthorizationService : Service() {
         }
 
         private fun stop(current: Request) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                main.post { stop(current) }
+                return
+            }
             if (active !== current) return
             active = null
             current.ready.complete(false)
@@ -255,9 +259,9 @@ internal class AuthorizationService : Service() {
         const val PENDING_ID = 41770
         private const val WATCH_MS = 160_000L
         private val main by lazy { Handler(Looper.getMainLooper()) }
-        private var sequence = 0L
-        private var active: Request? = null
-        private var live: AuthorizationService? = null
+        @Volatile private var sequence = 0L
+        @Volatile private var active: Request? = null
+        @Volatile private var live: AuthorizationService? = null
         fun trace(context: Context, event: String) {
             if (BuildConfig.DEBUG && context.packageName.endsWith(".loginqa.debug"))
                 android.util.Log.d("LoginQA",event)

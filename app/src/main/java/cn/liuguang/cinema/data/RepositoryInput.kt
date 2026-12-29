@@ -51,7 +51,7 @@ internal object RepositoryInput {
 
     private fun unwrap(value: String): String {
         val raw = SubscriptionManifest.payload(value.trim().trimStart('\uFEFF').trimStart())
-        if (raw.startsWith("{") || raw.startsWith("[") || raw.startsWith("//") || raw.startsWith("/*")) return raw
+        if (raw.startsWith("{") || raw.startsWith("[") || raw.startsWith("//") || raw.startsWith("/*") || raw.startsWith("#")) return raw
         val payload = raw.substringAfterLast("**").substringAfter("base64,").removePrefix("base64://").filterNot(Char::isWhitespace)
         if (payload.length <= LIMIT * 4 / 3 + 4) {
             val decoded = runCatching {
@@ -59,7 +59,8 @@ internal object RepositoryInput {
                 text(decoder.decode(payload)).trimStart()
             }.getOrNull()
             if (decoded != null && (decoded.startsWith("{") || decoded.startsWith("[") ||
-                    decoded.startsWith("/*") || decoded.startsWith("//"))) return decoded
+                    decoded.startsWith("/*") || decoded.startsWith("//") || decoded.startsWith("#") ||
+                    decoded.startsWith("2423") || decoded.startsWith("$#"))) return decoded
         }
         throw UserProblem("没有识别出仓库内容，请检查地址或授权")
     }
@@ -67,7 +68,7 @@ internal object RepositoryInput {
     fun clean(value: String): String = normalizeJson(unwrap(value), multiline = true)
 
     // Remove comments and trailing commas only outside quoted strings. Bound depth before JSONObject recurses.
-    fun normalizeJson(source: String, multiline: Boolean = false): String {
+    fun normalizeJson(source: String, multiline: Boolean = true): String {
         val out = StringBuilder(source.length)
         var cursor = 0
         var quote = '\u0000'
@@ -122,31 +123,42 @@ internal object RepositoryInput {
         return out.toString()
     }
 
-    internal val collectionKeys = listOf("urls", "storeHouse", "storehouse", "warehouses", "仓库", "sources")
+    internal val collectionKeys = listOf("urls", "storeHouse", "storehouse", "store_house", "warehouses", "repos", "repositories", "仓库", "sources")
 
     fun document(value: String, origin: String): JSONObject {
         val raw = value.trimStart('\uFEFF',' ','\n','\r','\t')
-        fun liveList(text: String): JSONObject {
-            LiveCodec.parse(text,origin)
-            return JSONObject().put("lives",JSONArray().put(JSONObject().put("name",origin.label())
-                .put("url",origin.takeIf(String::web).orEmpty()).put("inline",text)))
+        if (LivePlaylist.isText(raw)) return liveList(raw, origin)
+        // Bounded 2-round unwrap <-> AES unpack so Base64-wrapped AES configs decode cleanly.
+        var candidate = raw.trimEnd()
+        repeat(2) {
+            val unpacked = RepositoryTransport.unpack(candidate)
+            if (unpacked != null) { candidate = unpacked.trimStart('\uFEFF', ' ', '\n', '\r', '\t'); return@repeat }
+            if (candidate.startsWith("{") || candidate.startsWith("[") || candidate.startsWith("//") || candidate.startsWith("/*") || candidate.startsWith("#")) return@repeat
+            candidate = runCatching { unwrap(candidate) }.getOrDefault(candidate)
         }
-        if (LivePlaylist.isText(raw)) return liveList(raw)
-        val content = clean(RepositoryTransport.unpack(raw.trimEnd()) ?: raw)
+        val content = clean(candidate)
         if (content.trimStart().startsWith("[")) {
             val rows = JSONArray(content)
-            return if (LivePlaylist.isChannels(rows)) liveList(content) else SubscriptionManifest.array(rows,origin)
+            return if (LivePlaylist.isChannels(rows)) liveList(content, origin) else SubscriptionManifest.array(rows,origin)
         }
         val doc = JSONObject(content)
         val nested = doc.optJSONObject("data")
-        val source = if (nested != null && !doc.has("sites") && !doc.has("lives") && collectionKeys.none(doc::has)
-            && doc.text("msg").isBlank() && doc.optInt("code",1) >= 0) nested else doc
+        val hasDirectRepo = doc.has("sites") || doc.has("lives") || collectionKeys.any(doc::has)
+        val source = if (nested != null && !hasDirectRepo && doc.optInt("code", 1) >= 0 &&
+            (nested.has("sites") || nested.has("lives") || collectionKeys.any(nested::has) ||
+                nested.has("channels") || nested.has("groups") || doc.text("msg").isBlank())) nested else doc
         if (!source.has("sites") && !source.has("lives") && !source.has("api") && collectionKeys.none(source::has)
             && source.text("msg").isBlank() && source.optInt("code",1) >= 0 &&
             (source.has("channels") || source.has("groups") ||
                 listOf("data","list").any { key -> source.optJSONArray(key)?.let { LivePlaylist.isChannels(it) } == true }))
-            return liveList(source.toString())
+            return liveList(source.toString(), origin)
         return SubscriptionManifest.normalize(source,origin,if (source !== doc) UzVideoSource.restriction(doc) else null)
+    }
+
+    private fun liveList(text: String, origin: String): JSONObject {
+        LiveCodec.parse(text, origin)
+        return JSONObject().put("lives", JSONArray().put(JSONObject().put("name", origin.label())
+            .put("url", origin.takeIf(String::web).orEmpty()).put("inline", text)))
     }
 
     fun children(origin: String, doc: JSONObject): List<Pair<String,String>> {

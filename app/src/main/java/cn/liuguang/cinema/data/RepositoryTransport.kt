@@ -59,14 +59,43 @@ internal object RepositoryTransport {
 
     fun content(response: WebResult): String = content(response.bytes,response.headers["Content-Type"].orEmpty())
 
-    /** Keep the binary prefix out of charset detection. A JPEG may contain unrelated
-     * comments and markers before the payload following its last end-of-image marker. */
+    /** Keep the binary prefix out of charset detection. Image-disguised TVBox configs
+     * (JPEG, PNG, GIF, WebP, BMP) append JSON, AES envelope, or "**" + Base64 after the image. */
     fun content(bytes: ByteArray, hint: String = ""): String {
         if (bytes.size > RepositoryInput.LIMIT) throw UserProblem("文件超过容量限制")
-        if (bytes.size > 4 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()) {
-            for (i in bytes.size-3 downTo 2) {
-                if (bytes[i] == 0xff.toByte() && bytes[i+1] == 0xd9.toByte())
-                    return RepositoryInput.text(bytes.copyOfRange(i+2,bytes.size))
+        if (bytes.size > 8) {
+            // JPEG: payload after last FFD9 marker.
+            if (bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()) {
+                for (i in bytes.size - 3 downTo 2) {
+                    if (bytes[i] == 0xff.toByte() && bytes[i + 1] == 0xd9.toByte())
+                        return RepositoryInput.text(bytes.copyOfRange(i + 2, bytes.size))
+                }
+            }
+            // PNG: payload after IEND chunk (4-byte length + "IEND" + 4-byte CRC).
+            val isPng = bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+                bytes[2] == 0x4e.toByte() && bytes[3] == 0x47.toByte()
+            if (isPng) {
+                for (i in bytes.size - 9 downTo 8) {
+                    if (bytes[i] == 0x49.toByte() && bytes[i + 1] == 0x45.toByte() &&
+                        bytes[i + 2] == 0x4e.toByte() && bytes[i + 3] == 0x44.toByte()) {
+                        val after = i + 8
+                        if (after < bytes.size) return RepositoryInput.text(bytes.copyOfRange(after, bytes.size))
+                    }
+                }
+            }
+            // GIF / WebP / BMP: locate trailing "**" Base64 marker.
+            val isGif = bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() &&
+                bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte()
+            val isWebp = bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
+                bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() && bytes[8] == 0x57.toByte() &&
+                bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+            val isBmp = bytes[0] == 0x42.toByte() && bytes[1] == 0x4d.toByte()
+            if (isPng || isGif || isWebp || isBmp) {
+                for (i in bytes.size - 3 downTo 4) {
+                    if (bytes[i] == '*'.code.toByte() && bytes[i + 1] == '*'.code.toByte()) {
+                        return RepositoryInput.text(bytes.copyOfRange(i + 2, bytes.size))
+                    }
+                }
             }
         }
         return RepositoryInput.text(bytes,hint)
@@ -94,7 +123,13 @@ internal object RepositoryTransport {
             if (payload.isEmpty() || payload.length % 32 != 0) throw invalid()
             val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
             cipher.init(Cipher.DECRYPT_MODE,SecretKeySpec(field(key),"AES"),IvParameterSpec(iv + byteArrayOf(48,48,48)))
-            return utf8(cipher.doFinal(unhex(payload))).trimStart('\uFEFF').trim()
+            val decrypted = cipher.doFinal(unhex(payload))
+            val decoded = try {
+                utf8(decrypted)
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                String(decrypted, java.nio.charset.Charset.forName("GB18030"))
+            }
+            return decoded.trimStart('\uFEFF').trim()
         } catch (_: GeneralSecurityException) { throw invalid() }
         catch (_: java.nio.charset.CharacterCodingException) { throw invalid() }
     }

@@ -264,14 +264,18 @@ class MainActivity : ComponentActivity() {
 
     fun unbindVideo(view: View?) { if (videoView === view) bindVideo(null) }
     private fun allowAutoPip() = online && model.screen == Screen.Player && model.store.string("backgroundMode","pip") == "pip" &&
-        model.outgoingShare == null && model.biliPrompt == null && model.biliVerification == null && !returningFromFiles && !multiWindow && PlaybackService.instance.value?.player?.isPlaying == true && model.playback?.audio == false
+        model.outgoingShare == null && model.biliPrompt == null && model.biliVerification == null &&
+        model.unifiedAuth == null && model.managingSite == null && model.spiderAction == null &&
+        model.viewingShare == null && model.catalog.siteAccounts.pending.value == null &&
+        !returningFromFiles && !multiWindow && PlaybackService.instance.value?.player?.isPlaying == true && model.playback?.audio == false
 
     private fun pipParameters(force: Boolean): PictureInPictureParams? {
         if (!online || !pipSupported || inPip || isFinishing) return null
         val area = android.graphics.Rect().takeIf { videoView?.getGlobalVisibleRect(it) == true && !it.isEmpty }
         val auto = allowAutoPip() && area != null
         val size = PlaybackService.instance.value?.player?.videoSize
-        val ratio = if (size != null && size.height > 0) size.width * size.pixelWidthHeightRatio / size.height else 16f / 9
+        val ratio = if (size != null && size.width > 0 && size.height > 0 && size.pixelWidthHeightRatio > 0f)
+            size.width * size.pixelWidthHeightRatio / size.height else 16f / 9
         val units = (ratio * 1000).toInt().coerceIn(450,2200)
         if (!force && lastPipRect == area && lastPipAuto == auto && lastPipRatio == units) return null
         lastPipRect = area

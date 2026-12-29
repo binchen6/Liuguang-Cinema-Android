@@ -265,7 +265,7 @@ object TmdbService {
         var attempt = 0
         while (attempt < 2) {
             attempt++
-            var retryWaitMs = 0L
+            val retryWaitMs = java.util.concurrent.atomic.AtomicLong(0L)
             val result = limiter.withPermit {
                 currentCoroutineContext().ensureActive()
                 val req = Request.Builder().url(url).apply {
@@ -282,7 +282,7 @@ object TmdbService {
                         override fun onResponse(call: okhttp3.Call, resp: okhttp3.Response) {
                             resp.use {
                                 if (it.code == 429 && attempt == 1) {
-                                    retryWaitMs = (it.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 5L) ?: 2L) * 1000L
+                                    retryWaitMs.set((it.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 5L) ?: 2L) * 1000L)
                                     if (cont.isActive) cont.resume(null) {}
                                     return
                                 }
@@ -299,8 +299,10 @@ object TmdbService {
                 }
             }
             if (result != null) return result
-            if (retryWaitMs > 0L) {
-                kotlinx.coroutines.delay(retryWaitMs)
+            val wait = retryWaitMs.get()
+            if (wait > 0L) {
+                kotlinx.coroutines.delay(wait)
+                if (store.flag("private")) return null
                 continue
             }
             return null
@@ -341,7 +343,7 @@ object TmdbService {
     }
 
     suspend fun searchSummary(context: Context, store: Vault, film: Film): TmdbSummary? = withContext(Dispatchers.IO) {
-        if (!isEnabled(store) || film.name.isBlank() || film.publicOnly) return@withContext null
+        if (!isEnabled(store) || film.name.isBlank() || store.flag("private")) return@withContext null
         val parsed = parseTitle(film.name, film.year)
         val key = "sum_" + "${parsed.title}|${parsed.year}".sha256().take(24)
         val allowDisk = !store.flag("private")

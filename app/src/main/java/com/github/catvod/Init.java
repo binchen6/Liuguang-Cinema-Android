@@ -94,7 +94,6 @@ public final class Init {
     public static void show(String message, int duration) { show(message); }
     public static void post(Runnable runnable) {
         if (runnable == null) return;
-        ensureWindow();
         try {
             Looper looper = Looper.getMainLooper();
             if (looper != null) { new Handler(looper).post(bind(runnable)); return; }
@@ -105,7 +104,6 @@ public final class Init {
     public static void post(Runnable runnable, long delay) { postDelayed(runnable, delay); }
     public static void postDelayed(Runnable runnable, long delay) {
         if (runnable == null) return;
-        ensureWindow();
         try {
             Looper looper = Looper.getMainLooper();
             if (looper != null) { new Handler(looper).postDelayed(bind(runnable), Math.max(0L, delay)); return; }

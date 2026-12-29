@@ -12,7 +12,9 @@ object CatalogCodec {
     fun clean(raw: String): String = RepositoryInput.clean(raw)
 
     fun repository(origin: String, label: String, doc: JSONObject, fromPeer: Boolean = false, address: String = origin): Repository {
-        if (doc.text("msg").isNotBlank() && (!doc.has("sites") && !doc.has("lives") || doc.optInt("code", 1) < 0)) throw UserProblem("仓库拒绝了当前请求，请检查授权或地址")
+        val hasCollection = RepositoryInput.collectionKeys.any(doc::has)
+        if (doc.text("msg").isNotBlank() && (!doc.has("sites") && !doc.has("lives") && !hasCollection || doc.optInt("code", 1) < 0))
+            throw UserProblem("仓库拒绝了当前请求，请检查授权或地址")
         val managedLocal = !fromPeer && LocalRepositoryStorage.isManagedFile(address)
         val base = if (address.web() || managedLocal) address else ""
         fun resolve(value: String): String = when {
@@ -55,7 +57,9 @@ object CatalogCodec {
         val sites = doc.objects("sites").take(2048).map { row ->
             val raw = row.text("api")
             val type = row.optInt("type", if (raw.startsWith("csp_")) 3 else 0)
-            val api = if (type in listOf(0, 1, 4) || raw.startsWith(".") || raw.startsWith("/")) resolve(raw) else raw
+            val bareScript = type == 3 && !raw.startsWith("csp_", true) && !raw.contains("://") &&
+                (raw.endsWith(".js", true) || raw.endsWith(".py", true))
+            val api = if (type in listOf(0, 1, 4) || raw.startsWith(".") || raw.startsWith("/") || bareScript) resolve(raw) else raw
             val name = row.text("name")
             val rawJar = declaredJar(row)
             val path = rawJar.substringBefore(';')
@@ -299,7 +303,9 @@ object CatalogCodec {
     fun film(row: JSONObject, hash: String, base: String = "", outer:JSONArray?=null, fallbackId: String = ""): Film? {
         val rawAction = row.opt("action")
         val command = when {
-            rawAction is JSONObject || rawAction is String && rawAction.isNotBlank() ->
+            rawAction is JSONObject && rawAction.length() > 0 ->
+                CatalogAction.parse(rawAction) ?: return null
+            rawAction is String && rawAction.isNotBlank() ->
                 CatalogAction.parse(rawAction) ?: return null
             else -> null
         }
@@ -325,7 +331,11 @@ object CatalogCodec {
             return if (base.web() && (it.startsWith("/") || it.startsWith("./") || it.startsWith("../"))) absolute(base,it) else it
         }
         fun episode(i: Int, entry: String): Episode? {
-            val split = if (entry.startsWith("http://", true) || entry.startsWith("https://", true)) -1 else entry.indexOf('$')
+            val noLabelPrefix = entry.startsWith("http://", true) || entry.startsWith("https://", true) ||
+                entry.startsWith("proxy://", true) || entry.startsWith("magnet:", true) ||
+                entry.startsWith("rtsp://", true) || entry.startsWith("rtmp://", true) ||
+                entry.startsWith("push://", true)
+            val split = if (noLabelPrefix) -1 else entry.indexOf('$')
             val url = address(if (split >= 0) entry.drop(split + 1) else entry)
             val label = if (split > 0) entry.take(split).trim() else "第 ${i + 1} 集"
             return if (url.isEmpty() || url.length > 16384 || url.any(Char::isISOControl)) null else Episode(label.take(256),url)

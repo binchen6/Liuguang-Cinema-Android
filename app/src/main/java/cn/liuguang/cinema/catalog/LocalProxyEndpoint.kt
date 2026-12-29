@@ -206,7 +206,7 @@ internal class LocalProxyEndpoint private constructor(private val prefix: String
         // A public builder can explicitly declare any valid port or placeholder.
         private val allowed = Regex("""http://(?:127\.0\.0\.1|localhost):(-1|0|[1-9][0-9]{0,4})/proxy\?do=""")
         private val uri = Regex("URI=\"([^\"]+)\"")
-        private val fields = setOf("url","urls","playUrl","play_url","data","list","video","src","subtitle","subt","values","v","result")
+        private val fields = setOf("url","urls","playUrl","play_url","data","list","video","src","subtitle","subt","subs","danmaku","values","v","result")
         /** An incomplete public facade delegates to its own bootstrap. Match
          * both halves of that ABI, never an archive or site name. */
         fun bootstrap(entry: Class<*>, facade: Class<*>, owns: (Class<*>) -> Boolean): Method? {

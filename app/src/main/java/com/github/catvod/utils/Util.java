@@ -191,7 +191,7 @@ public final class Util {
         if (str == null || !str.contains("\\u")) return str == null ? "" : str;
         Matcher m = Pattern.compile("\\\\u([0-9a-fA-F]{4})").matcher(str);
         StringBuffer sb = new StringBuffer();
-        while (m.find()) m.appendReplacement(sb, String.valueOf((char) Integer.parseInt(m.group(1), 16)));
+        while (m.find()) m.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(m.group(1), 16))));
         m.appendTail(sb);
         return sb.toString();
     }

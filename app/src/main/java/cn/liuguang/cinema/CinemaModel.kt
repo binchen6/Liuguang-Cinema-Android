@@ -266,7 +266,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openSpiderAction(site: Site, title: String, payload: String, initialResponse: Boolean = false,
-                         bypassUnifiedAuth: Boolean = false) {
+                         bypassUnifiedAuth: Boolean = false, onAuthorized: (() -> Unit)? = null) {
         if (!bypassUnifiedAuth && !site.fromPeer && SiteAccounts.eligible(site) && !store.flag("private")) {
             val detected = detectCloudLogin(site,title,payload)
             val alreadyAuthorized = detected != null &&
@@ -285,8 +285,11 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                         login = detected,
                         title = title,
                         reason = "检测到${detected.label}授权入口，可使用应用统一授权并复用给当前仓库。",
-                        onAuthorized = { openSpiderAction(site,title,payload,initialResponse,bypassUnifiedAuth=true) },
-                        onFallbackOriginal = { openSpiderAction(site,title,payload,initialResponse,bypassUnifiedAuth=true) }
+                        onAuthorized = onAuthorized ?: {
+                            catalog.invalidateComponent(site)
+                            alert("已授权复用${detected.label}账号，请刷新页面查看最新状态")
+                        },
+                        onFallbackOriginal = { openSpiderAction(site,title,payload,initialResponse,bypassUnifiedAuth=true,onAuthorized=onAuthorized) }
                     )
                     return
                 }
@@ -296,7 +299,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         // player command and a remote operation have their own entry points.
         val digest = if (site.script && !site.fromPeer) catalog.siteGrant(site) else null
         spiderAction = cn.liuguang.cinema.ui.SpiderActionRequest(site, title, payload, initialResponse=initialResponse,
-            scriptDigest=digest,scriptRevision=digest?.let { store.siteAccountRevision.value })
+            scriptDigest=digest,scriptRevision=digest?.let { store.siteAccountRevision.value },onAuthorized=onAuthorized)
     }
     fun dismissSpiderAction() { spiderAction = null }
     internal fun startBiliVerification(query: String, video: String = "", valid: () -> Boolean = { true },
@@ -430,7 +433,17 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             store.siteAccountRevision.collect { revision ->
                 if (homeVerification?.current(selected,page,revision) == false) homeVerification = null
-                if (boundHome?.let { it != revision } == true) {
+                val currentSelected = selected
+                val isSettingsHome = ready && screen == Screen.Home && currentSelected != null &&
+                    !currentSelected.fromPeer && (currentSelected.settingsDirectory || currentSelected.toolPage(page.current.films))
+                if (isSettingsHome) {
+                    boundHome = null
+                    listing?.cancel()
+                    interruptedPage = null
+                    shelves.clear()
+                    catalog.invalidateComponent(currentSelected)
+                    load()
+                } else if (boundHome?.let { it != revision } == true) {
                     boundHome = null
                     listing?.cancel()
                     interruptedPage = null
@@ -515,6 +528,16 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
+            launch {
+                store.driveCredentialRevision.collect {
+                    val currentSelected = selected
+                    if (ready && screen == Screen.Home && currentSelected != null &&
+                        !currentSelected.fromPeer && (currentSelected.settingsDirectory || currentSelected.toolPage(page.current.films))) {
+                        catalog.invalidateComponent(currentSelected)
+                        load()
+                    }
+                }
+            }
             store.syncedPreferences.collect { change ->
                 if (change > 0) {
                     readAppearance()
@@ -596,6 +619,10 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
     fun back(): Boolean {
         if (biliVerification != null) { biliVerification = null; return true }
         if (biliPrompt != null) { biliPrompt = null; return true }
+        if (unifiedAuth != null || managingSite != null) { dismissUnifiedAuth(); return true }
+        if (spiderAction != null) { dismissSpiderAction(); return true }
+        if (viewingShare != null) { shareInput = null; return true }
+        if (outgoingShare != null) { outgoingShare = null; return true }
         resolving?.cancel()
         if (wallpaper != null) { wallpaper = null; return true }
         if (picker) { picker = false; return true }
@@ -1461,7 +1488,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 if (site != null && !opensForm && !store.flag("private") && full.name.isNotBlank() &&
                     (autoAggregate || !fromSearch && !swap && site.changeable))
                     findSources(automatic = true)
-                if (!store.flag("private") && TmdbService.isEnabled(store) && full.name.isNotBlank() && !full.publicOnly) {
+                if (!store.flag("private") && TmdbService.isEnabled(store) && full.name.isNotBlank()) {
                     launch {
                         val tmdbDetail = runCatching { withTimeoutOrNull(8000) { TmdbService.detail(getApplication(), store, full) } }.getOrNull()
                         if (!store.flag("private") && tmdbDetail != null) {
@@ -1504,8 +1531,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                         if (screen == Screen.Detail && detail === pending && catalog.find(site.hash) === site &&
                             catalog.authorized(site)) open(film,swap,playNow)
                     })
-                    spiderAction = cn.liuguang.cinema.ui.SpiderActionRequest(site,film.name,ex.payload,
-                        initialResponse = true,onAuthorized = retry)
+                    openSpiderAction(site, film.name, ex.payload, initialResponse = true, onAuthorized = retry)
                 }
             }
             catch (ex: Exception) { if (isActive) detail = DetailState(film, error = ex.forUser(),alternatives = peers) }
@@ -1966,7 +1992,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                                 }.getOrNull() else null
                                 val hasInteractive = e.dispatchAction || (parsed != null && (parsed.hasQr || parsed.fields.isNotEmpty() || parsed.options.isNotEmpty() || parsed.submitAction.isNotBlank()))
                                 if (hasInteractive) spiderAction = rawPending
-                                else resolvePlayback(accept, onReady, useSite = true, bypassUnifiedAuth = true, retryAfterLogin = false) { value }
+                                else resolvePlayback(accept, onReady, useSite = true, bypassUnifiedAuth = true, retryAfterLogin = true) { value }
                             }
                         }
                     )

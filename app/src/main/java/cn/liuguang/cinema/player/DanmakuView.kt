@@ -30,13 +30,14 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
 
     fun configure(source: Player, cues: List<TimedText.Cue>, font: Typeface?, next: DanmakuStyle,
                   textScale: Float, filter: CommentRules) {
-        if (player !== source) {
+        val playerChanged = player !== source
+        if (playerChanged) {
             player?.removeListener(events)
             player=source
             if (isAttachedToWindow) source.addListener(events)
         }
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, next.size*textScale,resources.displayMetrics)
-        val unchanged = player === source && input === cues && rules == filter &&
+        val unchanged = !playerChanged && input === cues && rules == filter &&
             style == next && drawing.textSize == px && drawing.typeface == font
         if (unchanged) return
         val discard = input !== cues || rules != filter

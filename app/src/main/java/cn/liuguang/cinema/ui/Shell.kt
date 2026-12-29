@@ -188,11 +188,14 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
             it.isCtrlPressed && it.key in listOf(Key.K, Key.F) -> { model.go(Screen.Search); true }
             it.key == Key.F5 && model.screen == Screen.Home -> { model.load(); true }
             it.key == Key.Escape -> {
-                if (layout.tv && atRoot && model.screen == Screen.Home) {
+                if (layout.tv && atRoot && model.screen == Screen.Home && !model.picker) {
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - lastBackAt < 2000L) false
                     else { lastBackAt = now; model.alert("再按一次返回键退出"); true }
-                } else model.back()
+                } else {
+                    activity.onBackPressedDispatcher.onBackPressed()
+                    true
+                }
             }
             else -> false
         }
@@ -551,8 +554,8 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                 VideoStage(model,activity,inline && !activity.inPip,offset)
             }
         }
-        if (model.picker) SourcePicker(model)
-        if (model.promptTvPush) TvPushDialog(model)
+        if (model.ready && !activity.inPip && model.picker) SourcePicker(model)
+        if (model.ready && !activity.inPip && model.promptTvPush) TvPushDialog(model)
         if (model.ready && !activity.inPip && !player) model.wallpaper?.let { film ->
             key(film.identity) { WallpaperPreview(model,film) }
         }
@@ -566,15 +569,15 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
             key(draft) { OutgoingShareSheet(model,draft,activity) }
         }
         val shared = model.viewingShare
-        if (shared != null) key(shared) { ShareSheet(model,shared) }
-        else if (model.pendingShare.isNotEmpty() && CloudShare.parse(model.pendingShare) != null) {
+        if (model.ready && !activity.inPip && shared != null) key(shared) { ShareSheet(model,shared) }
+        else if (model.ready && !activity.inPip && model.pendingShare.isNotEmpty() && CloudShare.parse(model.pendingShare) != null) {
             LaunchedEffect(model.pendingShare) {
                 model.shareInput = model.pendingShare
                 model.pendingShare = ""
                 model.promptStream = false
             }
-        } else if (model.promptStream || MagnetStream.isTorrentOrMagnet(model.pendingShare)) OpenStream(model, model.pendingShare)
-        else if (model.pendingShare.isNotBlank()) {
+        } else if (model.ready && !activity.inPip && (model.promptStream || MagnetStream.isTorrentOrMagnet(model.pendingShare))) OpenStream(model, model.pendingShare)
+        else if (model.ready && !activity.inPip && model.pendingShare.isNotBlank()) {
             val raw = model.pendingShare
             val isMedia = raw.mediaUrl()
             val title = if (isMedia) "打开分享的媒体" else "导入分享的仓库"

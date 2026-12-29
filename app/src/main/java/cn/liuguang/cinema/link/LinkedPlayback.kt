@@ -71,7 +71,7 @@ internal class LinkedPlayback(now: () -> Long = { System.nanoTime() / 1_000_000 
 
         private fun permitted(url: String, split: Boolean): Boolean {
             if (url.length !in 1..16384 || url.any(Char::isISOControl) || '|' in url || '$' in url ||
-                '#' in url || !Net.isPublicWeb(url) || url.hasSiteMarker()) return false
+                '#' in url || !Net.isPublicEndpoint(url) || url.hasSiteMarker()) return false
             val uri = URI(url)
             return uri.rawUserInfo == null && (url.mediaUrl() || split && adaptive.containsMatchIn(uri.rawPath.orEmpty()))
         }

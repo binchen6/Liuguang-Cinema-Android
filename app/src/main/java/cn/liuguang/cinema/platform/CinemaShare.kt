@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import cn.liuguang.cinema.data.CloudShare
 import cn.liuguang.cinema.data.Film
+import cn.liuguang.cinema.data.Net
 import cn.liuguang.cinema.data.Playback
 import cn.liuguang.cinema.data.mediaUrl
 import cn.liuguang.cinema.data.web
@@ -34,7 +35,7 @@ object CinemaShare {
         text = text.replace(secretPattern, " ")
         text = text.replace(bearerPattern, " ")
         text = text.replace(urlPattern) { match -> safePublicLink(match.value) ?: " " }
-        text = text.replace(Regex("""\s+"""), " ").trim()
+        text = text.replace(Regex("""[ \t]+"""), " ").replace(Regex(""" *\n *"""), "\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
         val max = limit.coerceIn(1, MAX_TEXT)
         return if (text.length > max) text.take(max).trimEnd() + "…" else text
     }
@@ -46,13 +47,11 @@ object CinemaShare {
         val uri = runCatching { URI(text) }.getOrNull() ?: return null
         if (!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true)) return null
         if (uri.userInfo != null || uri.host.isNullOrBlank()) return null
-        val host = uri.host.lowercase()
-        if (host == "localhost" || host.startsWith("127.") || host == "::1" || host == "[::1]" || host == "0.0.0.0" || host.endsWith(".local") ||
-            host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.") ||
-            Regex("""^172\.(1[6-9]|2\d|3[0-1])\.\d""").containsMatchIn(host)) return null
+        if (!Net.isPublicEndpoint(text)) return null
         if (uri.rawQuery != null && sensitiveQuery.containsMatchIn(text)) return null
         val path = (uri.rawPath ?: "").let { if (it.contains(Regex("""(?i)(?:token|secret|cookie|password|passwd)""")) ) "" else it }
-        return "${uri.scheme.lowercase()}://${uri.host.lowercase()}$path"
+        val port = if (uri.port > 0 && !((uri.scheme.equals("https", true) && uri.port == 443) || (uri.scheme.equals("http", true) && uri.port == 80))) ":${uri.port}" else ""
+        return "${uri.scheme.lowercase()}://${uri.host.lowercase()}$port$path"
     }
 
     fun filmText(film: Film): String {

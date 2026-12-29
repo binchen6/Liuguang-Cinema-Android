@@ -28,7 +28,7 @@ internal class DirectorySessions(private val context: Context) {
         private set
 
     /** Pre-spawn the native helper process ahead of the first JAR spider query. */
-    fun warmNative() {
+    @Synchronized fun warmNative() {
         if (warmConn != null) return
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) = Unit
@@ -40,33 +40,44 @@ internal class DirectorySessions(private val context: Context) {
         if (bound) warmConn = conn
     }
 
-    fun clear() = synchronized(live) {
-        revision++
-        warmConn?.let { conn ->
+    fun clear() {
+        val warm: ServiceConnection?
+        val active: List<Connection>
+        synchronized(live) {
+            revision++
+            warm = warmConn
             warmConn = null
-            runCatching { context.unbindService(conn) }
+            // Cancelling a live reader may synchronously release its own lease.
+            active = live.values.toList()
+            live.clear()
         }
-        // Cancelling a live reader may synchronously release its own lease.
-        val active = live.values.toList()
-        live.clear()
+        warm?.let { conn -> runCatching { context.unbindService(conn) } }
         active.forEach { it.close() }
     }
 
-    fun invalidate(key: String, token: String?) = synchronized(live) {
-        // A failed call releases its lease before the caller sees the error.
-        // Another lane may already have opened a new connection for this key.
-        if (token != null && live[token]?.key == key) live.remove(token)?.close()
+    fun invalidate(key: String, token: String?) {
+        val target = synchronized(live) {
+            // A failed call releases its lease before the caller sees the error.
+            // Another lane may already have opened a new connection for this key.
+            if (token != null && live[token]?.key == key) live.remove(token) else null
+        }
+        target?.close()
     }
 
     /** The archive may have copied preferences into static fields during init().
      * Retire that generation after a real write. Live streams finish on their
      * original connection and still participate in revocation and the slot cap. */
-    fun optionsChanged(group: String, keep: String?) = synchronized(live) {
-        val readers = live.values.filter { it.optionGroup == group && it.token != keep }
-        for (reader in readers) {
-            reader.retired = true
-            if (reader.active.isEmpty()) live.remove(reader.token)?.close()
+    fun optionsChanged(group: String, keep: String?) {
+        val toClose = synchronized(live) {
+            val readers = live.values.filter { it.optionGroup == group && it.token != keep }
+            val removed = mutableListOf<Connection>()
+            for (reader in readers) {
+                reader.retired = true
+                if (reader.active.isEmpty()) live.remove(reader.token)?.let(removed::add)
+            }
+            removed
         }
+        toClose.forEach { it.close() }
     }
 
     suspend fun <T> use(key: String, stamp: Long, ephemeral: Boolean, native: Boolean = false,

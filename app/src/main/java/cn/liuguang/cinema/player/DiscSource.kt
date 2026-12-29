@@ -123,11 +123,12 @@ internal class DiscSource(
             val from=dataSpec.position
             if(from>movie.length) throw DataSourceException(androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
             val amount=if(dataSpec.length==C.LENGTH_UNSET.toLong()) movie.length-from else dataSpec.length
-            parts=movie.portion(from,minOf(amount,movie.length-from))
+            val resolved=minOf(amount,movie.length-from)
+            parts=movie.portion(from,resolved)
             next=0
             opened=true
             transferStarted(dataSpec)
-            return amount
+            return resolved
         }
         override fun read(buffer:ByteArray,offset:Int,length:Int):Int {
             if(length==0) return 0

@@ -787,8 +787,8 @@ internal enum class Drawer(val title: String) {
                                 } else {
                                     PlayerControls(state, item, activity, actionFocus) { pointer = it }
                                 }
-                                if (!locked && !layout.tv) {
-                                    Box(Modifier.align(Alignment.TopEnd).padding(top = 62.dp, end = 6.dp)) {
+                                if (!locked && !layout.tv && engine.failure.isEmpty()) {
+                                    Box(Modifier.align(Alignment.TopEnd).padding(top = if (compact) 46.dp else 62.dp, end = 6.dp)) {
                                         Tool(Icons.Outlined.Share, "分享") { model.sharePlayback(item) }
                                     }
                                 }
@@ -824,6 +824,12 @@ internal enum class Drawer(val title: String) {
                                 }
                                 if (item.film.lines.size > 1) Action("切换线路") { state.drawer = Drawer.Episodes }
                                 if (state.canSwitch(item)) Action("换源") { state.drawer = Drawer.Sources }
+                                val sourceSite = model.catalog.find(item.film.site)
+                                if (sourceSite != null && SiteAccounts.eligible(sourceSite) && !model.store.flag("private")) {
+                                    Action("仓库账号授权", Icons.Outlined.VerifiedUser) {
+                                        model.openUnifiedAuth(sourceSite, onAuthorized = { engine.retry() })
+                                    }
+                                }
                                 Action("返回") { state.close() }
                                 Action("分享", Icons.Outlined.Share) { model.sharePlayback(item) }
                             }

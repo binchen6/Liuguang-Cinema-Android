@@ -74,13 +74,14 @@ internal object TorrentFileCatalog {
         if (candidates.isEmpty()) return emptyList<RawFile>() to -1
 
         val videos = candidates.filter { it.name.substringAfterLast('.', "").lowercase(Locale.ROOT) !in audioExt }
+        val videoIndices = videos.mapTo(HashSet()) { it.index }
         val nonSample = if (candidates.size > 1 && videos.size > 1) {
             val sortedSizes = videos.map { it.length }.sorted()
             val median = sortedSizes[sortedSizes.size / 2]
             candidates.filterNot { item ->
                 val isSampleName = sampleRegex.containsMatchIn(item.name)
                 val tinyExtra = item.length < median / 20 && item.length < 40L * 1024 * 1024
-                isSampleName || (videos.size >= 2 && item.index in videos.map { v -> v.index } && tinyExtra)
+                isSampleName || (videos.size >= 2 && item.index in videoIndices && tinyExtra)
             }.ifEmpty { candidates }
         } else candidates
 

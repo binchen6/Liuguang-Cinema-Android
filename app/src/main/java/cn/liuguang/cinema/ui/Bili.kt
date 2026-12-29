@@ -69,8 +69,19 @@ internal object BiliPreferences {
 }
 
 @Composable fun QrImage(value: String, label: String, modifier: Modifier = Modifier) {
-    val image = remember(value) { BarcodeEncoder().encodeBitmap(value, BarcodeFormat.QR_CODE, 608, 608).asImageBitmap() }
-    Image(image,label,modifier.size(224.dp))
+    val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, value) {
+        this.value = withContext(Dispatchers.Default) {
+            runCatching { BarcodeEncoder().encodeBitmap(value, BarcodeFormat.QR_CODE, 608, 608).asImageBitmap() }.getOrNull()
+        }
+    }
+    val ready = image
+    if (ready != null) {
+        Image(ready, label, modifier.size(224.dp), filterQuality = androidx.compose.ui.graphics.FilterQuality.None)
+    } else {
+        Box(modifier.size(224.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp)
+        }
+    }
 }
 
 @Composable internal fun BiliAccount(model: CinemaModel, back: () -> Unit) {

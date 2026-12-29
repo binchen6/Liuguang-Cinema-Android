@@ -51,7 +51,7 @@ class SpiderProxyServer(private val handler: suspend (Map<String, String>, Map<S
     @Synchronized private fun accept(listener: ServerSocket,client: Socket) {
         // Each verified directory frame can hold up to 16 MiB. Never queue
         // unbounded sockets behind slow upstream requests.
-        if (listener !== server || !client.inetAddress.isLoopbackAddress || readers.size >= 8) {
+        if (listener !== server || !client.inetAddress.isLoopbackAddress || readers.size >= 32) {
             runCatching { client.close() }
             return
         }
@@ -123,6 +123,7 @@ class SpiderProxyServer(private val handler: suspend (Map<String, String>, Map<S
                 ensureActive()
                 val live = reply.status == 200 && reply.contentType == LiveFlv.MIME && LiveFlv.valid(reply.body)
                 val streaming = live || reply.progressive
+                relay.live = live
                 if (method == "GET" && streaming != relay.attached) return@coroutineScope error(502)
                 val frame = DirectoryMedia.frame(reply.status,reply.contentType,
                     if (live) DirectoryMedia.liveHeaders(reply.headers) else reply.headers,verifiedFlv=live)
@@ -151,7 +152,14 @@ class SpiderProxyServer(private val handler: suspend (Map<String, String>, Map<S
             reply.body.size >= 7 && String(reply.body, 0, minOf(7, reply.body.size), Charsets.ISO_8859_1) == "#EXTM3U"
         if (!isPlaylist) return reply.body
         val text = String(reply.body, Charsets.UTF_8)
-        val base = params["url"] ?: params["base"] ?: params["ext"] ?: ""
+        val rawBase = params["url"] ?: params["base"] ?: params["ext"] ?: ""
+        val base = if (rawBase.startsWith("aHR0c")) {
+            runCatching {
+                val safe = '-' in rawBase || '_' in rawBase
+                val dec = if (safe) java.util.Base64.getUrlDecoder() else java.util.Base64.getDecoder()
+                String(dec.decode(rawBase), Charsets.UTF_8).takeIf { it.web() }
+            }.getOrNull() ?: rawBase
+        } else rawBase
         return rewriteM3u8(text, base, port, params["site"].orEmpty()).toByteArray(Charsets.UTF_8)
     }
 

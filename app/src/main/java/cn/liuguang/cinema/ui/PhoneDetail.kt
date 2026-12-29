@@ -93,7 +93,9 @@ import cn.liuguang.cinema.data.*
     val scale = LocalDensity.current.fontScale
     val compact = layout.small
     val small = compact || layout.width < 360.dp || scale > 1.19f
-    val tools = 2 + (if(change == null) 0 else 1) + (if(download == null) 0 else 1)
+    val siteForAuth = model.catalog.find(film.site)
+    val showAuth = siteForAuth != null && SiteAccounts.eligible(siteForAuth) && !model.store.flag("private")
+    val tools = 2 + (if(change == null) 0 else 1) + (if(download == null) 0 else 1) + (if(showAuth) 1 else 0)
     val compressed = compact || layout.width.value < 118f + 72f * scale + 56f * tools || scale > 1.35f
     val poster = if (compact) (layout.width * .24f).coerceIn(59.dp,91.dp) else (layout.width * .29f).coerceIn(78.dp,147.dp)
     Box(Modifier.fillMaxWidth().stageEdge().background(lerp(light.skyTop, ink, if (light.light) .35f else .15f))) {
@@ -164,8 +166,7 @@ import cn.liuguang.cinema.data.*
                     model.shareFilm(state)
                 }
                 if (change != null) HeaderTool("换源",Icons.Outlined.SwapHoriz,action = change)
-                val siteForAuth = model.catalog.find(film.site)
-                if (siteForAuth != null && SiteAccounts.eligible(siteForAuth) && !model.store.flag("private"))
+                if (showAuth)
                     HeaderTool("授权",Icons.Outlined.VerifiedUser) { model.openUnifiedAuth(siteForAuth) }
                 if (download != null) HeaderTool("下载",Icons.Outlined.Download,action = download)
             }

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicReference
 object MediaExtras {
     data class Song(val cover: ByteArray? = null, val title: String = "", val artist: String = "")
     private class Preview(val ranged: IjkInput?) {
-        fun cancel() { runCatching { ranged?.close() } }
+        fun cancel() { ranged?.cancel() }
     }
     private val previewTicket = AtomicLong()
     private val activePreview = AtomicReference<Preview?>(null)

@@ -60,7 +60,7 @@ internal fun Site.nativeForm(film: Film): Boolean {
     return label.length in 2..32 && (formLabel.matches(label) || formLabel.matches(name.filter(Char::isLetterOrDigit)))
 }
 
-private val formLabel = Regex("""(?i)(?:.{0,22}(?:设置|管理|配置|选项|控制台|工具箱|个人中心|用户中心)|(?:settings?|configuration|preferences|tools?|options?))""")
+private val formLabel = Regex("""(?i)(?:.{0,22}(?:设置|管理|配置|选项|控制台|工具箱|个人中心|用户中心|登录|扫码|夸克|阿里|百度|优汐|115|123|天翼|迅雷|哔哩)|(?:settings?|configuration|preferences|tools?|options?|login|token|cookie))""")
 
 internal fun Site.needsWindow(operation: String, line: String): Boolean {
     if (fromPeer || script || !requiresDirectory) return false
@@ -183,6 +183,8 @@ internal class DirectoryWindow private constructor(
         if (!closed.compareAndSet(false,true)) return
         windows.remove(ticket,this)
         ready.countDown()
+        // Flush any credential edits committed right before dialog dismissal.
+        nativeCreds?.changes()?.let { delta -> runCatching { bridge.stageNativeCredentials(delta) } }
         runCatching { bridge.cancelWindow(ticket) }
         activity?.let { view -> view.runOnUiThread { if (!view.isFinishing) view.finish() } }
     }
@@ -357,6 +359,23 @@ class DirectoryDialogActivity : ComponentActivity() {
     override fun getExternalCacheDir(): java.io.File? = request?.owner?.externalCacheDir ?: super.getExternalCacheDir()
     override fun getNoBackupFilesDir(): java.io.File = request?.owner?.noBackupFilesDir ?: super.getNoBackupFilesDir()
     override fun getDir(name: String?, mode: Int): java.io.File = request?.owner?.getDir(name, mode) ?: super.getDir(name, mode)
+    override fun getDataDir(): java.io.File = request?.owner?.dataDir ?: super.getDataDir()
+    override fun openFileInput(name: String?): java.io.FileInputStream =
+        request?.owner?.openFileInput(name) ?: super.openFileInput(name)
+    override fun openFileOutput(name: String?, mode: Int): java.io.FileOutputStream =
+        request?.owner?.openFileOutput(name, mode) ?: super.openFileOutput(name, mode)
+    override fun getFileStreamPath(name: String?): java.io.File =
+        request?.owner?.getFileStreamPath(name) ?: super.getFileStreamPath(name)
+    override fun fileList(): Array<String> = request?.owner?.fileList() ?: super.fileList()
+    override fun deleteFile(name: String?): Boolean = request?.owner?.deleteFile(name) ?: super.deleteFile(name)
+    override fun getDatabasePath(name: String?): java.io.File =
+        request?.owner?.getDatabasePath(name) ?: super.getDatabasePath(name)
+    override fun openOrCreateDatabase(name: String?, mode: Int, factory: android.database.sqlite.SQLiteDatabase.CursorFactory?): android.database.sqlite.SQLiteDatabase =
+        request?.owner?.openOrCreateDatabase(name, mode, factory) ?: super.openOrCreateDatabase(name, mode, factory)
+    override fun openOrCreateDatabase(name: String?, mode: Int, factory: android.database.sqlite.SQLiteDatabase.CursorFactory?, errorHandler: android.database.DatabaseErrorHandler?): android.database.sqlite.SQLiteDatabase =
+        request?.owner?.openOrCreateDatabase(name, mode, factory, errorHandler) ?: super.openOrCreateDatabase(name, mode, factory, errorHandler)
+    override fun databaseList(): Array<String> = request?.owner?.databaseList() ?: super.databaseList()
+    override fun deleteDatabase(name: String?): Boolean = request?.owner?.deleteDatabase(name) ?: super.deleteDatabase(name)
     override fun getApplicationContext(): android.content.Context = request?.owner ?: super.getApplicationContext()
     private var assistant: DirectoryQrAssist? = null
     private val timer = Handler(Looper.getMainLooper())

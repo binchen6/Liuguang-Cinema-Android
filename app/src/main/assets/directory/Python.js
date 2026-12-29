@@ -32,10 +32,11 @@
         "        self.status_code = data['code']",
         "        self.url = data['url']",
         "        self.headers = data['headers']",
-        "        self.ok = True",
+        "        self.ok = 200 <= int(self.status_code) < 400",
         "        self.encoding = 'utf-8'",
         "    def json(self): return json.loads(self.text)",
-        "    def raise_for_status(self): pass",
+        "    def raise_for_status(self):",
+        "        if not self.ok: raise Exception('HTTP ' + str(self.status_code))",
         "def get(url, params=None, headers=None, **kwargs):",
         "    return Response(_lgget(url, params or {}, headers or {}))",
         "def post(url, data=None, json=None, headers=None, params=None, **kwargs):",
@@ -357,6 +358,11 @@
             }
             case "live": footer.push("_lgres = _lgsite.liveContent("+value+")"); break;
             case "action": footer.push("_lgres = _lgsite.action("+value+")"); break;
+            case "proxy": {
+                const params=JSON.stringify(q.params||{});
+                footer.push("_lgres = _lgsite.localProxy("+params+")");
+                break;
+            }
             default: throw {kind:'method'};
         }
         try {

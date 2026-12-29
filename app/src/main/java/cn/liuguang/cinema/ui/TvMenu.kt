@@ -47,7 +47,7 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
     val entry = remember { FocusRequester() }
     val page = buttons.firstOrNull { it.page == state.menuReturn }?.page ?: Drawer.Tracks
     LaunchedEffect(page,layout.tv) {
-        if (layout.tv && state.drawer == Drawer.More) entry.requestFocus()
+        if (layout.tv && state.drawer == Drawer.More) runCatching { entry.requestFocus() }
     }
     val font = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val gap = if (layout.tv) 9.dp else 6.dp
@@ -109,7 +109,7 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
     val model = state.model
     val channels = item.live && item.stations.size > 1
     var line by remember(item) { mutableIntStateOf(item.line) }
-    val episodes = item.film.lines[line].episodes
+    val episodes = item.film.lines.getOrNull(line)?.episodes.orEmpty()
     val selected = when {
         channels -> item.stationIndex
         line == item.line -> item.index
@@ -118,10 +118,17 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
     val fields = if(channels) item.stations.size else episodes.size
     var search by remember(item) { mutableStateOf(false) }
     var term by remember(item) { mutableStateOf("") }
-    val order = if (item.live || item.queue != null) item.film.lines[line].episodeIndex.original
-        else rememberEpisodeOrder(model,item.film,line)
+    val activeLine = item.film.lines.getOrNull(line)
+    val order = when {
+        activeLine == null -> null
+        item.live || item.queue != null -> activeLine.episodeIndex.original
+        else -> rememberEpisodeOrder(model,item.film,line)
+    }
     val entries = remember(term,line,item,channels,order) {
-        if (!channels) indexedEpisodes(item.film.lines[line],term,false,order) else
+        if (!channels) {
+            if (activeLine != null && order != null) indexedEpisodes(activeLine,term,false,order)
+            else emptyList()
+        } else
         (0 until fields).filter { i ->
             term.isBlank() || (i+1).toString() == term ||
                 item.stations[i].let { it.name.contains(term,true) || it.group.contains(term,true) }
@@ -136,15 +143,15 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
     val density = LocalDensity.current
     LaunchedEffect(line,entries,jump,search) {
         if (state.drawer != Drawer.Episodes) return@LaunchedEffect
-        if (search && jump == 0) { edit.requestFocus(); return@LaunchedEffect }
-        if (entries.isEmpty()) { initial.requestFocus(); return@LaunchedEffect }
+        if (search && jump == 0) { runCatching { edit.requestFocus() }; return@LaunchedEffect }
+        if (entries.isEmpty()) { runCatching { initial.requestFocus() }; return@LaunchedEffect }
         val viewport = list.layoutInfo.viewportSize.height
         val step = with(density) { 58.dp.roundToPx() }
         if (target != 0 || list.firstVisibleItemIndex != 0)
             list.scrollToItem(target, -((viewport-step)/2).coerceIn(0,2*step))
         withFrameNanos { }
         if(state.drawer == Drawer.Episodes && !runCatching { anchor.requestFocus() }.getOrDefault(false))
-            initial.requestFocus()
+            runCatching { initial.requestFocus() }
     }
     Column(Modifier.fillMaxSize().padding(horizontal=10.dp).testTag("tv-episodes"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
         if (item.film.lines.size>1) Tags(item.film.lines.map { it.name },line) { next ->
@@ -157,7 +164,7 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
                 label={ Text(if(channels) "频道或分组" else "集名或编号") })
             else Text(if (entries.isEmpty()) "没有符合条件的项目" else "${target+1} / ${entries.size}     ← → 翻页",
                 Modifier.weight(1f),style=typography.bodyMedium,color=palette.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
-            if (!item.live && item.queue == null && episodes.size > 1 && !search) EpisodeSortButton(model,item.film,line,order)
+            if (!item.live && item.queue == null && episodes.size > 1 && !search && order != null) EpisodeSortButton(model,item.film,line,order)
             IconButton({ search=!search; term=""; jump=0 },Modifier.focusRequester(initial).focusRing()) {
                 Icon(if(search) Icons.Outlined.Close else Icons.Outlined.Search,if(search) "取消筛选" else "筛选")
             }
@@ -196,7 +203,7 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
                     }.padding(horizontal=13.dp,vertical=9.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     if (playing) Icon(Icons.Outlined.GraphicEq,"正在播放",Modifier.size(23.dp),tint=tint)
-                    else if (channels || title != "第${i+1}集") Text((if(channels) i+1 else order.position(i)+1).toString(),color=tint.copy(.73f),style=typography.labelLarge)
+                    else if (channels || title != "第${i+1}集") Text((if(channels) i+1 else (order?.position(i) ?: i)+1).toString(),color=tint.copy(.73f),style=typography.labelLarge)
                     Text(if(channels) title else remember(title) { episodeDisplayName(title,wide=true) },
                         Modifier.weight(1f).semantics { contentDescription=title },style=typography.titleMedium,fontWeight=if(playing) FontWeight.Bold else FontWeight.Normal,
                         color=tint,maxLines=2,overflow=TextOverflow.Ellipsis)

@@ -417,18 +417,22 @@ open class DirectoryService : Service() {
                     runtime = lease.value
                     val mapped = !isolated && request.optBoolean("_cookieMap")
                     runtime.cookieBridge(if (mapped) network else null)
+                    runtime.setActiveMapped(mapped)
                     val native = if (isolated) null else nativeClient(request.optString("_directoryDns"))
                     val single = native != null && (request.optBoolean("_singleAttempt") || request.optString("op") == "action")
                     val route = if (native == null || mapped) transport(network,native)
                         else okhttp3.Interceptor { chain -> chain.proceed(chain.request()) }
-                    val active = runtime.transport.open(request.getString("site"),
+                    val active = if (isolated) runtime.transport.open(request.getString("site"),
+                        native ?: directClient, route, single, mapped)
+                    else runtime.transport.openNative(request.getString("site"),
                         if (request.optString("op") == "proxy" && native != null) streamClient(request.optString("_directoryDns"))
                         else (native ?: directClient), route, single, mapped)
                     networkScope = active
                     work.attach(active)
                     com.github.catvod.utils.Notify.clear()
+                    val captureCreds = !isolated && (request.optBoolean("_writeOptions") || request.optBoolean("_captureNativeCreds"))
                     val edits = if (!isolated && request.optBoolean("_writeOptions")) DirectoryOptions.Edits() else null
-                    val nativeCreds = if (!isolated && request.optBoolean("_writeOptions")) DirectoryNativeCredentials.Edits() else null
+                    val nativeCreds = if (captureCreds) DirectoryNativeCredentials.Edits() else null
                     val spider = runtime.obtain(archive, request, network, mapped)
                     acquired = spider
                     // Never persist implicit constructor defaults or background
@@ -494,9 +498,11 @@ open class DirectoryService : Service() {
                     require(data.size <= 8 * 1024 * 1024)
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     val valid = !value.startsWith("!directory/") || value == DirectoryDetailResult.CLOSED || window?.presented == true
+                    if (nativeCreds != null && !isolated) {
+                        runCatching { nativeCreds.changes()?.let { network.stageNativeCredentials(it) } }
+                    }
                     if (valid) {
-                        edits?.changes()?.let { check(network.stageSettings(it)) }
-                        nativeCreds?.changes()?.let { network.stageNativeCredentials(it) }
+                        edits?.changes()?.let { runCatching { network.stageSettings(it) } }
                     }
                     else if (editing) lease.discard()
                     ParcelFileDescriptor.AutoCloseOutputStream(result).use { it.write(data) }
@@ -530,6 +536,8 @@ open class DirectoryService : Service() {
                     runCatching { result.close() }
                     runCatching { archive.close() }
                     runCatching { lease?.release() }
+                    // Prevent a cancelled worker's interrupt flag from poisoning the pooled thread.
+                    Thread.interrupted()
                 }
             }
         }
@@ -833,7 +841,11 @@ open class DirectoryService : Service() {
             var current: Throwable? = error
             var depth = 0
             while (current != null && depth++ < 8) {
-                if (current.stackTrace.any { it.className.startsWith("com.github.catvod.") }) return true
+                if (current.stackTrace.any { frame ->
+                    val cls = frame.className
+                    cls.startsWith("com.github.catvod.") || cls.startsWith("com.fongmi.") ||
+                        cls.startsWith("com.github.tvbox.")
+                }) return true
                 current = current.cause
             }
             return false

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -175,9 +176,13 @@ private fun amount(bytes: Long) = when {
             )
             if (offer.notes.isNotBlank()) {
                 Panel {
+                    val notesScroll = rememberScrollState()
+                    val notesFocus = remember { FocusRequester() }
+                    val notesModifier = if (tv) Modifier.focusRequester(notesFocus).focusRing(controlRadius).focusable() else Modifier
                     Column(
                         Modifier.fillMaxWidth().heightIn(max = 200.dp)
-                            .verticalScroll(rememberScrollState())
+                            .then(notesModifier)
+                            .verticalScroll(notesScroll)
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Text(offer.notes, style = typography.bodyMedium, color = palette.onSurface)

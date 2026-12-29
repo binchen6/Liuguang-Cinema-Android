@@ -57,7 +57,7 @@ import kotlinx.coroutines.*
                 true
             }.focusRing(controlRadius).focusable()
             LaunchedEffect(tv,focus) {
-                if (tv) { withFrameNanos { }; focus.requestFocus() }
+                if (tv) { withFrameNanos { }; runCatching { focus.requestFocus() } }
             }
             FeedList(Modifier.fillMaxWidth().weight(1f,false),viewport=Modifier.testTag("legal-text").then(remote),tvBack=false,
                 state=list,contentPadding=PaddingValues(8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {

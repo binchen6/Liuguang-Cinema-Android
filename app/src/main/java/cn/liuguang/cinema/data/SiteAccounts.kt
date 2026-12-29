@@ -40,7 +40,12 @@ internal fun Vault.linkSensitiveValues(): Set<String> = synchronized(this) {
         val nativeKeys = LinkedHashSet<String>(loadedKeys("local.repoNativeCreds.v1."))
         array("repos").objects().forEach { row ->
             val origin = row.text("origin")
-            if (origin.isNotBlank()) nativeKeys.add(cn.liuguang.cinema.catalog.DirectoryNativeCredentials.vaultKey(origin))
+            if (origin.isNotBlank()) {
+                nativeKeys.add(cn.liuguang.cinema.catalog.DirectoryNativeCredentials.vaultKey(origin))
+                if (origin.startsWith("file:")) {
+                    nativeKeys.add(cn.liuguang.cinema.catalog.DirectoryNativeCredentials.vaultKey("local:" + origin.removePrefix("file:")))
+                }
+            }
         }
         for (name in nativeKeys) {
             val raw = string(name)
@@ -103,7 +108,7 @@ internal class SiteAccounts(private val store: Vault) {
         private fun repoKey(source: String, login: LoginSite) = "repo:" + source.sha256() + "." + login.name
         private fun originalKey(source: String, login: LoginSite) = "local.siteOriginal." + source.sha256() + "." + login.name
         private fun identity(account: Account) = (account.id + ":" + account.canonicalIdentity()).sha256()
-        private val keyCharacters = Regex("[A-Za-z0-9._-]{5,48}")
+        private val keyCharacters = Regex("[A-Za-z0-9._-]{4,48}")
         private val separators = Regex("[._-]")
         private val driveField = Regex("(uc|quark)\\.(__puus|__pus)",RegexOption.IGNORE_CASE)
         private val cookiePrefix = Regex("^Cookie *: *",RegexOption.IGNORE_CASE)
@@ -115,11 +120,11 @@ internal class SiteAccounts(private val store: Vault) {
             if (!key.matches(keyCharacters)) return null
             driveField.matchEntire(key)?.let { return if (it.groupValues[1].equals("uc",true)) LoginSite.UC else LoginSite.QUARK }
             return when (compact(key)) {
-                "quarkcookie","cookiequark","quarkpancookie","quarkdrivecookie","cookiequarkpan","panquarkcookie","quarkck" -> LoginSite.QUARK
-                "uccookie","cookieuc","ucpancookie","ucdrivecookie","cookieucpan","panuccookie","ucck" -> LoginSite.UC
+                "quarkcookie","cookiequark","quarkpancookie","quarkdrivecookie","cookiequarkpan","panquarkcookie","quarkck","quarktoken","qkcookie","qkck" -> LoginSite.QUARK
+                "uccookie","cookieuc","ucpancookie","ucdrivecookie","cookieucpan","panuccookie","ucck","uctoken" -> LoginSite.UC
                 "baiducookie","cookiebaidu","baidupancookie","bdcookie","baidudrivecookie","cookiebaidupan","panbaiducookie",
-                "baidubduss","baidupanbduss","baiduck","bdck" -> LoginSite.BAIDU
-                "bilicookie","bilibilicookie","cookiebili","cookiebilibili","bilisessdata","bilibilisessdata","bilick","bilibilick" -> LoginSite.BILI
+                "baidubduss","baidupanbduss","baiduck","bdck","baidutoken","bdtoken","bdpancookie" -> LoginSite.BAIDU
+                "bilicookie","bilibilicookie","cookiebili","cookiebilibili","bilisessdata","bilibilisessdata","bilick","bilibilick","bilitoken","bilibilitoken" -> LoginSite.BILI
                 "aliaccesstoken","alipanaccesstoken","aliyunaccesstoken","aliyundriveaccesstoken" -> LoginSite.ALI
                 else -> null
             }
@@ -147,6 +152,8 @@ internal class SiteAccounts(private val store: Vault) {
             if (owner == null) return null
             val field = when (name.lowercase()) {
                 "cookie","sessdata","bduss","access_token","access-token","accesstoken","__puus","__pus" -> name
+                "ck" -> if (owner != LoginSite.ALI) name else return null
+                "token" -> if (owner in setOf(LoginSite.QUARK, LoginSite.UC, LoginSite.BAIDU)) name else return null
                 else -> return null
             }
             return "${owner.name.lowercase()}.$field".takeIf { alias(it) == owner }
@@ -274,12 +281,21 @@ internal class SiteAccounts(private val store: Vault) {
     }
 
     fun repoStatus(source: String, sites: List<Site>, login: LoginSite): SiteAccess = synchronized(store) {
-        if (source.isBlank() || store.flag("private")) return@synchronized SiteAccess.NATIVE
+        if (source.isBlank() || store.flag("private") || isUsingOriginalImpl(source,login)) return@synchronized SiteAccess.NATIVE
         val entry = repoRow(source,login)
         if (entry != null) {
             if (entry.optBoolean("off")) return@synchronized SiteAccess.DETACHED
             val id = entry.text("owner")
             if (id.isEmpty() || id != current(login)) return@synchronized SiteAccess.CHANGED
+            val pinnedDigests = entry.optJSONObject("digests")
+            if (pinnedDigests != null) {
+                val drifted = sites.filter(::eligible).any { site ->
+                    val actual = digest(site)
+                    val pinned = pinnedDigests.optString(site.componentId)
+                    actual.matches(digestPattern) && pinned.isNotEmpty() && pinned != actual
+                }
+                if (drifted) return@synchronized SiteAccess.CHANGED
+            }
             return@synchronized if (entry.optBoolean("shared")) SiteAccess.SHARED else SiteAccess.LINKED
         }
         val states = sites.filter(::eligible).map { status(it,login) }
@@ -589,7 +605,7 @@ internal class SiteAccounts(private val store: Vault) {
             if (row.optBoolean("off")) return@mapNotNull null
             val currentStatus = status(site,login)
             if (site.script && currentStatus != SiteAccess.LINKED) return@mapNotNull null
-            if (row.optBoolean("repo") && currentStatus !in setOf(SiteAccess.LINKED,SiteAccess.SHARED)) return@mapNotNull null
+            if (currentStatus !in setOf(SiteAccess.LINKED,SiteAccess.SHARED,SiteAccess.RECEIVE,SiteAccess.CHANGED)) return@mapNotNull null
             val id = row.text("id")
             val proof = if (login == LoginSite.BILI) store.biliDirectory.proofRevision() else 0L
             Binding(site,login,id,store.loginRevision(login),jar,row.text("group").ifBlank { id },store.siteAccountRevision.value,proof)

@@ -11,7 +11,11 @@
 -keep class org.apache.commons.** { *; }
 -keep class org.greenrobot.eventbus.** { *; }
 -keep class androidx.preference.PreferenceManager { *; }
+-keep class androidx.appcompat.app.AlertDialog { *; }
+-keep class androidx.appcompat.app.AlertDialog$** { *; }
 -keep class com.google.android.material.dialog.MaterialAlertDialogBuilder { *; }
+-keep class com.google.zxing.** { *; }
+-keep class com.journeyapps.barcodescanner.BarcodeEncoder { *; }
 
 # Host libraries exposed to dynamic spider JARs
 -keep class okhttp3.** { *; }
@@ -19,14 +23,19 @@
 -keep class org.jsoup.** { *; }
 -keep class com.google.gson.** { *; }
 -keep class com.google.re2j.** { *; }
+-keep class kotlin.jvm.internal.Intrinsics { *; }
 
 # Host reflection, isolated process AIDL & directory hooks
 -keep class cn.liuguang.cinema.catalog.DirectoryContext { *; }
 -keep class cn.liuguang.cinema.catalog.DirectoryContext$** { *; }
 -keep class cn.liuguang.cinema.catalog.DirectoryRuntime { *; }
 -keep class cn.liuguang.cinema.catalog.JarFirstClassLoader { *; }
+-keep class cn.liuguang.cinema.catalog.JarFirstClassLoader$** { *; }
 -keep class cn.liuguang.cinema.catalog.LocalProxyEndpoint { *; }
 -keep class cn.liuguang.cinema.catalog.DirectoryNativeCredentials { *; }
+-keep class cn.liuguang.cinema.catalog.DirectoryTransport$Expired* { *; }
+-keep enum cn.liuguang.cinema.catalog.DirectoryFault { *; }
+-keep enum cn.liuguang.cinema.catalog.DirectoryGap { *; }
 -keep class cn.liuguang.cinema.catalog.IDirectory** { *; }
 -keep class cn.liuguang.cinema.catalog.IReadPublic** { *; }
 
@@ -41,7 +50,9 @@
 -keep class androidx.media3.exoplayer.rtsp.** { *; }
 -keep class androidx.media3.exoplayer.dash.** { *; }
 -keep class androidx.media3.exoplayer.hls.** { *; }
+-keep class androidx.media3.effect.** { *; }
 -keep class androidx.media3.extractor.** { *; }
+-keep class coil3.network.okhttp.** { *; }
 -keep class coil3.svg.** { *; }
 
 # Gson @SerializedName beans & Kotlin data models serialized reflectively

@@ -511,7 +511,10 @@ internal object CredentialsInput {
             Text(if (expired) "二维码已过期" else issue.ifBlank { status },
                 Modifier.semantics { liveRegion=LiveRegionMode.Polite },textAlign=TextAlign.Center,
                 style=typography.titleMedium, color=if (issue.isEmpty()) palette.onSurface else palette.error)
-            if (!verifying) Row(verticalAlignment=Alignment.CenterVertically) {
+            if (!verifying) FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.Center
+            ) {
                 if (active != null) Text("${seconds / 60}:${(seconds % 60).toString().padStart(2,'0')}",
                     style=typography.labelLarge,color=palette.onSurfaceVariant)
                 TextButton({ clear() },enabled=code != null || issue.isNotBlank()) {
@@ -541,7 +544,7 @@ internal object CredentialsInput {
                     LoginSite.BILI -> "粘贴浏览器或官方客户端中的 SESSDATA（也可粘贴整段 Cookie）。"
                     else -> "粘贴登录 ${site.clientName} 后的 Cookie，仅在本机加密保存。"
                 },style=typography.bodyMedium)
-                Field(labelText,token,secret=true,paste=true,limit=4096) { token=it.trim(); issue="" }
+                Field(labelText,token,secret=true,paste=true,limit=8192) { token=it.trim(); issue="" }
                 if (issue.isNotEmpty()) Text(issue,color=palette.error)
                 Action(if (verifying) "正在验证" else "验证并保存",Icons.Outlined.CheckCircle,true,
                     token.isNotBlank() && !verifying,Modifier.fillMaxWidth()) { issue=""; saveMessage=""; submit++ }

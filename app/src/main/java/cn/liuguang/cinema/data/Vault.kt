@@ -78,9 +78,19 @@ class Vault(context: Context) {
     }
     init {
         io.launch {
-            val failed = mutableSetOf<String>()
+            val failed = linkedMapOf<String, String>()
             for ((name, value, barrier, cleanup) in requests) {
                 if (barrier != null) {
+                    if (failed.isNotEmpty()) {
+                        val targets = if (name.isEmpty()) failed.keys.toList() else listOfNotNull(name.takeIf { it in failed })
+                        for (k in targets) {
+                            val pendingVal = failed[k] ?: continue
+                            try {
+                                save(k, pendingVal)
+                                failed.remove(k)
+                            } catch (_: Exception) { }
+                        }
+                    }
                     if (failed.isEmpty() || name.isNotEmpty() && name !in failed) barrier.complete(Unit)
                     else barrier.completeExceptionally(UserProblem("无法保存本机数据，请在重试前检查存储空间与设备密钥"))
                     continue
@@ -93,10 +103,10 @@ class Vault(context: Context) {
                         if (name == BiliVaultRecord.KEY) check(committed)
                         if (committed) cleanup.forEach { file(it).delete() }
                     }
-                    failed -= name
+                    failed.remove(name)
                 }
                 catch (_: Exception) {
-                    failed += name
+                    failed[name] = value
                     errors.value = "无法保存本机数据，请检查存储空间与设备密钥"
                 }
             }
@@ -400,7 +410,7 @@ class Vault(context: Context) {
             AliSpaces.clearDiscoveryCache()
             driveRevision.value++
         }
-        if (changed && (name == "bili.session" || name == "accounts" || accountAccessChanged || name == "private" ||
+        if (changed && (name == "bili.session" || accountAccessChanged || name == "private" ||
             name == SiteAccounts.KEY || name.startsWith("local.siteOriginal.") || name.startsWith("local.repoNativeCreds.v1."))) {
             siteAccountRevision.value++
         }

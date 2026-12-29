@@ -49,6 +49,7 @@ class QrScannerActivity : CaptureActivity() {
     private var hasTorch = false
     private var torchOn = false
     private var finishedResult = false
+    private var resumed = false
     private var defaultPrompt = "将二维码放入取景框内，自动识别"
     private var hintTask: Runnable? = null
 
@@ -162,15 +163,25 @@ class QrScannerActivity : CaptureActivity() {
             .onFailure { showHint("无法打开相册，请检查系统文件选择器") }
     }
 
+    override fun onResume() {
+        resumed = true
+        super.onResume()
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
     private fun decodeGallery(uri: android.net.Uri) {
         showHint("正在识别图片中的二维码…")
         scanner?.pause()
         Thread {
             val text = runCatching { QrReader.readImage(applicationContext, uri) }.getOrNull()
             runOnUiThread {
-                if (isFinishing) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (text.isNullOrBlank()) {
-                    scanner?.resume()
+                    if (resumed && !isFinishing && !isDestroyed) scanner?.resume()
                     showHint("未识别到二维码，请换一张清晰图片重试")
                 } else finishWithResult(text)
             }
@@ -203,7 +214,7 @@ class QrScannerActivity : CaptureActivity() {
             setPadding(padding, (8 * density).toInt(), padding, 0)
             addView(input)
         }
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("手动输入")
             .setMessage("适用于仓库地址、配对串或设备码，内容只在本机处理")
             .setView(container)

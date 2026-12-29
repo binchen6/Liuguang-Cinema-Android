@@ -328,7 +328,11 @@ internal object SpiderActionParser {
             .firstNotNullOfOrNull { (json.opt(it) as? String)?.trim()?.takeIf(String::isNotBlank) }.orEmpty()
         val explicitQr = listOf("qrcode", "qr", "qrcodeContent")
             .firstNotNullOfOrNull { (json.opt(it) as? String)?.trim()?.takeIf(String::isNotBlank) }.orEmpty()
-            .ifBlank { if (qrType) (json.opt("code") as? String)?.trim().orEmpty() else "" }
+            .ifBlank {
+                if (qrType) (json.opt("code") as? String)?.trim()
+                    ?.takeUnless { it.matches(Regex("""\d{3}""")) }.orEmpty()
+                else ""
+            }
         val statusOnly = previous?.hasQr == true && !msgString.web() && !image(msgString) &&
             (json.text("status").lowercase() in setOf("pending","waiting","scanned","confirming") ||
                 result(json) != null)
@@ -686,7 +690,7 @@ internal fun SpiderActionSheet(model: CinemaModel, request: SpiderActionRequest)
     LaunchedEffect(request) {
         fun ready() = current?.takeIf {
             it.pollAction.isNotBlank() && !it.terminal && !busy && !paused && (foreground || handedTo != null) &&
-                authorization == null && model.managingSite == null && error.isBlank() && model.spiderAction === request
+                authorization == null && model.managingSite == null && model.unifiedAuth == null && error.isBlank() && model.spiderAction === request
         }
         fun pausePolling() {
             paused = true
@@ -889,7 +893,7 @@ internal fun SpiderActionSheet(model: CinemaModel, request: SpiderActionRequest)
                         onAuthorized = savedRequest.onAuthorized,
                         onFallbackOriginal = {
                             model.openSpiderAction(savedRequest.site,savedRequest.title,savedRequest.payload,
-                                savedRequest.initialResponse,bypassUnifiedAuth=true)
+                                savedRequest.initialResponse,onAuthorized=savedRequest.onAuthorized,bypassUnifiedAuth=true)
                         }
                     )
                 }

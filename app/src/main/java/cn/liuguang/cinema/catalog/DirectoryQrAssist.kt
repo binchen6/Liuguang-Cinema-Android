@@ -124,49 +124,62 @@ internal class DirectoryQrAssist(
                     }
                     if (root == null) continue
                     val nodes = views(root)
-                    val image = nodes.filterIsInstance<ImageView>().filter { it.isShown }
-                        .maxByOrNull { it.width.toLong() * it.height }
-                    if (image == null) { detach(); lastBitmap = null; lastDrawable = null; continue }
-                    val drawable = image.drawable
-                    val bitmap: Bitmap?
-                    var version = generation
-                    if (drawable is BitmapDrawable) {
-                        bitmap = drawable.bitmap
-                        version = bitmap?.generationId ?: 0
-                    } else if (drawable == null) {
-                        bitmap = null
-                    } else if (drawable === lastDrawable && lastRendered != null &&
-                        lastRendered!!.width == image.width && lastRendered!!.height == image.height) {
-                        bitmap = lastRendered
-                    } else {
-                        bitmap = render(image,drawable)
-                        if (bitmap != null) {
-                            lastDrawable = drawable
-                            lastRendered = bitmap
-                            version = ++generation
+                    val candidates = nodes.filterIsInstance<ImageView>().filter {
+                        it.isShown && it.width in 80..2048 && it.height in 80..2048 &&
+                            it.width.toFloat() / it.height in .75f..1.33f
+                    }.sortedByDescending { it.width.toLong() * it.height }
+                    if (candidates.isEmpty()) { detach(); lastBitmap = null; lastDrawable = null; continue }
+                    val provider = hint ?: nodes.filterIsInstance<TextView>().asSequence()
+                        .mapNotNull { SpiderActionParser.detectLoginSite(it.text?.take(100)?.toString().orEmpty()) }
+                        .distinct().toList().singleOrNull()
+                    var matched: Triple<ImageView, Bitmap, Pair<Drawable?, Int>>? = null
+                    var foundQr: SiteQr? = null
+                    for (image in candidates) {
+                        val drawable = image.drawable ?: continue
+                        val bitmap: Bitmap?
+                        var version = generation
+                        if (drawable is BitmapDrawable) {
+                            bitmap = drawable.bitmap
+                            version = bitmap?.generationId ?: 0
+                        } else if (drawable === lastDrawable && lastRendered != null &&
+                            lastRendered!!.width == image.width && lastRendered!!.height == image.height) {
+                            bitmap = lastRendered
+                        } else {
+                            bitmap = render(image, drawable)
+                            if (bitmap != null) {
+                                lastDrawable = drawable
+                                lastRendered = bitmap
+                                version = ++generation
+                            }
+                        }
+                        if (bitmap == null || bitmap.isRecycled || bitmap.width !in 80..2048 ||
+                            bitmap.height !in 80..2048 || bitmap.width.toFloat()/bitmap.height !in .75f..1.33f) continue
+                        if (lastBitmap === bitmap && lastDrawable === drawable && generation == version && lastImage === image) {
+                            matched = Triple(image, bitmap, drawable to version)
+                            break
+                        }
+                        val qr = withContext(Dispatchers.Default) {
+                            val readable = if (bitmap.config == Bitmap.Config.HARDWARE)
+                                runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() else bitmap
+                            readable?.let { SiteQr.read(it, provider) }
+                        }
+                        if (qr != null) {
+                            matched = Triple(image, bitmap, drawable to version)
+                            foundQr = qr
+                            break
                         }
                     }
-                    if (bitmap == null || bitmap.isRecycled || bitmap.width !in 80..2048 ||
-                        bitmap.height !in 80..2048 || bitmap.width.toFloat()/bitmap.height !in .75f..1.33f) {
-                        detach(); lastBitmap = null; lastDrawable = null
-                        continue
-                    }
-                    if (lastBitmap === bitmap && lastDrawable === drawable && generation == version) continue
+                    if (matched == null) { detach(); lastBitmap = null; lastDrawable = null; continue }
+                    val (image, bitmap, meta) = matched
+                    val (drawable, version) = meta
+                    if (foundQr == null) continue // unchanged already-attached QR
                     detach()
                     lastBitmap = bitmap
                     lastImage = image
                     lastDrawable = drawable
                     generation = version
-                    val provider = hint ?: nodes.filterIsInstance<TextView>().asSequence()
-                        .mapNotNull { SpiderActionParser.detectLoginSite(it.text?.take(100)?.toString().orEmpty()) }
-                        .distinct().toList().singleOrNull()
-                    val qr = withContext(Dispatchers.Default) {
-                        val readable = if (bitmap.config == Bitmap.Config.HARDWARE)
-                            runCatching { bitmap.copy(Bitmap.Config.ARGB_8888,false) }.getOrNull() else bitmap
-                        readable?.let { SiteQr.read(it,provider) }
-                    }
-                    if (qr != null && valid(root,image,bitmap,version,drawable)) offer(root,image,bitmap,version,drawable,qr)
-                    else if (qr != null) lastBitmap = null
+                    if (valid(root,image,bitmap,version,drawable)) offer(root,image,bitmap,version,drawable,foundQr)
+                    else lastBitmap = null
                 }
             } catch (e: CancellationException) {
                 throw e

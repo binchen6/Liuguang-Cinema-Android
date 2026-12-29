@@ -197,8 +197,9 @@ object MediaNetwork {
     }
 
     private fun streamHeaders(item: Playback?) = item?.headers.orEmpty().filter { (key, value) ->
-            key.lowercase() in setOf("origin","authorization","cookie","referer","user-agent","x-emby-token","accept-language") &&
-                !value.hasSiteMarker() && value.all { it.code in 32..126 }
+            val lower = key.lowercase()
+            (lower in setOf("origin","authorization","cookie","referer","user-agent","x-emby-token","accept-language","accept","cache-control") ||
+                lower.startsWith("x-")) && !value.hasSiteMarker() && value.all { it.code in 32..126 }
         }
 
     /** Player and authenticated phone-to-desktop reads share the same DNS,
@@ -383,7 +384,7 @@ object Offline {
     }
     suspend fun add(context: Context, play: Playback, height: Int = 0) {
         if (!play.episode.url.web() || play.live || play.cacheId.isNotBlank()) throw UserProblem("请选择可下载的点播分集")
-        if (play.siteMedia != null || play.driveMedia != null || play.headers.keys.any { it.lowercase() !in listOf("user-agent", "accept-language") } ||
+        if (play.siteMedia != null || play.driveMedia != null || play.headers.keys.any { it.lowercase() !in listOf("user-agent", "accept-language", "referer", "origin") } ||
             play.film.site.startsWith("ephemeral:")) throw UserProblem("该媒体依赖临时授权，暂不支持离线下载")
         val id = downloadId(play)
         val (request,chosen) = prepare(context,play,id,height)

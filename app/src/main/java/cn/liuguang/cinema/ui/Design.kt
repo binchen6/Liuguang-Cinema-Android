@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import cn.liuguang.cinema.*
+import kotlinx.coroutines.isActive
 import cn.liuguang.cinema.R
 import cn.liuguang.cinema.data.*
 import coil3.compose.AsyncImage
@@ -585,8 +586,15 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     val finish: (() -> Unit) -> Unit = { action ->
         if (!closing) {
             closing = true
-            if (reduce) action() else scope.launch {
+            if (reduce) {
+                action()
+                closing = false
+            } else scope.launch {
                 try { enter.animateTo(0f, tween(170, easing = returnEase)) } finally { action() }
+                if (isActive) {
+                    closing = false
+                    enter.snapTo(1f)
+                }
             }
         }
     }
@@ -614,7 +622,9 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(title, style = typography.titleLarge, fontWeight = FontWeight.Bold, color = palette.onSurface)
-            Text(text, style = typography.bodyMedium, color = palette.onSurfaceVariant)
+            Box(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Text(text, style = typography.bodyMedium, color = palette.onSurfaceVariant)
+            }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ finish(dismiss) },
                     Modifier.focusRing().then(if (destructive) Modifier.focusRequester(initial) else Modifier)) { Text("取消") }

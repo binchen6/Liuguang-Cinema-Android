@@ -410,6 +410,7 @@ class PlaybackService : MediaSessionService() {
             if (closing || current !== item || item.episode.url != url) return@launch
             rangeRestricted = true
             explanation = "该来源不支持随机访问，已按顺序播放，无法拖动进度"
+            if (::transport.isInitialized) transport.refresh()
         }
     }
     internal val davReadAhead get() = if (current?.davRoot.isNullOrEmpty()) ""
@@ -1097,8 +1098,8 @@ class PlaybackService : MediaSessionService() {
             item.driveMedia?.preview == true -> "网盘转码预览流使用 EXO"
             item.audioStream.isNotBlank() -> "分离音轨同步播放使用 EXO"
             path.endsWith(".mpd") -> "DASH 多轨使用 EXO"
-            item.publicOnly && path.endsWith(".m3u8") -> "公开目录的分片访问使用 EXO"
-            path.endsWith(".m3u8") && (item.headers.keys.any { it.lowercase() !in listOf("user-agent","referer") } || !item.episode.url.web()) ->
+            item.publicOnly && (path.endsWith(".m3u8") || item.manifestMime() == androidx.media3.common.MimeTypes.APPLICATION_M3U8) -> "公开目录的分片访问使用 EXO"
+            (path.endsWith(".m3u8") || item.manifestMime() == androidx.media3.common.MimeTypes.APPLICATION_M3U8) && (item.headers.keys.any { it.lowercase() !in listOf("user-agent","referer") } || !item.episode.url.web()) ->
                 "受保护的 HLS 使用 EXO"
             else -> ""
         }

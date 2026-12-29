@@ -25,7 +25,26 @@ import java.time.format.DateTimeFormatter
     val web = repo.origin.web()
     val failed = repo.attempted > repo.updated
     val tint = if (active == null) palette.secondary else LocalPositive.current
-    val status = remember(repo) {
+    val storeRev by model.store.revision.collectAsState()
+    val accessRev by model.store.siteAccountRevision.collectAsState()
+    val authTarget = remember(repo) { repo.sites.firstOrNull { SiteAccounts.eligible(it) } }
+    val authSummary = remember(repo, authTarget, storeRev, accessRev) {
+        if (authTarget == null || model.store.flag("private")) ""
+        else {
+            val eligibleSites = repo.sites.filter { SiteAccounts.eligible(it) }
+            val accounts = model.catalog.siteAccounts
+            val originals = LoginSite.entries.filter { accounts.isUsingOriginalImpl(repo.origin, it) }
+            val reused = LoginSite.entries.filter {
+                accounts.repoStatus(repo.origin, eligibleSites, it) in setOf(SiteAccess.SHARED, SiteAccess.LINKED)
+            }
+            when {
+                reused.isNotEmpty() -> "已复用 · " + reused.joinToString("/") { it.label }
+                originals.isNotEmpty() -> "原仓库实现"
+                else -> ""
+            }
+        }
+    }
+    val status = remember(repo, authSummary) {
         val updated = if (repo.updated > 0) Instant.ofEpochMilli(repo.updated).atZone(ZoneId.systemDefault())
             .format(DateTimeFormatter.ofPattern("MM/dd HH:mm")) else ""
         listOfNotNull(when {
@@ -35,7 +54,7 @@ import java.time.format.DateTimeFormatter
             repo.fromPeer -> "来自同步"
             repo.automatic -> "定时刷新"
             else -> "手动刷新"
-        },updated.ifBlank { null }).joinToString("  ·  ")
+        }, updated.ifBlank { null }, authSummary.ifBlank { null }).joinToString("  ·  ")
     }
     fun enter() {
         val target = active?.takeIf(model.catalog::authorized) ?: repo.sites.firstOrNull { it.builtIn }
@@ -65,7 +84,6 @@ import java.time.format.DateTimeFormatter
                         maxLines = 1,overflow = TextOverflow.Ellipsis)
                 }
             }
-            val authTarget = remember(repo) { repo.sites.firstOrNull { SiteAccounts.eligible(it) } }
             if (authTarget != null && !model.store.flag("private"))
                 Tool(Icons.Outlined.VerifiedUser,"${repo.name} 账号授权") { model.openUnifiedAuth(authTarget) }
             if (web) IconButton({ model.refreshSource(repo) },Modifier.focusRing(CircleShape),enabled = !model.busy) {

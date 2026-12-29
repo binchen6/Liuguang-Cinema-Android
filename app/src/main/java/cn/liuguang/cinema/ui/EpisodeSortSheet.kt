@@ -26,7 +26,8 @@ import kotlinx.coroutines.*
 }
 
 @Composable internal fun EpisodeSortButton(model: CinemaModel, film: Film, index: Int, order: EpisodeOrder) {
-    key(film.identity,index,film.lines[index]) {
+    val line = film.lines.getOrNull(index) ?: return
+    key(film.identity,index,line) {
         var opened by remember { mutableStateOf(false) }
         IconButton({ opened = true },Modifier.focusRing()) {
             Icon(if (order.enabled) Icons.AutoMirrored.Outlined.PlaylistAddCheck else Icons.AutoMirrored.Outlined.Sort,
@@ -38,7 +39,7 @@ import kotlinx.coroutines.*
 }
 
 @Composable private fun EpisodeSortSheet(model: CinemaModel, film: Film, index: Int, order: EpisodeOrder, close: () -> Unit) {
-    val line = film.lines[index]
+    val line = film.lines.getOrNull(index) ?: return
     var enabled by remember { mutableStateOf(order.enabled) }
     var pins by remember { mutableStateOf(order.pinned) }
     val rank = remember(pins) { pins.withIndex().associate { it.value to it.index + 1 } }

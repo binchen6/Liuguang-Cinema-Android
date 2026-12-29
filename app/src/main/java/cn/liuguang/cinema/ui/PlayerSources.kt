@@ -99,7 +99,7 @@ internal fun Overlay.switchTo(original: Playback, target: Film, line: Int, index
             if (target.subtitle.isNotBlank()) Text(target.subtitle,style = typography.bodySmall,color = palette.onSurfaceVariant)
             Text(problem,style = typography.bodyMedium,color = palette.tertiary)
             if (target.lines.size > 1) Tags(target.lines.map { it.name },line) { line = it }
-            val episodes = target.lines[line].episodes
+            val episodes = target.lines.getOrNull(line)?.episodes.orEmpty()
             if (episodes.size == 1) Action(episodes.first().name,Icons.Outlined.PlayArrow,true) {
                 state.switchTo(original,target,line,0,false)
             } else EpisodeShelf(model,target,line,-1) { i -> state.switchTo(original,target,line,i,true) }
@@ -174,7 +174,7 @@ internal fun Overlay.chooseEpisode(item: Playback, line: Int, i: Int) {
                 }
             }
         }
-        val episodes = film.lines[line].episodes
+        val episodes = film.lines.getOrNull(line)?.episodes.orEmpty()
         if (episodes.size > 1) EpisodeShelf(model,film,line,if (line == item.line) item.index else -1,allowSort = !item.live) { index ->
             state.chooseEpisode(item,line,index)
         }

@@ -286,6 +286,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
         query.remove("_storage")
         query.remove("_writeOptions")
         val canEdit = gesture && (operation == "action" || intentWindow?.local == true && operation in setOf("detail","player"))
+        val captureNativeCreds = native && !privateMode
         query.put("_singleAttempt",once)
         val settings = if (!native || privateMode) null else
             DirectorySettings(store,grant(site),file.name,accountScope,canEdit) {
@@ -293,6 +294,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
             }.also {
                 query.put("_storage",it.scope)
                 if (it.writable) query.put("_writeOptions",true)
+                if (captureNativeCreds) query.put("_captureNativeCreds",true)
             }
         fun checkAccount() {
             if (!currentProof() || privateMode != store.flag("private") || accessStamp != store.siteAccountRevision.value ||
@@ -344,14 +346,14 @@ class DirectoryHost internal constructor(private val context: Context, private v
                             if (native && payload != null) currentCoroutineContext()[ProxyStream] else null,settings,
                             once, onWindow = { windowOffered = true }) {
                             committedInCall = true
-                            // Preserve the writer's native playback proxy. Readers initialized
-                            // before a settings action must reread even in another account scope.
-                            if (optionGroup != null) sessions.optionsChanged(optionGroup,token.takeIf { operation == "player" })
+                            // Preserve the writer's native playback proxy and interactive multi-step QR session.
+                            // Readers initialized before a settings action must reread even in another account scope.
+                            if (optionGroup != null) sessions.optionsChanged(optionGroup,token.takeIf { operation == "player" || windowed })
                             optionsChanged(site)
                         }
                     } ?: throw UserProblem("目录响应超时，请重试或更换站点")
                 }
-                if (!clearedInCall) checkAccount()
+                if (!clearedInCall && !committedInCall) checkAccount()
                 val op = query.optString("op")
                 val effectiveResult = if (windowed && result == DirectoryDetailResult.CLOSED &&
                     op == "player" && lazyWindow && !windowOffered) DirectoryGap.EMPTY_PLAYER.marker else result
@@ -511,7 +513,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                     return DirectoryNativeCredentials.read(store, siteSource)
                 }
                 override fun stageNativeCredentials(changes: String): Boolean {
-                    if (settings?.writable != true || !job.isActive || changes.length > DirectoryNativeCredentials.MAX_TOTAL)
+                    if (settings == null || !job.isActive || changes.length > DirectoryNativeCredentials.MAX_TOTAL)
                         return false
                     pendingNativeCreds.updateAndGet { prev ->
                         if (prev == null) changes else DirectoryNativeCredentials.mergeDeltas(prev, changes)
@@ -611,27 +613,33 @@ class DirectoryHost internal constructor(private val context: Context, private v
                         remote.read(session,requestId,archive,query,write,bridge)
                     }
                 }
+                var dismissedAt = 0L
                 val raw = try {
                     receivePipe(pipe[0], 8 * 1024 * 1024,payload) {
-                        if (dismissed.get()) throw DirectoryDismissed()
+                        if (dismissed.get()) {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (dismissedAt == 0L) dismissedAt = now
+                            else if (now - dismissedAt >= 1800L) throw DirectoryDismissed()
+                        }
                         if (android.os.SystemClock.elapsedRealtime() >= deadline.get())
                             throw UserProblem("目录响应超时，请重试或更换站点")
                     }
                 }
-                catch (e: CancellationException) { throw e }
+                catch (e: CancellationException) {
+                    if (e is DirectoryDismissed && !store.flag("private")) {
+                        pendingNativeCreds.get()?.let { changes ->
+                            if (settings != null && DirectoryNativeCredentials.save(store, siteSource, changes)) {
+                                store.flush(DirectoryNativeCredentials.vaultKey(siteSource))
+                                committed()
+                            }
+                        }
+                    }
+                    throw e
+                }
                 catch (e: UserProblem) { throw e }
                 catch (e: Exception) { throw DirectoryPipeException(bootstrap.interrupted(DirectoryFault.PROCESS), e) }
                 // A Binder pipe may convert an official challenge into an empty
                 // response. Preserve it before accepting any component writes.
-                if (dismissed.get()) throw DirectoryDismissed()
-                mapped?.checkChallenge(raw)
-                if (raw.isEmpty()) {
-                    // The worker may have been killed with several active clients.
-                    // Only this request can attest to its own bootstrap. Don't
-                    // assign the crash to a library or another active session.
-                    throw DirectoryPipeException(bootstrap.interrupted(DirectoryFault.PIPE_EMPTY))
-                }
-                completed = true
                 if (dismissed.get()) {
                     // A user may press Back immediately after a QR scan succeeded; keep staged native creds.
                     if (!store.flag("private")) {
@@ -644,14 +652,23 @@ class DirectoryHost internal constructor(private val context: Context, private v
                     }
                     throw DirectoryDismissed()
                 }
+                mapped?.checkChallenge(raw)
+                if (raw.isEmpty()) {
+                    // The worker may have been killed with several active clients.
+                    // Only this request can attest to its own bootstrap. Don't
+                    // assign the crash to a library or another active session.
+                    throw DirectoryPipeException(bootstrap.interrupted(DirectoryFault.PIPE_EMPTY))
+                }
+                completed = true
                 currentCoroutineContext().ensureActive()
                 if (!raw.startsWith("!directory/") || raw == DirectoryDetailResult.CLOSED || offered.get()) {
                     pendingSettings.get()?.let { changes -> if (settings?.save(changes) == true) committed() }
-                    pendingNativeCreds.get()?.let { changes ->
-                        if (settings != null && DirectoryNativeCredentials.save(store, siteSource, changes)) {
-                            store.flush(DirectoryNativeCredentials.vaultKey(siteSource))
-                            committed()
-                        }
+                }
+                pendingNativeCreds.get()?.let { changes ->
+                    if (!store.flag("private") && settings != null &&
+                        DirectoryNativeCredentials.save(store, siteSource, changes)) {
+                        store.flush(DirectoryNativeCredentials.vaultKey(siteSource))
+                        committed()
                     }
                 }
                 mapped?.finish()

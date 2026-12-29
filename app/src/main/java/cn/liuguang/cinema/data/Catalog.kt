@@ -80,6 +80,7 @@ class Catalog(context: Context, private val store: Vault) {
     @Synchronized internal fun grantRepositoryAccount(repo: Repository, login: LoginSite, shared: Boolean,
                                                       expected: Long, expectedAccess: Long): Int {
         val currentRepo = entries.value.firstOrNull { it.origin == repo.origin }
+            ?: entries.value.firstOrNull { it.sites.any { s -> s.source == repo.origin } }
             ?: throw UserProblem("仓库已变化，请重新打开")
         val canonicalSource = currentRepo.sites.firstOrNull()?.source ?: currentRepo.origin
         val eligible = currentRepo.sites.filter { SiteAccounts.eligible(it) }
@@ -92,7 +93,9 @@ class Catalog(context: Context, private val store: Vault) {
     }
 
     @Synchronized internal fun detachRepositoryAccount(repo: Repository, login: LoginSite, expectedAccess: Long) {
-        val currentRepo = entries.value.firstOrNull { it.origin == repo.origin } ?: repo
+        val currentRepo = entries.value.firstOrNull { it.origin == repo.origin }
+            ?: entries.value.firstOrNull { it.sites.any { s -> s.source == repo.origin } }
+            ?: repo
         val canonicalSource = currentRepo.sites.firstOrNull()?.source ?: currentRepo.origin
         siteAccounts.detachRepository(canonicalSource,currentRepo.sites,login,expectedAccess)
         DirectoryNativeCredentials.clearProvider(store, canonicalSource, login)
@@ -285,7 +288,7 @@ class Catalog(context: Context, private val store: Vault) {
         }
     }
 
-    private fun invalidateComponent(site: Site) {
+    internal fun invalidateComponent(site: Site) {
         val component = site.componentId
         val impacted = repositoryFor(site)?.sites.orEmpty()
             .filter { component.isNotBlank() && it.componentId == component }

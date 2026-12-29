@@ -112,13 +112,22 @@ class LinkService : Service() {
         notices.value = text
         runCatching { CinemaWidgets.updateAll(this) }
     }
+    private fun stopEarly() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            runCatching {
+                startForeground(41765, notification("正在结束连接"))
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+        }
+        stopSelf()
+    }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!CinemaData.ready || !LegalAccess.allowed(this)) { stopSelf(); return START_NOT_STICKY }
+        if (!CinemaData.ready || !LegalAccess.allowed(this)) { stopEarly(); return START_NOT_STICKY }
         val store = CinemaData.vault
         if (intent?.action == "stop") store.put("link.enabled", false)
         if (!store.flag("link.enabled")) {
             CinemaData.catalog.stopRelaying()
-            stopSelf()
+            stopEarly()
             return START_NOT_STICKY
         }
         val invite = invitation

@@ -160,11 +160,11 @@ internal object TorrentEngine {
         idleShutdownJob?.cancel()
         idleShutdownJob = scope.launch {
             delay(60_000L)
-            val empty = synchronized(this@TorrentEngine) { live == null && previous == null }
+            val empty = synchronized(this@TorrentEngine) { activeOpens.get() == 0 && live == null && previous == null }
             if (!empty) return@launch
             saveDhtState()
             synchronized(sessionLock) {
-                if (synchronized(this@TorrentEngine) { live != null || previous != null }) return@launch
+                if (synchronized(this@TorrentEngine) { activeOpens.get() > 0 || live != null || previous != null }) return@launch
                 val s = session
                 session = null
                 runCatching { s?.stop() }
@@ -173,6 +173,8 @@ internal object TorrentEngine {
             }
         }
     }
+
+    private val activeOpens = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun unregisterNetworkCallback() {
         val cb = networkCallback ?: return
@@ -186,7 +188,6 @@ internal object TorrentEngine {
 
     private fun registerNetworkCallback(context: Context) {
         if (networkCallbackRegistered) return
-        networkCallbackRegistered = true
         runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val cb = object : ConnectivityManager.NetworkCallback() {
@@ -196,6 +197,7 @@ internal object TorrentEngine {
             }
             cm.registerDefaultNetworkCallback(cb)
             networkCallback = cb
+            networkCallbackRegistered = true
         }
     }
 
@@ -347,12 +349,45 @@ internal object TorrentEngine {
         context: Context,
         url: String,
         preferredTitle: String = "",
-        preferredPicture: String = ""
+        preferredPicture: String = "",
+        episodeHint: String = ""
     ): Playback = withContext(Dispatchers.IO) {
-        if (!TorrentInputParser.isSafeHttpSource(url)) throw UserProblem("不支持的种子链接")
-        val res = Net.read(url, limit = 8 * 1024 * 1024, publicOnly = true, timeoutSeconds = 15)
+        val normalized = TorrentInputParser.normalizeRaw(url)
+        if (!TorrentInputParser.isSafeHttpSource(normalized)) throw UserProblem("不支持的种子链接")
+        val res = Net.read(normalized, limit = 8 * 1024 * 1024, publicOnly = true, timeoutSeconds = 15)
         if (res.code !in 200..299) throw UserProblem("下载种子文件失败 (${res.code})")
-        openTorrentBytes(context, res.bytes, preferredTitle, preferredPicture)
+        openTorrentBytes(context, res.bytes, preferredTitle, preferredPicture, episodeHint)
+    }
+
+    private fun retireSameHashSync(hashKey: String) {
+        val victims = mutableListOf<Stream>()
+        synchronized(this) {
+            if (live?.hashKey == hashKey) { victims += live!!; live = null }
+            if (previous?.hashKey == hashKey) { victims += previous!!; previous = null }
+        }
+        victims.forEach { it.stopSync() }
+    }
+
+    fun isOwnSubtitleUrl(raw: String): Boolean {
+        val port = httpServer.port
+        if (port <= 0) return false
+        return raw.startsWith("http://127.0.0.1:$port/torrent/") && "/sub/" in raw
+    }
+
+    fun readOwnSubtitle(raw: String, limit: Int): ByteArray {
+        check(isOwnSubtitleUrl(raw)) { "Invalid torrent subtitle URL" }
+        val conn = (java.net.URL(raw).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection).apply {
+            connectTimeout = 5000
+            readTimeout = 15000
+            instanceFollowRedirects = false
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw UserProblem("读取磁力字幕失败 ($code)")
+            conn.inputStream.use { it.bounded(limit) }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private suspend fun openWithInfo(
@@ -364,41 +399,56 @@ internal object TorrentEngine {
         preferredPicture: String,
         episodeHint: String
     ): Playback {
-        val manager = ensureSession(context)
-        val directory = File(context.cacheDir, "p2p-" + UUID.randomUUID())
-        if (!directory.mkdir()) throw UserProblem("无法创建临时缓存")
-        var published = false
-        var handle: TorrentHandle? = null
+        activeOpens.incrementAndGet()
         try {
-            val priority = Array(info.files().numFiles()) { Priority.IGNORE }
-            manager.download(info, directory, null, priority, emptyList(), TorrentFlags.DEFAULT_DONT_DOWNLOAD)
-            val deadline = SystemClock.elapsedRealtime() + 5_000L
-            while (handle == null && SystemClock.elapsedRealtime() < deadline) {
-                val found = manager.find(info.infoHash())
-                if (found != null && found.isValid) handle = found else delay(50)
+            val hashKey = info.infoHash().toHex().lowercase()
+            retireSameHashSync(hashKey)
+            val manager = ensureSession(context)
+            val directory = File(context.cacheDir, "p2p-" + UUID.randomUUID())
+            if (!directory.mkdir()) throw UserProblem("无法创建临时缓存")
+            var published = false
+            var handle: TorrentHandle? = null
+            try {
+                val priority = Array(info.files().numFiles()) { Priority.IGNORE }
+                synchronized(removalLock) {
+                    manager.find(info.infoHash())?.takeIf { it.isValid }?.let { stale ->
+                        runCatching { manager.remove(stale, remove_flags_t()) }
+                    }
+                    manager.download(info, directory, null, priority, emptyList(), TorrentFlags.DEFAULT_DONT_DOWNLOAD)
+                }
+                val deadline = SystemClock.elapsedRealtime() + 5_000L
+                while (handle == null && SystemClock.elapsedRealtime() < deadline) {
+                    val found = manager.find(info.infoHash())
+                    if (found != null && found.isValid) handle = found else delay(50)
+                }
+                val torrent = handle ?: throw UserProblem("无法添加种子任务")
+                runCatching {
+                    for (tr in trackers) torrent.addTracker(AnnounceEntry(tr))
+                }
+                val result = buildPlayback(
+                    context = context,
+                    manager = manager,
+                    torrent = torrent,
+                    meta = info,
+                    directory = directory,
+                    selectedIndices = selectedIndices,
+                    preferredTitle = preferredTitle,
+                    preferredPicture = preferredPicture,
+                    episodeHint = episodeHint
+                )
+                published = true
+                return result
+            } finally {
+                if (!published) {
+                    handle?.let { h ->
+                        synchronized(removalLock) { runCatching { if (h.isValid) manager.remove(h, remove_flags_t()) } }
+                    }
+                    erase(context.cacheDir, directory)
+                    if (synchronized(this) { live == null && previous == null }) scheduleIdleShutdown()
+                }
             }
-            val torrent = handle ?: throw UserProblem("无法添加种子任务")
-            runCatching {
-                for (tr in trackers) torrent.addTracker(AnnounceEntry(tr))
-            }
-            val result = buildPlayback(
-                context = context,
-                manager = manager,
-                torrent = torrent,
-                meta = info,
-                directory = directory,
-                selectedIndices = selectedIndices,
-                preferredTitle = preferredTitle,
-                preferredPicture = preferredPicture,
-                episodeHint = episodeHint
-            )
-            published = true
-            return result
         } finally {
-            if (!published) {
-                handle?.let { h -> runCatching { if (h.isValid) manager.remove(h, remove_flags_t()) } }
-                erase(context.cacheDir, directory)
-            }
+            activeOpens.decrementAndGet()
         }
     }
 
@@ -548,6 +598,22 @@ internal object TorrentEngine {
                     delay(1000L)
                 }
             }
+        }
+
+        fun stopSync() {
+            if (closed) return
+            closed = true
+            telemetryJob?.cancel()
+            activeSchedulers.remove(hashKey, scheduler)
+            httpServer.unregister(httpToken)
+            scheduler.close()
+            synchronized(removalLock) {
+                runCatching {
+                    if (torrent.isValid) manager.remove(torrent, remove_flags_t())
+                }
+                erase(cacheDir, directory)
+            }
+            saveDhtState()
         }
 
         fun stopAsync() {

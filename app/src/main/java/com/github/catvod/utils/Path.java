@@ -14,23 +14,57 @@ import java.nio.file.Files;
 /** Bounded file helpers rooted in the isolated process's private directories. */
 public final class Path {
     private static final long MAX = 8L * 1024 * 1024;
-    private static final java.util.Map<String, String> VIRTUAL = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Object, java.util.Map<String, String>> VIRTUAL_SCOPES =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final ThreadLocal<java.util.Map<String, String>> VIRTUAL_THREAD_LOCAL = new ThreadLocal<>();
     private Path() {}
+
+    private static java.util.Map<String, String> virtualMap(Context context, boolean create) {
+        if (context == null) {
+            java.util.Map<String, String> map = VIRTUAL_THREAD_LOCAL.get();
+            if (map == null && create) {
+                map = new java.util.concurrent.ConcurrentHashMap<>();
+                VIRTUAL_THREAD_LOCAL.set(map);
+            }
+            return map;
+        }
+        synchronized (VIRTUAL_SCOPES) {
+            java.util.Map<String, String> map = VIRTUAL_SCOPES.get(context);
+            if (map == null && create) {
+                map = new java.util.concurrent.ConcurrentHashMap<>();
+                VIRTUAL_SCOPES.put(context, map);
+            }
+            return map;
+        }
+    }
+
+    private static java.util.Map<String, String> currentVirtual(boolean create) {
+        return virtualMap(Init.context(), create);
+    }
 
     /** Seeds bounded in-memory virtual files for local-only spider credential reuse. */
     public static void seedVirtual(java.util.Map<String, String> files) {
-        VIRTUAL.clear();
+        java.util.Map<String, String> map = currentVirtual(true);
+        if (map == null) return;
+        map.clear();
         if (files == null) return;
         for (java.util.Map.Entry<String, String> entry : files.entrySet()) {
             String key = entry.getKey();
             String value = entry.getValue();
-            if (key != null && !key.isEmpty() && value != null && value.length() <= 32768 && VIRTUAL.size() < 64) {
-                VIRTUAL.put(key.replace('\\', '/').toLowerCase(java.util.Locale.ROOT), value);
+            if (key != null && !key.isEmpty() && value != null && value.length() <= 32768 && map.size() < 64) {
+                map.put(key.replace('\\', '/').toLowerCase(java.util.Locale.ROOT), value);
             }
         }
     }
 
-    public static void clearVirtual() { VIRTUAL.clear(); }
+    public static void clearVirtual() { clearVirtual(Init.context()); }
+    public static void clearVirtual(Context context) {
+        if (context == null) {
+            VIRTUAL_THREAD_LOCAL.remove();
+            return;
+        }
+        VIRTUAL_SCOPES.remove(context);
+    }
 
     public interface CredentialLookup {
         String read(String key);
@@ -54,15 +88,19 @@ public final class Path {
             case "quark_cookie":
             case "pan_quark.txt":
             case "quark_pan_cookie.txt":
+            case "quark_token.txt":
+            case "qk_cookie.txt":
             case "cookie_quark.txt":
                 return "quark_cookie";
             case "uc.txt":
             case "uc_cookie.txt":
             case "uccookie.txt":
             case "uc_ck.txt":
+            case "uc_ck":
             case "uc_cookie":
             case "pan_uc.txt":
             case "uc_token.txt":
+            case "uc_token":
             case "uc_pan_cookie.txt":
             case "cookie_uc.txt":
                 return "uc_cookie";
@@ -71,8 +109,10 @@ public final class Path {
             case "baiducookie.txt":
             case "baidu_ck.txt":
             case "baidu_cookie":
+            case "baidu_pan_cookie.txt":
             case "bd_cookie.txt":
             case "bd_ck.txt":
+            case "bd_cookie":
             case "cookie_baidu.txt":
                 return "baidu_cookie";
             case "bduss.txt":
@@ -85,7 +125,9 @@ public final class Path {
             case "bilibili.txt":
             case "bilibili_cookie.txt":
             case "bilicookie.txt":
+            case ".bilibili_cookie":
             case "cookie_bili.txt":
+            case "cookie_bilibili.txt":
                 return "bili_cookie";
             case "ali_access_token.txt":
             case "alipan_access_token.txt":
@@ -113,12 +155,14 @@ public final class Path {
     }
 
     private static String matchVirtual(String path) {
-        if (path == null || path.isEmpty() || VIRTUAL.isEmpty()) return null;
+        if (path == null || path.isEmpty()) return null;
+        java.util.Map<String, String> map = currentVirtual(false);
+        if (map == null || map.isEmpty()) return null;
         String norm = path.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
-        String direct = VIRTUAL.get(norm);
+        String direct = map.get(norm);
         if (direct != null) return direct;
         String name = norm.substring(norm.lastIndexOf('/') + 1);
-        return VIRTUAL.get(name);
+        return map.get(name);
     }
     private static File base(String kind) {
         Context context = Init.context();
@@ -159,10 +203,11 @@ public final class Path {
     }
     public static File create(File file) {
         if (file == null) return null;
-        File parent = file.getParentFile();
+        File mapped = redirectExternalTv(file.getAbsolutePath());
+        File parent = mapped.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
-        try { if (!file.exists()) file.createNewFile(); } catch (IOException ignored) {}
-        return file;
+        try { if (!mapped.exists()) mapped.createNewFile(); } catch (IOException ignored) {}
+        return mapped;
     }
     public static void chmod(File file) {
         if (file == null) return;
@@ -182,9 +227,11 @@ public final class Path {
     public static File copy(InputStream in, File out) {
         if (in == null || out == null) return out;
         try {
-            File parent = out.getParentFile();
+            File mapped = redirectExternalTv(out.getAbsolutePath());
+            File parent = mapped.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
-            try (InputStream src = in; FileOutputStream dst = new FileOutputStream(out)) {
+            if (mapped.exists()) mapped.setWritable(true, true);
+            try (InputStream src = in; FileOutputStream dst = new FileOutputStream(mapped)) {
                 byte[] buf = new byte[16384];
                 int n;
                 long total = 0;
@@ -194,17 +241,30 @@ public final class Path {
                     dst.write(buf, 0, n);
                 }
             }
-        } catch (IOException ignored) {}
-        return out;
+            return mapped;
+        } catch (IOException ignored) { return out; }
     }
     public static File copy(File in, File out) {
-        if (in == null || out == null || !in.isFile()) return out;
-        try { return copy(new java.io.FileInputStream(in), out); }
+        if (in == null || out == null) return out;
+        File src = in.isFile() ? in : redirectExternalTv(in.getAbsolutePath());
+        if (!src.isFile()) return out;
+        try { return copy(new java.io.FileInputStream(src), out); }
         catch (IOException ignored) { return out; }
     }
     public static byte[] readByte(File file) {
-        if (file == null || !file.isFile() || file.length() > MAX) return new byte[0];
-        try { return Files.readAllBytes(file.toPath()); } catch (IOException ignored) { return new byte[0]; }
+        if (file == null) return new byte[0];
+        String path = file.getAbsolutePath();
+        String bridged = matchBridge(path);
+        if (bridged != null) return bridged.getBytes(StandardCharsets.UTF_8);
+        File target = file.isFile() ? file : redirectExternalTv(path);
+        if (target.isFile() && target.length() <= MAX) {
+            try {
+                byte[] bytes = Files.readAllBytes(target.toPath());
+                if (bytes.length > 0) return bytes;
+            } catch (IOException ignored) {}
+        }
+        String seeded = matchVirtual(path);
+        return seeded != null ? seeded.getBytes(StandardCharsets.UTF_8) : new byte[0];
     }
     public static String read(InputStream in) {
         if (in == null) return "";
@@ -226,6 +286,7 @@ public final class Path {
             File mapped = redirectExternalTv(file.getAbsolutePath());
             File parent = mapped.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
+            if (mapped.exists()) mapped.setWritable(true, true);
             Files.write(mapped.toPath(), data);
             return mapped;
         } catch (IOException ignored) { return file; }
@@ -233,12 +294,24 @@ public final class Path {
     private static File redirectExternalTv(String path) {
         if (path == null) return null;
         String norm = path.replace('\\', '/');
-        String[] prefixes = { "/sdcard/TV/", "/storage/emulated/0/TV/", "/sdcard/tv/", "/storage/emulated/0/tv/" };
-        for (String prefix : prefixes) {
-            if (norm.startsWith(prefix) && norm.length() > prefix.length()) {
+        String lower = norm.toLowerCase(java.util.Locale.ROOT);
+        String[] tvPrefixes = { "/sdcard/tv/", "/storage/emulated/0/tv/" };
+        for (String prefix : tvPrefixes) {
+            if (lower.startsWith(prefix) && norm.length() > prefix.length()) {
                 String rel = norm.substring(prefix.length());
-                if (!rel.contains("..") && !rel.startsWith("/")) {
+                if (!rel.contains("..") && !rel.startsWith("/") && rel.indexOf('\0') < 0) {
                     File ext = new File(base("files"), "TV");
+                    mkdir(ext);
+                    return new File(ext, rel);
+                }
+            }
+        }
+        String[] extRoots = { "/sdcard/", "/storage/emulated/0/" };
+        for (String root : extRoots) {
+            if (lower.startsWith(root) && norm.length() > root.length()) {
+                String rel = norm.substring(root.length());
+                if (!rel.contains("..") && !rel.startsWith("/") && rel.indexOf('\0') < 0) {
+                    File ext = new File(base("files"), "sdcard");
                     mkdir(ext);
                     return new File(ext, rel);
                 }
@@ -247,10 +320,12 @@ public final class Path {
         return new File(path);
     }
     public static File mkdir(File file) {
-        if (file != null && !file.exists()) file.mkdirs();
-        return file;
+        if (file == null) return null;
+        File mapped = redirectExternalTv(file.getAbsolutePath());
+        if (!mapped.exists()) mapped.mkdirs();
+        return mapped;
     }
-    public static File mkdir(String path) { return mkdir(new File(path)); }
+    public static File mkdir(String path) { return path == null ? null : mkdir(new File(path)); }
     private static String localPath(String path) {
         if (path == null) return null;
         if (path.regionMatches(true, 0, "file://", 0, 7)) {
@@ -282,6 +357,17 @@ public final class Path {
             String resolved = localPath(path);
             File file = new File(resolved);
             if (!file.isFile()) file = redirectExternalTv(resolved);
+            if (!file.isFile() && resolved != null) {
+                String name = new File(resolved).getName();
+                if (!name.isEmpty() && name.indexOf('/') < 0 && name.indexOf('\\') < 0) {
+                    File tvFallback = new File(new File(base("files"), "TV"), name);
+                    if (tvFallback.isFile()) file = tvFallback;
+                    else {
+                        File rootFallback = new File(base("files"), name);
+                        if (rootFallback.isFile()) file = rootFallback;
+                    }
+                }
+            }
             if (file.isFile() && file.length() <= MAX) {
                 String disk = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
                 if (!disk.trim().isEmpty()) return disk;
@@ -298,9 +384,9 @@ public final class Path {
         String safe = content == null ? "" : content;
         String norm = path.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
         String name = norm.substring(norm.lastIndexOf('/') + 1);
+        java.util.Map<String, String> vmap = currentVirtual(safe.length() > 0 && safe.length() <= 32768);
         if (safe.isEmpty()) {
-            VIRTUAL.remove(norm);
-            VIRTUAL.remove(name);
+            if (vmap != null) { vmap.remove(norm); vmap.remove(name); }
             try {
                 File file = redirectExternalTv(path);
                 if (file.exists()) { file.setWritable(true, true); file.delete(); }
@@ -309,13 +395,14 @@ public final class Path {
                 return file;
             } catch (Exception ignored) { return null; }
         }
-        if (safe.length() <= 32768) {
-            if (VIRTUAL.size() < 64 || VIRTUAL.containsKey(name)) VIRTUAL.put(name, safe);
+        if (safe.length() <= 32768 && vmap != null) {
+            if (vmap.size() < 64 || vmap.containsKey(name)) vmap.put(name, safe);
         }
         try {
             File file = redirectExternalTv(path);
             File parent = file.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
+            if (file.exists()) file.setWritable(true, true);
             byte[] bytes = safe.getBytes(StandardCharsets.UTF_8);
             if (bytes.length > MAX) return null;
             Files.write(file.toPath(), bytes);
@@ -326,13 +413,14 @@ public final class Path {
         if (file == null) return;
         String norm = file.getAbsolutePath().replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
         String name = norm.substring(norm.lastIndexOf('/') + 1);
-        VIRTUAL.remove(norm);
-        VIRTUAL.remove(name);
+        java.util.Map<String, String> vmap = currentVirtual(false);
+        if (vmap != null) { vmap.remove(norm); vmap.remove(name); }
         if (!file.exists()) return;
         if (file.isDirectory()) {
             File[] children = file.listFiles();
             if (children != null) for (File child : children) clear(child);
         }
+        file.setWritable(true, true);
         file.delete();
     }
     public static File download(String url) {

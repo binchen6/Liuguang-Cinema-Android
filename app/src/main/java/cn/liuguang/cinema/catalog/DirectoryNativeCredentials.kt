@@ -16,9 +16,10 @@ internal object DirectoryNativeCredentials {
     const val MAX_FILE_BYTES = 65536
     private const val MAX_NAMESPACES = 32
     private const val MAX_PREFS_PER_NS = 48
-    private const val MAX_FILES = 36
-    private val safeRelPath = Regex("""^(?:files|files/TV|files/tv|cache|cache/TV|cache/tv|ext_files|ext_files/TV|ext_files/tv|ext_cache|ext_cache/TV)(?:/[A-Za-z0-9._\u4E00-\u9FFF-]{1,64}){1,3}$""")
+    private const val MAX_FILES = 48
+    private val safeRelPath = Regex("""^(?:files|cache|ext_files(?:_[A-Za-z0-9._-]{1,32})?|ext_cache|no_backup|app_[A-Za-z0-9._-]{1,32})(?:/[A-Za-z0-9._() \u4E00-\u9FFF-]{1,64}){1,5}$""")
     private val excludedSuffix = Regex("""(?i)\.(?:so|dex|jar|png|jpe?g|webp|gif|zip|db|sqlite|tmp|part)$""")
+    private val cacheCredHint = Regex("""(?i)(?:cookie|token|ck|auth|login|session|pan|drive|quark|uc|baidu|bduss|bili|ali|115|123|tianyi|xunlei|pikpak|config)""")
     private val ucMatch = Regex("(?i)(?:^|[._-])uc(?:[._-]|$|cookie|ck|token|pan)")
     private val aliMatch = Regex("(?i)(?:^|[._-])(?:ali|alipan|aliyun|aliyundrive)(?:[._-]|$|token|cookie|ck|drive|pan)")
 
@@ -30,6 +31,9 @@ internal object DirectoryNativeCredentials {
         if (bytes.size > MAX_FILE_BYTES) return false
         return bytes.none { it == 0.toByte() }
     }
+
+    @JvmStatic fun isCredentialCacheCandidate(relPath: String): Boolean =
+        providerForFile(relPath) != null || cacheCredHint.containsMatchIn(relPath.substringAfterLast('/'))
 
     @JvmStatic fun providerForFile(relPath: String): LoginSite? {
         val name = relPath.substringAfterLast('/').lowercase()
@@ -85,8 +89,13 @@ internal object DirectoryNativeCredentials {
                 else {
                     val content = fileDelta.opt(rel) as? String ?: continue
                     val size = content.toByteArray(Charsets.UTF_8).size
-                    if (size <= MAX_FILE_BYTES && '\u0000' !in content &&
-                        (files.has(rel) || files.length() < MAX_FILES)) {
+                    if (size <= MAX_FILE_BYTES && '\u0000' !in content) {
+                        if (!files.has(rel) && files.length() >= MAX_FILES) {
+                            // Prefer evicting an older non-provider cache entry instead of dropping new credentials.
+                            val victim = files.keys().asSequence().firstOrNull { providerForFile(it) == null }
+                                ?: if (providerForFile(rel) != null) files.keys().asSequence().firstOrNull() else null
+                            if (victim != null) files.remove(victim) else continue
+                        }
                         files.put(rel, content)
                     }
                 }
@@ -94,7 +103,14 @@ internal object DirectoryNativeCredentials {
         }
         if (files.length() == 0) root.remove("files") else root.put("files", files)
 
-        val encoded = root.toString()
+        var encoded = root.toString()
+        while (encoded.length > MAX_TOTAL && files.length() > 0) {
+            val victim = files.keys().asSequence().firstOrNull { providerForFile(it) == null }
+                ?: break
+            files.remove(victim)
+            if (files.length() == 0) root.remove("files") else root.put("files", files)
+            encoded = root.toString()
+        }
         return if (encoded.length <= MAX_TOTAL) encoded else raw.ifBlank { "{}" }
     }
 

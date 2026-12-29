@@ -104,12 +104,23 @@ object LiveCodec {
         resolved
     }
     private val offset = DateTimeFormatter.ofPattern("yyyyMMddHHmmss XX")
+    private val offsetCompact = DateTimeFormatter.ofPattern("yyyyMMddHHmmssXX")
+    private val offsetColon = DateTimeFormatter.ofPattern("yyyyMMddHHmmssXXX")
     private val stamp = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
     private fun date(raw: String?): Long {
         if (raw.isNullOrBlank()) return -1
+        val text = raw.trim()
         return runCatching {
-            if (raw.length >= 19) OffsetDateTime.parse(raw.trim(), offset).toInstant().toEpochMilli()
-            else LocalDateTime.parse(raw.trim(), stamp).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            when {
+                text.endsWith("Z", true) && text.length >= 15 -> {
+                    val base = text.dropLast(1).trim()
+                    LocalDateTime.parse(base, stamp).toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+                }
+                ' ' in text && text.length >= 19 -> OffsetDateTime.parse(text, offset).toInstant().toEpochMilli()
+                text.length >= 19 && ':' in text.substring(14) -> OffsetDateTime.parse(text, offsetColon).toInstant().toEpochMilli()
+                text.length >= 19 -> OffsetDateTime.parse(text, offsetCompact).toInstant().toEpochMilli()
+                else -> LocalDateTime.parse(text, stamp).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            }
         }.getOrDefault(-1)
     }
     private data class ParsedGuide(val entries: List<Programme>, val aliases: Map<String, Set<String>>)
@@ -196,7 +207,11 @@ object LiveCodec {
                 guideCache[cacheKey]?.takeIf { it.expiresAt > now }?.let { return@withContext it.value }
             }
         }
-        val bytes = Net.read(url, limit = 16 * 1024 * 1024,publicOnly = fromPeer).bytes
+        val bytes = if (!fromPeer && LocalRepositoryStorage.isManagedFile(url)) {
+            LocalRepositoryStorage.readBytes(url, 16 * 1024 * 1024)
+        } else {
+            Net.read(url, limit = 16 * 1024 * 1024, publicOnly = fromPeer).bytes
+        }
         val raw = if (bytes.size > 2 && bytes[0] == 31.toByte() && bytes[1] == 0x8b.toByte())
             GZIPInputStream(bytes.inputStream()).use { it.bounded(32 * 1024 * 1024) } else bytes
         val built = withContext(Dispatchers.Default) { guideIndex(String(raw, Charsets.UTF_8)) }

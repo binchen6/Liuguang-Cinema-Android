@@ -12,8 +12,8 @@ android {
         applicationId = 'cn.liuguang.cinema'
         minSdk = 26
         targetSdk = 37
-        versionCode = 30204
-        versionName = '3.2.4'
+        versionCode = 30205
+        versionName = '3.2.5'
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86_64' }
         resourceConfigurations += ['zh', 'zh-rCN', 'zh-rTW', 'zh-rHK', 'en']
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'

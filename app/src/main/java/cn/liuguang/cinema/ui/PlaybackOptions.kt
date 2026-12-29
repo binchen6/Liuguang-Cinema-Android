@@ -439,7 +439,7 @@ internal object QualityMenu {
                         }
                     }
                 } else if (item.audio) {
-                val episodes = item.film.lines[line].episodes
+                val episodes = item.film.lines.getOrNull(line)?.episodes.orEmpty()
                 if (episodes.size > 16) item {
                     OutlinedTextField(term, { term = it }, Modifier.fillMaxWidth(), label = { Text("搜索集名或编号") }, singleLine = true)
                 }
