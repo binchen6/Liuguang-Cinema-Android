@@ -411,7 +411,7 @@ class Vault(context: Context) {
             driveRevision.value++
         }
         if (changed && (name == "bili.session" || accountAccessChanged || name == "private" ||
-            name == SiteAccounts.KEY || name.startsWith("local.siteOriginal.") || name.startsWith("local.repoNativeCreds.v1."))) {
+            name == SiteAccounts.KEY || name.startsWith("local.siteOriginal."))) {
             siteAccountRevision.value++
         }
         if (changed) when (name) {

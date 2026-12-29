@@ -286,6 +286,8 @@ class DirectoryHost internal constructor(private val context: Context, private v
         query.remove("_storage")
         query.remove("_writeOptions")
         val canEdit = gesture && (operation == "action" || intentWindow?.local == true && operation in setOf("detail","player"))
+        val interactiveWrite = canEdit || windowed
+        val allowMemoInvalidate = operation !in setOf("home", "category", "search")
         val captureNativeCreds = native && !privateMode
         query.put("_singleAttempt",once)
         val settings = if (!native || privateMode) null else
@@ -344,7 +346,8 @@ class DirectoryHost internal constructor(private val context: Context, private v
                         exchange(remote,token,file,input,window,site.name,site.source,mapped, if (windowed)
                             cn.liuguang.cinema.ui.SpiderActionParser.detectLoginSite(query.optString("flag")) else null,payload,
                             if (native && payload != null) currentCoroutineContext()[ProxyStream] else null,settings,
-                            once, onWindow = { windowOffered = true }) {
+                            once, interactiveWrite = interactiveWrite, allowMemoInvalidate = allowMemoInvalidate,
+                            onWindow = { windowOffered = true }) {
                             committedInCall = true
                             // Preserve the writer's native playback proxy and interactive multi-step QR session.
                             // Readers initialized before a settings action must reread even in another account scope.
@@ -472,6 +475,8 @@ class DirectoryHost internal constructor(private val context: Context, private v
     internal class DirectoryLoginCommitted : CancellationException("站点授权已保存")
 
     private suspend fun exchange(remote: IDirectory, session: String, file: File, query: String, window: String, caption: String, siteSource: String, mapped: SiteCookieCall?, provider: LoginSite?,payload: ((ByteArray) -> Unit)?, relay: ProxyStream?, settings: DirectorySettings?, action: Boolean,
+                                 interactiveWrite: Boolean = false,
+                                 allowMemoInvalidate: Boolean = true,
                                  onWindow: () -> Unit = {},
                                  committed: () -> Unit): String {
         val job = SupervisorJob(currentCoroutineContext()[Job])
@@ -662,13 +667,19 @@ class DirectoryHost internal constructor(private val context: Context, private v
                 completed = true
                 currentCoroutineContext().ensureActive()
                 if (!raw.startsWith("!directory/") || raw == DirectoryDetailResult.CLOSED || offered.get()) {
-                    pendingSettings.get()?.let { changes -> if (settings?.save(changes) == true) committed() }
+                    pendingSettings.get()?.let { changes ->
+                        if (settings?.save(changes) == true && (allowMemoInvalidate || offered.get())) committed()
+                    }
                 }
-                pendingNativeCreds.get()?.let { changes ->
-                    if (!store.flag("private") && settings != null &&
-                        DirectoryNativeCredentials.save(store, siteSource, changes)) {
-                        store.flush(DirectoryNativeCredentials.vaultKey(siteSource))
-                        committed()
+                pendingNativeCreds.get()?.let { rawChanges ->
+                    if (!store.flag("private") && settings != null) {
+                        val interactiveCommit = interactiveWrite || offered.get()
+                        val changes = if (interactiveCommit) rawChanges
+                        else DirectoryNativeCredentials.filterCredentialsOnly(rawChanges)
+                        if (changes != null && DirectoryNativeCredentials.save(store, siteSource, changes)) {
+                            store.flush(DirectoryNativeCredentials.vaultKey(siteSource))
+                            if (interactiveCommit && (allowMemoInvalidate || offered.get())) committed()
+                        }
                     }
                 }
                 mapped?.finish()

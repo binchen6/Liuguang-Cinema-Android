@@ -20,6 +20,7 @@ internal object DirectoryNativeCredentials {
     private val safeRelPath = Regex("""^(?:files|cache|ext_files(?:_[A-Za-z0-9._-]{1,32})?|ext_cache|no_backup|app_[A-Za-z0-9._-]{1,32})(?:/[A-Za-z0-9._() \u4E00-\u9FFF-]{1,64}){1,5}$""")
     private val excludedSuffix = Regex("""(?i)\.(?:so|dex|jar|png|jpe?g|webp|gif|zip|db|sqlite|tmp|part)$""")
     private val cacheCredHint = Regex("""(?i)(?:cookie|token|ck|auth|login|session|pan|drive|quark|uc|baidu|bduss|bili|ali|115|123|tianyi|xunlei|pikpak|config)""")
+    private val credPrefHint = Regex("""(?i)(?:cookie|token|auth|login|session|sessdata|bduss|__puus|__pus|quark|baidu|bili|alipan|aliyun|aliyundrive|pikpak|tianyi|xunlei|uc_|(?:uc|bd|ali|pan)ck|(?:^|[._-])(?:ck|uc|bd|ali|pan|115|123)(?:$|[._-]))""")
     private val ucMatch = Regex("(?i)(?:^|[._-])uc(?:[._-]|$|cookie|ck|token|pan)")
     private val aliMatch = Regex("(?i)(?:^|[._-])(?:ali|alipan|aliyun|aliyundrive)(?:[._-]|$|token|cookie|ck|drive|pan)")
 
@@ -34,6 +35,55 @@ internal object DirectoryNativeCredentials {
 
     @JvmStatic fun isCredentialCacheCandidate(relPath: String): Boolean =
         providerForFile(relPath) != null || cacheCredHint.containsMatchIn(relPath.substringAfterLast('/'))
+
+    /** Filters a staged delta captured during a non-interactive read-only call
+     * so internal timestamps/caches never get persisted while real auth writes survive. */
+    @JvmStatic fun filterCredentialsOnly(deltaRaw: String): String? {
+        if (deltaRaw.isBlank() || deltaRaw.length > MAX_TOTAL) return null
+        val delta = runCatching { JSONObject(deltaRaw) }.getOrNull() ?: return null
+        val out = JSONObject()
+
+        val prefsOut = JSONObject()
+        delta.optJSONObject("prefs")?.let { prefDelta ->
+            for (ns in prefDelta.keys()) {
+                if (ns.length !in 1..256 || ns.any(Char::isISOControl)) continue
+                val row = prefDelta.optJSONArray(ns) ?: continue
+                if (row.length() != 2 || row.opt(0) !is Boolean) continue
+                val changes = row.optJSONObject(1) ?: continue
+                val filtered = JSONObject()
+                for (key in changes.keys()) {
+                    if (key.length !in 1..256 || key.any(Char::isISOControl)) continue
+                    if (changes.isNull(key)) continue
+                    val value = changes.opt(key) as? String ?: continue
+                    if (value.isBlank() || value.length > MAX_PREF_VALUE) continue
+                    if (SiteAccounts.preferenceKey(ns, key) != null || credPrefHint.containsMatchIn(key)) {
+                        filtered.put(key, value)
+                    }
+                }
+                if (filtered.length() > 0) {
+                    prefsOut.put(ns, JSONArray().put(false).put(filtered))
+                }
+            }
+        }
+        if (prefsOut.length() > 0) out.put("prefs", prefsOut)
+
+        val filesOut = JSONObject()
+        delta.optJSONObject("files")?.let { fileDelta ->
+            for (rel in fileDelta.keys()) {
+                if (!isEligibleFile(rel, null) || !isCredentialCacheCandidate(rel)) continue
+                if (fileDelta.isNull(rel)) continue
+                val content = fileDelta.opt(rel) as? String ?: continue
+                if (content.isBlank() || '\u0000' in content) continue
+                if (content.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES) {
+                    filesOut.put(rel, content)
+                }
+            }
+        }
+        if (filesOut.length() > 0) out.put("files", filesOut)
+
+        if (out.length() == 0) return null
+        return out.toString()
+    }
 
     @JvmStatic fun providerForFile(relPath: String): LoginSite? {
         val name = relPath.substringAfterLast('/').lowercase()

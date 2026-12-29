@@ -9,7 +9,7 @@
 ## 仓库级统一网盘鉴权与原站防反复扫码
 
 - 解决仓库设置项未显示已登录状态与原站点实现反复扫码问题：`DirectoryTransport.openNative()` 在保持隔离传输严格边界的同时允许已缓存原生组件携带站点头/Cookie 并将 `Referer`/`Origin` 放宽至同站点 eTLD+1；`SiteAccounts` 缩短键长下限至 4 字符（支持 `ucck`/`bdck`）、补充 `.bilibili_cookie`/`uc_token` 等别名、`repoStatus()` 检测原仓库实现与摘要漂移、`bindings()` 保留 `SiteAccess.CHANGED` 行以确保切号后向 `SiteCookieCall` 返回空串而非 `"-"`。
-- `SiteCookiePolicy.clean()` 保留 `success`/`ok`/`netdisk_name`/`baidu_name`/`vip_type`/`is_vip`/`avatar_url` 等身份字段并将写入上限提高至 `8192`；`DirectoryNativeCredentials` 扩展扫描深度至 5 层、覆盖 `no_backup`/`ext_files_*` 与过滤后的 `cache/` 凭据文件并在上限淘汰时优先保留服务商凭据文件；`DirectoryHost` 与 `DirectoryService` 解耦原生凭据采集与设置写入、修复 `dismissed` 死代码及 `committedInCall` 检查；`Vault` 同账号阿里令牌续期不再递增 `siteAccountRevision` 误伤播放与搜索。
+- `SiteCookiePolicy.clean()` 保留 `success`/`ok`/`netdisk_name`/`baidu_name`/`vip_type`/`is_vip`/`avatar_url` 等身份字段并将写入上限提高至 `8192`；`DirectoryNativeCredentials` 扩展扫描深度至 5 层、覆盖 `no_backup`/`ext_files_*` 与过滤后的 `cache/` 凭据文件并在上限淘汰时优先保留服务商凭据文件；`DirectoryHost` 与 `DirectoryService` 解耦原生凭据采集与设置写入、修复 `dismissed` 死代码及 `committedInCall` 检查；非交互只读调用（`home`/`category`/`search`）通过 `filterCredentialsOnly` 仅保留明确凭据键与候选凭据文件并禁止触发 `CatalogMemo` 失效，`Vault` 同账号阿里令牌续期及 `local.repoNativeCreds.v1.*` 写入不再递增 `siteAccountRevision`，彻底消除只读浏览误报「站点设置已更新」或「账号或授权已变化」。
 - UI 交互升级：授权弹窗新增「应用统一授权 / 原仓库实现」模式徽章、仓库卡片汇总复用状态、`CinemaModel.back()` 补齐弹窗退出、切到设置目录并在授权/凭据变更时自动刷新；修复 `ShareSheet`、`Cloud`、`AuthorizationPage`、`FolderPage`、`PlayerScreen`、`QrImage` 与 `SpiderAction` 若干状态与焦点缺陷。
 
 ## 深度代码审查修复与 R8 规则完善

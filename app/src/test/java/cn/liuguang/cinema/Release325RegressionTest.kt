@@ -155,4 +155,44 @@ class Release325RegressionTest {
         assertEquals(660.dp, fold.start)
         assertNull(SiteAccounts.preferenceKey("pan", "abc"))
     }
+
+    @Test fun nativeCredentialsFilterCredentialsOnlyDropsNoiseAndKeepsAuth() {
+        val delta = JSONObject()
+            .put("prefs", JSONObject().put("cfg", JSONArray().put(true).put(
+                JSONObject()
+                    .put("last_check", "1700000000")
+                    .put("ucck", "uc=1")
+                    .put("bdck", "bd=1")
+                    .put("quark_cookie", "qk=1")
+                    .put("ali_token", "at=1")
+            )))
+            .put("files", JSONObject()
+                .put("files/cache_ts.txt", "12345")
+                .put("files/quark_cookie.txt", "qk=file")
+                .put("files/.bilibili_cookie", "SESSDATA=abc")
+            )
+            .toString()
+        val filteredRaw = DirectoryNativeCredentials.filterCredentialsOnly(delta)
+        assertNotNull(filteredRaw)
+        val filtered = JSONObject(filteredRaw!!)
+        val prefRow = filtered.getJSONObject("prefs").getJSONArray("cfg")
+        assertFalse("clear flag must be ignored on read-only capture", prefRow.getBoolean(0))
+        val prefVals = prefRow.getJSONObject(1)
+        assertFalse(prefVals.has("last_check"))
+        assertEquals("uc=1", prefVals.getString("ucck"))
+        assertEquals("bd=1", prefVals.getString("bdck"))
+        assertEquals("qk=1", prefVals.getString("quark_cookie"))
+        assertEquals("at=1", prefVals.getString("ali_token"))
+
+        val files = filtered.getJSONObject("files")
+        assertFalse(files.has("files/cache_ts.txt"))
+        assertEquals("qk=file", files.getString("files/quark_cookie.txt"))
+        assertEquals("SESSDATA=abc", files.getString("files/.bilibili_cookie"))
+
+        val noiseOnly = JSONObject()
+            .put("prefs", JSONObject().put("cfg", JSONArray().put(true).put(JSONObject().put("last_check", "123"))))
+            .put("files", JSONObject().put("files/cache_ts.txt", "12345"))
+            .toString()
+        assertNull(DirectoryNativeCredentials.filterCredentialsOnly(noiseOnly))
+    }
 }
