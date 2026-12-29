@@ -354,6 +354,7 @@ class Vault(context: Context) {
     }
     @Synchronized internal fun signOutBili() {
         SiteAccounts.signedOut(this)
+        cn.liuguang.cinema.catalog.DirectoryNativeCredentials.clearProviderAllRepos(this, LoginSite.BILI)
         replaceBili(BiliVaultRecord())
     }
     @Synchronized internal fun replaceBili(value: BiliVaultRecord) {

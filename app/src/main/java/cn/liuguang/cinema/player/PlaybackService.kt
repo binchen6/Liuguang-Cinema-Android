@@ -416,11 +416,17 @@ class PlaybackService : MediaSessionService() {
     internal val davReadAhead get() = if (current?.davRoot.isNullOrEmpty()) ""
         else cloudProxy?.davReadAhead()?.ifEmpty { null } ?: "直接读取"
 
+    internal fun togglePlayback() {
+        if (owned == null || current == null) return
+        if (ended) { seekFromUser(0); player.play() }
+        else if (player.playWhenReady) player.pause() else player.play()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!::session.isInitialized) { stopSelf(); return START_NOT_STICKY }
         when (intent?.action) {
             "island_toggle" -> if (owned != null && current != null) {
-                if (player.isPlaying) player.pause() else player.play()
+                togglePlayback()
                 return START_NOT_STICKY
             }
             "island_next" -> if (owned != null && canAdvance(1)) {
@@ -1112,14 +1118,19 @@ class PlaybackService : MediaSessionService() {
             CloudSettings.read(store),
             CloudPlayback.isCloud(store, item))
         // A previous EXO graph must never carry over from SDR to HDR or another title.
-        if (options == effective && plan == nextPlan && (ijk != null) == (effective.engine == "ijk") &&
-            (ijk != null || !effective.clarity && !effective.restoreColor)) return
+        if (options.copy(ratio = effective.ratio) == effective && plan == nextPlan &&
+            (ijk != null) == (effective.engine == "ijk") &&
+            (ijk != null || !effective.clarity && !effective.restoreColor)) {
+            if (options != effective) options = effective
+            return
+        }
         val previous = player
         val level = previous.volume
         previous.removeListener(listener)
         previous.stop()
         options = effective
         plan = nextPlan
+        if (options.engine == "ijk") captions.stop()
         val replacement = if (options.engine == "ijk") IjkEngine(this).also { bandwidth = null; loadPolicy = null; picture = null } else buildExo()
         replacement.volume = level
         owned = replacement
@@ -1364,10 +1375,19 @@ class PlaybackService : MediaSessionService() {
         return true
     }
 
+    internal fun setRatio(ratio: Int) {
+        val next = ratio.coerceIn(0, 3)
+        if (options.ratio != next) options = options.copy(ratio = next)
+    }
+
     fun applyOptions() {
         val item = current ?: return
         val next = PlaybackOptions.read(store)
         if (closing) return
+        if (next == options.copy(ratio = next.ratio)) {
+            options = next
+            return
+        }
         if (next == options.copy(decoder=next.decoder,rendering=next.rendering) ||
             next == options.copy(clarity=next.clarity)) updateVideo(item,next)
         else reopen(item)
@@ -1495,6 +1515,9 @@ class PlaybackService : MediaSessionService() {
              recovering: Boolean = false, playNow: Boolean = true, replacingVideo: Boolean = false) {
         if (closing || !force && current == item && player.mediaItemCount > 0) return
         if (!accessCurrent(item)) {
+            buffering = false
+            waitingSince = 0
+            explanation = ""
             failure = when {
                 item.driveMedia != null -> "网盘账号已变化，请重新选择文件"
                 item.siteMedia != null -> "站点账号授权已变化，请重新选择本集"

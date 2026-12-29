@@ -44,7 +44,13 @@ class DirectoryHost internal constructor(private val context: Context, private v
     private val checking = java.util.WeakHashMap<DirectoryRequest,MutableSet<File>>()
     private val approvedFiles = java.util.concurrent.ConcurrentHashMap<String,File>()
     private val verifiedFiles = java.util.concurrent.ConcurrentHashMap<String,VerifiedStamp>()
-    private val verifiedScripts = java.util.concurrent.ConcurrentHashMap<String,ByteArray>()
+    private val verifiedScriptsLock = Any()
+    private val verifiedScripts = object : LinkedHashMap<String,ByteArray>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 24
+    }
+    private fun getVerifiedScript(key: String): ByteArray? = synchronized(verifiedScriptsLock) { verifiedScripts[key] }
+    private fun putVerifiedScript(key: String, data: ByteArray) = synchronized(verifiedScriptsLock) { verifiedScripts[key] = data }
+    private fun removeVerifiedScript(key: String) = synchronized(verifiedScriptsLock) { verifiedScripts.remove(key) }
     private fun approved(site: Site): File? {
         val hash = store.string(grant(site))
         if (!Regex("[0-9a-f]{64}").matches(hash)) return null
@@ -96,8 +102,8 @@ class DirectoryHost internal constructor(private val context: Context, private v
                 }
                 val hasNative = if (spec != null) DirectoryLibraries.hasNativeEntries(target) else false
                 verifiedFiles[sha] = VerifiedStamp(target.length(), target.lastModified(), hasNative)
-                if (spec == null && data.size <= ScriptBundle.LIMIT && verifiedScripts.size < 24) {
-                    verifiedScripts[sha] = data
+                if (spec == null && data.size <= ScriptBundle.LIMIT) {
+                    putVerifiedScript(sha, data)
                 }
             }
             sha
@@ -112,7 +118,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
         val script = site.scriptSource
         if (stamp != null && stamp.length == file.length() && stamp.modified == file.lastModified()) {
             if (script != null) {
-                val cached = verifiedScripts[hash]
+                val cached = getVerifiedScript(hash)
                 if (cached != null) {
                     ScriptBundle.restore(script, cached)
                     return
@@ -126,7 +132,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
         if (data.sha256() != hash) throw UserProblem("组件已变化，请重新获取")
         if (script != null) {
             ScriptBundle.restore(script,data)
-            if (verifiedScripts.size < 24) verifiedScripts[hash] = data
+            if (data.size <= ScriptBundle.LIMIT) putVerifiedScript(hash, data)
         } else DirectoryPackage.parse(site.jar).verify(data)
         val hasNative = if (script == null) DirectoryLibraries.hasNativeEntries(file) else false
         verifiedFiles[hash] = VerifiedStamp(file.length(), file.lastModified(), hasNative)
@@ -157,7 +163,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
         approvedFiles.entries.removeAll { it.value !in keep }
         val keepNames = keep.mapTo(HashSet()) { it.name }
         verifiedFiles.keys.retainAll(keepNames)
-        verifiedScripts.keys.retainAll(keepNames)
+        synchronized(verifiedScriptsLock) { verifiedScripts.keys.retainAll(keepNames) }
         checking.values.forEach(keep::addAll)
         folder.listFiles()?.filter { it.isFile && it !in keep && it.name.length == 64 }?.forEach { it.delete() }
     }
@@ -338,6 +344,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                             }
                             repoAccountCleared(provider)
                         }
+                        val blockedProviders = accounts.blockedNativeProviders(site.source, repoSitesFor(site))
                         val mapped = if (bindings.isEmpty()) null else SiteCookieCall(accounts,store,bindings,
                             windowed,query.optString("op") == "player",query.optString("value"),
                             currentCoroutineContext()[SiteMediaCapture],
@@ -347,6 +354,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                             cn.liuguang.cinema.ui.SpiderActionParser.detectLoginSite(query.optString("flag")) else null,payload,
                             if (native && payload != null) currentCoroutineContext()[ProxyStream] else null,settings,
                             once, interactiveWrite = interactiveWrite, allowMemoInvalidate = allowMemoInvalidate,
+                            blockedNativeProviders = blockedProviders,
                             onWindow = { windowOffered = true }) {
                             committedInCall = true
                             // Preserve the writer's native playback proxy and interactive multi-step QR session.
@@ -449,7 +457,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
 
     private suspend fun checked(file: File, site: Site): ByteArray {
         if (store.string(grant(site)) != file.name) throw UserProblem("此目录组件尚未授权")
-        val cached = verifiedScripts[file.name]
+        val cached = getVerifiedScript(file.name)
         val stamp = verifiedFiles[file.name]
         if (cached != null && stamp != null && file.isFile &&
             stamp.length == file.length() && stamp.modified == file.lastModified()) {
@@ -460,13 +468,13 @@ class DirectoryHost internal constructor(private val context: Context, private v
             if (data == null || data.sha256() != file.name) {
                 approvedFiles.remove(file.name)
                 verifiedFiles.remove(file.name)
-                verifiedScripts.remove(file.name)
+                removeVerifiedScript(file.name)
                 if (store.string(grant(site)) == file.name) revoke(site)
                 throw UserProblem("目录组件已改变，请重新核对")
             }
             if (store.string(grant(site)) != file.name) throw UserProblem("此目录组件尚未授权")
             verifiedFiles[file.name] = VerifiedStamp(file.length(), file.lastModified(), false)
-            if (data.size <= ScriptBundle.LIMIT && verifiedScripts.size < 24) verifiedScripts[file.name] = data
+            if (data.size <= ScriptBundle.LIMIT) putVerifiedScript(file.name, data)
             data
         }
     }
@@ -477,6 +485,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
     private suspend fun exchange(remote: IDirectory, session: String, file: File, query: String, window: String, caption: String, siteSource: String, mapped: SiteCookieCall?, provider: LoginSite?,payload: ((ByteArray) -> Unit)?, relay: ProxyStream?, settings: DirectorySettings?, action: Boolean,
                                  interactiveWrite: Boolean = false,
                                  allowMemoInvalidate: Boolean = true,
+                                 blockedNativeProviders: Set<LoginSite> = emptySet(),
                                  onWindow: () -> Unit = {},
                                  committed: () -> Unit): String {
         val job = SupervisorJob(currentCoroutineContext()[Job])
@@ -515,7 +524,8 @@ class DirectoryHost internal constructor(private val context: Context, private v
                         changes.length <= DirectoryOptions.LIMIT && pendingSettings.compareAndSet(null,changes)
                 override fun readNativeCredentials(): String {
                     if (!job.isActive || settings == null || dismissed.get()) return "{}"
-                    return DirectoryNativeCredentials.read(store, siteSource)
+                    val raw = DirectoryNativeCredentials.read(store, siteSource)
+                    return DirectoryNativeCredentials.filterOutProviders(raw, blockedNativeProviders)
                 }
                 override fun stageNativeCredentials(changes: String): Boolean {
                     if (settings == null || !job.isActive || changes.length > DirectoryNativeCredentials.MAX_TOTAL)

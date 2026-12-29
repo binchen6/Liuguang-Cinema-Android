@@ -218,6 +218,12 @@ object CatalogCodec {
     private fun parsePage(raw: String,hash: String,page: Int,base: String,fallbackId: String,keepTitles: Boolean,
                           localUz: Boolean = false,category: String = "",search: Boolean = false): CatalogPage {
         val text=unwrap(raw)
+        if (text.isBlank()) throw UserProblem("站点未返回内容，请重试或更换站点")
+        val head = text.take(256).lowercase()
+        if (head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head") ||
+            head.startsWith("<body") || head.startsWith("<script")) {
+            throw UserProblem("站点返回了网页页面而非片单数据，可能需要验证或更换站点")
+        }
         val doc=when {
             text.startsWith("<") -> parseXml(text)
             text.startsWith("[") -> JSONObject().put("list", JSONArray(RepositoryInput.normalizeJson(text)))

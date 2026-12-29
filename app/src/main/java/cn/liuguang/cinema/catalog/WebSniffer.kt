@@ -75,9 +75,23 @@ object WebSniffer {
     private fun String.toHttpUrlHost(): Boolean = startsWith("www.") || contains('.')
 
     private val safeSniffHeaderNames = setOf("referer", "origin", "user-agent", "accept")
-    private fun compileLinearRegex(pattern: String): com.google.re2j.Pattern? =
-        if (pattern.length !in 1..512) null
-        else runCatching { com.google.re2j.Pattern.compile(pattern, com.google.re2j.Pattern.CASE_INSENSITIVE) }.getOrNull()
+    private class CachedPattern(val compiled: com.google.re2j.Pattern?)
+    private val compiledPatterns = object : LinkedHashMap<String, CachedPattern>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPattern>?): Boolean = size > 128
+    }
+    private fun compileLinearRegex(pattern: String): com.google.re2j.Pattern? {
+        if (pattern.length !in 1..512) return null
+        synchronized(compiledPatterns) {
+            compiledPatterns[pattern]?.let { return it.compiled }
+        }
+        val compiled = runCatching {
+            com.google.re2j.Pattern.compile(pattern, com.google.re2j.Pattern.CASE_INSENSITIVE)
+        }.getOrNull()
+        synchronized(compiledPatterns) {
+            compiledPatterns[pattern] = CachedPattern(compiled)
+        }
+        return compiled
+    }
     private fun SniffRule.applies(host: String) = hosts.isEmpty() || hosts.any { hostMatches(host,it) }
     private fun List<String>.matchesUrl(url: String) = any { pattern ->
         compileLinearRegex(pattern)?.matcher(url)?.find() == true

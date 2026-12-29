@@ -46,7 +46,10 @@ import kotlinx.coroutines.*
         var saving by remember { mutableStateOf(false) }
         var failure by remember { mutableStateOf("") }
         var retry by remember { mutableStateOf<SpiderActionRequest?>(null) }
-        var preferDirectReuse by remember { mutableStateOf(true) }
+        var preferDirectReuse by remember(selected, site.source) {
+            val currentState = selected?.let { accounts.repoStatus(site.source, repoSites, it) }
+            mutableStateOf(currentState != SiteAccess.LINKED)
+        }
         val authScope = rememberCoroutineScope()
         val login = selected
         fun closeAll() {
@@ -145,11 +148,52 @@ import kotlinx.coroutines.*
                 val services = LoginSite.entries.filter { !site.script || SiteAccounts.canDelegateScript(site,it) }
                 val anyOriginal = services.any { accounts.isUsingOriginalImpl(site.source,it) }
                 val anyGranted = services.any { accounts.repoStatus(site.source,repoSites,it) in setOf(SiteAccess.SHARED,SiteAccess.LINKED) }
+                val pendingSignedIn = services.filter { svc ->
+                    accounts.label(svc).isNotEmpty() &&
+                        (accounts.isUsingOriginalImpl(site.source, svc) ||
+                            accounts.repoStatus(site.source, repoSites, svc) !in setOf(SiteAccess.SHARED, SiteAccess.LINKED))
+                }
                 Text(if (anyOriginal) "当前模式：原仓库实现（可切换为统一授权）"
                     else if (anyGranted) "当前模式：应用统一授权（已对当前仓库复用）"
                     else "当前模式：应用统一授权",
                     style=typography.labelMedium,
                     color=if (anyOriginal) palette.tertiary else palette.primary)
+                if (pendingSignedIn.isNotEmpty()) {
+                    Action(
+                        if (pendingSignedIn.size == 1) "一键复用 ${pendingSignedIn.single().label} 到当前仓库"
+                        else "一键复用全部已登录账号（${pendingSignedIn.size} 项）",
+                        Icons.Outlined.DoneAll, primary = true, enabled = !saving,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (saving) return@Action
+                        saving = true
+                        failure = ""
+                        authScope.launch {
+                            try {
+                                val targetRepo = repo ?: Repository(site.source, repoName, org.json.JSONObject(), repoSites, emptyList())
+                                var granted = 0
+                                withContext(Dispatchers.IO) {
+                                    for (svc in pendingSignedIn) {
+                                        val expectedLogin = synchronized(model.store) { model.store.loginRevision(svc) }
+                                        val expectedAccess = synchronized(model.store) { model.store.siteAccountRevision.value }
+                                        model.catalog.grantRepositoryAccount(
+                                            targetRepo, svc,
+                                            shared = repoSites.any { !it.script },
+                                            expected = expectedLogin, expectedAccess = expectedAccess
+                                        )
+                                        granted++
+                                    }
+                                    model.store.flush(SiteAccounts.KEY)
+                                }
+                                model.alert("已为当前仓库复用 $granted 项已登录账号")
+                                applied(true)
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: UserProblem) { failure = e.forUser() }
+                            catch (_: Exception) { failure = "批量授权失败，请逐项核对后重试" }
+                            finally { saving = false }
+                        }
+                    }
+                }
                 val blocked = retry
                 if (blocked != null && model.spiderAction === blocked)
                     Action("重试原线路",Icons.Outlined.PlayCircle,primary=true,modifier=Modifier.fillMaxWidth()) {

@@ -152,7 +152,7 @@ internal class CloudRangeProxy {
                 expected != null && response.header(key)?.let { it != expected } == true
             if (size != null && total != null && size != total ||
                 changed("ETag",etag) || changed("Last-Modified",modified) ||
-                response.code == 200 && validator != null &&
+                validator != null && (response.code == 200 || response.code == 206) &&
                 response.header(if (strongTag != null) "ETag" else "Last-Modified") != validator)
                 throw ProtocolException("The cloud object changed")
         }

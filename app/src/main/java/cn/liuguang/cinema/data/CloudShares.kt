@@ -43,7 +43,12 @@ internal class CloudShare private constructor(val provider: Provider, val id: St
             val id = when {
                 type == Provider.BAIDU && path == listOf("share","init") -> {
                     val short = url.queryParameter("surl")?.takeIf { it.matches(cloudId) } ?: return null
-                    if (short.startsWith("1")) short else "1$short"
+                    when {
+                        short.length == 22 -> "1$short"
+                        short.length == 23 && short.startsWith("1") -> short
+                        short.startsWith("1") -> short
+                        else -> "1$short"
+                    }
                 }
                 path.size == 2 && path.first() == "s" -> path[1]
                 type == Provider.ALI && path.size == 4 && path[0] == "s" && path[2] == "folder" -> path[1]

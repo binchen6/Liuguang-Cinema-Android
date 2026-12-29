@@ -185,7 +185,16 @@ data class Account(val type: Provider, val name: String, val url: String = "", v
                 if (type == Provider.ALI) AliSpaces.saved(row) else null)
         })
         fun save(store: Vault, accounts: List<Account>) = synchronized(store) {
+            val before = read(store)
+            val remainingProviders = accounts.mapTo(mutableSetOf()) { it.type }
             SiteAccounts.signedOut(store,accounts)
+            for (old in before) {
+                if (old.type !in remainingProviders) {
+                    LoginSite.of(old.type)?.let { login ->
+                        cn.liuguang.cinema.catalog.DirectoryNativeCredentials.clearProviderAllRepos(store, login)
+                    }
+                }
+            }
             store.put("accounts", JSONArray(accounts.map { it.json() }))
         }
     }
@@ -256,11 +265,17 @@ internal object CloudSettings {
     const val THREADS = "cloud.threads"
     const val CHUNK = "cloud.chunkMb"
     const val PANSOO_KEY = "cloud.panSoo.apiKey"
+    const val AUTO_TRANSFER = "cloud.autoTransfer"
     const val DEFAULT_ACCEL = true
     const val DEFAULT_THREADS = 3
     const val DEFAULT_CHUNK = 2
     const val MAX_THREADS = 12
     const val MAX_CHUNK_MB = 16
+
+    fun autoTransfer(store: Vault): Boolean = !store.flag("private") && store.flag(AUTO_TRANSFER, false)
+    fun setAutoTransfer(store: Vault, enabled: Boolean) {
+        if (!store.flag("private")) store.put(AUTO_TRANSFER, enabled)
+    }
 
     // Derive the visible choice from the existing pair. Upgrades and settings
     // synchronized from another device never overwrite a custom combination.
@@ -322,8 +337,15 @@ internal object CloudCredentials {
         it.secret.isNotBlank() || it.refreshToken.isNotBlank()
     } == true
     fun replace(store: Vault, account: Account): Account = synchronized(store) {
-        val merged = Account.upsert(Account.read(store),account)
+        val existing = Account.read(store)
+        val priorSame = existing.firstOrNull { it.sameIdentityAs(account) }
+        val merged = Account.upsert(existing,account)
         val updated = merged.first { it.sameIdentityAs(account) }
+        if (priorSame != null) {
+            LoginSite.of(updated.type)?.let { login ->
+                SiteAccounts.migrateOwner(store, login, priorSame, updated)
+            }
+        }
         Account.save(store,merged)
         select(store,updated)
         updated

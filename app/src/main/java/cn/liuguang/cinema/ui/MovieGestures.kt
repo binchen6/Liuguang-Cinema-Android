@@ -57,11 +57,11 @@ internal class MovieTaps(private val minMs: Long, private val maxMs: Long, priva
                     if (state.controls) state.controls = false else state.touch()
                 } else when {
                     point.x < size.width/3 && !item.live -> {
-                        state.seek(state.pos-state.step)
+                        state.seek(player.currentPosition.coerceAtLeast(0L)-state.step)
                         state.gesture = "后退 ${state.step/1000} 秒"
                     }
                     point.x > size.width*2/3 && !item.live -> {
-                        state.seek(state.pos+state.step)
+                        state.seek(player.currentPosition.coerceAtLeast(0L)+state.step)
                         state.gesture = "快进 ${state.step/1000} 秒"
                     }
                     else -> state.toggle()
@@ -82,7 +82,7 @@ internal class MovieTaps(private val minMs: Long, private val maxMs: Long, priva
                     origin = from
                     direction = 0
                     delta = Offset.Zero
-                    mark = state.pos
+                    mark = player.currentPosition.coerceAtLeast(0L)
                 },
                 onDragEnd = {
                     if (changed) state.preview?.let(state::seek)

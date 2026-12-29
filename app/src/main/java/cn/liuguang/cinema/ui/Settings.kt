@@ -102,6 +102,11 @@ internal data class Preference(val page: Screen, val icon: ImageVector, val note
     var manual by rememberSaveable { mutableStateOf(false) }
     val custom = manual || current.preset == null
     Panel {
+        Toggle("播放分享时自动允许转存",
+            "联播或切集遇到需转存的网盘分享文件时，自动保存到「流光影院」并轻提示，异常或待核对时仍会弹窗确认。",
+            CloudSettings.autoTransfer(store)) {
+            CloudSettings.setAutoTransfer(store, it)
+        }
         Toggle("启用预读加速","网盘和 WebDAV 直链可并行预读。服务器不支持分段或无法核对文件版本时，WebDAV 会顺序读取。",current.enabled) {
             store.put(CloudSettings.ACCEL,it)
         }

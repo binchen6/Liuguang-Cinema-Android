@@ -59,10 +59,17 @@ internal class CuratedDirectory(private val get: suspend (String) -> String = { 
     }
 
     private fun decode(raw: String, request: CatalogRequest): CatalogPage {
+        val cleaned = raw.trimStart('\uFEFF', ' ', '\r', '\n', '\t')
+        val lower = cleaned.take(256).lowercase(Locale.ROOT)
+        if (lower.startsWith("<!doctype html") || lower.startsWith("<html") || lower.startsWith("<head") ||
+            lower.startsWith("<body") || lower.startsWith("<script")) {
+            throw UserProblem("片单暂不可用或触发访问验证，请稍后重试")
+        }
+        val normalized = RepositoryInput.normalizeJson(cleaned)
         val rows = when (request.op) {
-            "search" -> JSONArray(raw)
-            "detail" -> JSONArray().put(JSONObject(raw).getJSONObject("subject"))
-            else -> JSONObject(raw).getJSONArray("subjects")
+            "search" -> JSONArray(normalized)
+            "detail" -> JSONArray().put(JSONObject(normalized).getJSONObject("subject"))
+            else -> JSONObject(normalized).getJSONArray("subjects")
         }
         val films = rows.objects().take(48).mapNotNull { row ->
             if (request.op == "search" && row.text("type") !in setOf("movie","tv")) return@mapNotNull null

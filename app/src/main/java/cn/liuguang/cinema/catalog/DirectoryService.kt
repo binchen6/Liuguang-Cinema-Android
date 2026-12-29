@@ -260,8 +260,33 @@ internal object DirectoryPlaceholder {
 /** Preserve real home lists, including CMS envelopes and bare arrays, before fallback. */
 internal object DirectoryHome {
     private val keys = CatalogContainers.lists
+    private val callback = Regex("""[A-Za-z_${'$'}][A-Za-z0-9_${'$'}.]{0,95}""")
+    private fun unwrapJsonp(raw: String): String {
+        val text = raw.trimStart('\uFEFF', ' ', '\r', '\n', '\t').trimEnd()
+        if (text.firstOrNull() in listOf('{', '[', '<', '/')) return text
+        val at = text.indexOf('(')
+        val end = text.trimEnd(';').trimEnd()
+        if (at in 1..96 && end.endsWith(')') && callback.matches(text.substring(0, at).trim())) {
+            val payload = end.substring(at + 1, end.lastIndex).trim()
+            if (payload.startsWith('{') && payload.endsWith('}') || payload.startsWith('[') && payload.endsWith(']'))
+                return payload
+        }
+        return text
+    }
+    private fun isHtmlPayload(raw: String): Boolean {
+        val sample = raw.trimStart('\uFEFF', ' ', '\r', '\n', '\t').take(512).lowercase()
+        return sample.startsWith("<!doctype html") || sample.startsWith("<html") ||
+            sample.startsWith("<head") || sample.startsWith("<body") || sample.startsWith("<script")
+    }
+    private fun looksLikeChallengeHtml(raw: String): Boolean {
+        val sample = raw.take(4096).lowercase()
+        return listOf("cloudflare", "turnstile", "captcha", "verify", "安全验证", "人机验证", "请先登录", "访问受限", "cf-browser-verification")
+            .any { it in sample }
+    }
     fun document(raw: String): JSONObject {
-        val text = RepositoryInput.normalizeJson(raw.trimStart('\uFEFF',' ','\r','\n','\t'))
+        val unwrapped = unwrapJsonp(raw)
+        if (unwrapped.isEmpty()) return JSONObject()
+        val text = RepositoryInput.normalizeJson(unwrapped)
         return if (text.startsWith("[")) JSONObject().put("list",JSONArray(text))
         else CatalogContainers.expand(JSONObject(text))
     }
@@ -294,7 +319,26 @@ internal object DirectoryHome {
                 catch (_: Exception) { return raw }
             return if (page.films.isNotEmpty() || page.categories.isNotEmpty()) extra else raw
         }
-        val doc = document(raw)
+        val doc = try {
+            document(raw)
+        } catch (parseError: Throwable) {
+            if (parseError is VirtualMachineError || parseError is ThreadDeath) throw parseError
+            // When homeContent returns non-JSON (HTML/text/broken snippet), try homeVideoContent() once before failing.
+            val extra = try { fallback() }
+                catch (e: InterruptedException) { throw e }
+                catch (e: java.util.concurrent.CancellationException) { throw e }
+                catch (_: Throwable) { "" }
+            if (extra.isNotBlank() && DirectoryPlaceholder.status(extra) == null) {
+                val page = runCatching { cn.liuguang.cinema.data.CatalogCodec.parse(extra, "directory.home") }.getOrNull()
+                if (page != null && (page.films.isNotEmpty() || page.categories.isNotEmpty())) return extra
+            }
+            if (isHtmlPayload(raw)) {
+                throw DirectoryPlaceholder.Notice(
+                    if (looksLikeChallengeHtml(raw)) DirectoryFault.VERIFICATION else DirectoryFault.NETWORK
+                )
+            }
+            throw parseError
+        }
         val target = payload(doc)
         if (notice != null) {
             keys.firstOrNull { target.optJSONArray(it) != null }?.let { target.put(it,JSONArray()) }
@@ -512,7 +556,10 @@ open class DirectoryService : Service() {
                     // host can receive the error and retry.
                     if (editing) lease?.discard()
                     // Only a closed set of codes may cross the boundary, never a provider message or URL.
-                    runCatching {
+                    if (error is InterruptedException || error is java.util.concurrent.CancellationException ||
+                        Thread.currentThread().isInterrupted) {
+                        // Let the pipe close cleanly on host-initiated cancellation without emitting a false QUERY fault.
+                    } else runCatching {
                         val fault = if (error is DirectoryPlaceholder.Notice) error.status
                             else runtime?.failure(error) ?: DirectoryFault.QUERY
                         val kind = if (error is DirectoryPlaceholder.Notice) null else (error.cause ?: error).javaClass.simpleName

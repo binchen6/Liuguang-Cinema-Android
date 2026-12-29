@@ -212,7 +212,16 @@ private class Browsing(val api: ShareBrowser, val path: List<SharedItem>, val pa
                     }
                     Hint(if (cached == null) "将此文件保存在「${account.name} / 流光影院」，如有需要会新建目录。文件会占用网盘空间，播放结束后保留。"
                         else "文件已保存到所选个人网盘，可以重试播放。")
+                    var rememberAuto by remember(link, selected) { mutableStateOf(CloudSettings.autoTransfer(model.store)) }
+                    if (cached == null && !incognito) {
+                        Toggle("以后自动允许转存",
+                            "联播或切集时自动保存到「流光影院」并轻提示，可随时在网盘设置中关闭。",
+                            rememberAuto) { rememberAuto = it }
+                    }
                     Action(if (cached == null) "确认转存并播放" else "播放已转存文件",Icons.Outlined.PlayArrow,true,job == null,Modifier.fillMaxWidth()) {
+                        if (cached == null && !incognito && rememberAuto) {
+                            CloudSettings.setAutoTransfer(model.store, true)
+                        }
                         saving = cached == null
                         operation {
                             if (!currentSession()) throw UserProblem("账号已变更，请重新选择")

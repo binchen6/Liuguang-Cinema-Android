@@ -88,9 +88,10 @@ internal object DirectoryNativeCredentials {
     @JvmStatic fun providerForFile(relPath: String): LoginSite? {
         val name = relPath.substringAfterLast('/').lowercase()
         return when {
-            name.contains("quark") -> LoginSite.QUARK
-            name.contains("uc_") || name == "uc.txt" || name.startsWith("pan_uc") || name.endsWith("_uc.txt") -> LoginSite.UC
-            name.contains("baidu") || name.contains("bduss") || name.startsWith("bd_") -> LoginSite.BAIDU
+            name.contains("quark") || name.startsWith("qk_") || name == "qk.txt" -> LoginSite.QUARK
+            name.contains("uc_") || name == "uc.txt" || name == "uc_token" || name == "uc_ck" ||
+                name.startsWith("pan_uc") || name.endsWith("_uc.txt") -> LoginSite.UC
+            name.contains("baidu") || name.contains("bduss") || name.startsWith("bd_") || name == "bd.txt" -> LoginSite.BAIDU
             name.contains("bili") -> LoginSite.BILI
             name.contains("alipan") || name.contains("aliyun") || name.startsWith("ali_") || name == "ali.txt" -> LoginSite.ALI
             else -> null
@@ -298,6 +299,83 @@ internal object DirectoryNativeCredentials {
 
     fun clearRepository(store: Vault, source: String) = synchronized(store) {
         if (source.isNotBlank()) store.put(vaultKey(source), null)
+    }
+
+    /** Clears [login] native-scanned credentials across every stored repository. */
+    fun clearProviderAllRepos(store: Vault, login: LoginSite): Boolean = synchronized(store) {
+        val sources = LinkedHashSet<String>()
+        val rawKeys = LinkedHashSet<String>(store.loadedKeys("local.repoNativeCreds.v1."))
+        val repos = store.array("repos")
+        for (i in 0 until repos.length()) {
+            val origin = repos.optJSONObject(i)?.optString("origin").orEmpty()
+            if (origin.isNotBlank()) {
+                sources.add(origin)
+                rawKeys.add(vaultKey(origin))
+                if (origin.startsWith("file:")) {
+                    val localSource = "local:" + origin.removePrefix("file:")
+                    sources.add(localSource)
+                    rawKeys.add(vaultKey(localSource))
+                }
+            }
+        }
+        var changed = false
+        for (key in rawKeys) {
+            if (clearProviderByKey(store, key, login)) changed = true
+        }
+        changed
+    }
+
+    private fun clearProviderByKey(store: Vault, key: String, login: LoginSite): Boolean {
+        val raw = store.string(key)
+        if (raw.isBlank()) return false
+        val filtered = filterOutProviders(raw, setOf(login))
+        if (filtered == raw) return false
+        store.put(key, if (filtered == "{}") null else filtered)
+        return true
+    }
+
+    /** Removes prefs/files belonging to any provider in [excluded] from a stored native-creds JSON blob. */
+    fun filterOutProviders(raw: String, excluded: Set<LoginSite>): String {
+        if (raw.isBlank() || raw == "{}" || excluded.isEmpty()) return raw.ifBlank { "{}" }
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return "{}"
+        var changed = false
+        root.optJSONObject("prefs")?.let { prefs ->
+            val namespaces = prefs.keys().asSequence().toList()
+            for (ns in namespaces) {
+                val obj = prefs.optJSONObject(ns) ?: continue
+                val keys = obj.keys().asSequence().toList()
+                for (k in keys) {
+                    val mapped = SiteAccounts.preferenceKey(ns, k)?.let(SiteAccounts::alias)
+                        ?: SiteAccounts.alias(k)
+                    val hit = excluded.any { login ->
+                        mapped == login || when (login) {
+                            LoginSite.QUARK -> k.contains("quark", true)
+                            LoginSite.UC -> ucMatch.containsMatchIn(k)
+                            LoginSite.BAIDU -> k.contains("baidu", true) || k.contains("bduss", true) || k.contains("bd_ck", true) || k.contains("bd_cookie", true)
+                            LoginSite.BILI -> k.contains("bili", true) || k.equals("SESSDATA", true)
+                            LoginSite.ALI -> aliMatch.containsMatchIn(k)
+                        }
+                    }
+                    if (hit) {
+                        obj.remove(k)
+                        changed = true
+                    }
+                }
+                if (obj.length() == 0) prefs.remove(ns)
+            }
+            if (prefs.length() == 0) root.remove("prefs")
+        }
+        root.optJSONObject("files")?.let { files ->
+            val paths = files.keys().asSequence().toList()
+            for (rel in paths) {
+                if (providerForFile(rel) in excluded) {
+                    files.remove(rel)
+                    changed = true
+                }
+            }
+            if (files.length() == 0) root.remove("files")
+        }
+        return if (!changed) raw else if (root.length() == 0) "{}" else root.toString()
     }
 
     /** Thread-safe delta collector attached to an interactive or editable native request. */

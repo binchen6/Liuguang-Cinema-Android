@@ -100,6 +100,27 @@ internal class SiteAccounts(private val store: Vault) {
             }
             if (changed) store.put(KEY,entries)
         }
+        /** Preserves existing repository grants when the SAME logged-in account refreshes or
+         * rotates its cookie/token (e.g. first time userId is discovered or session rotated). */
+        fun migrateOwner(store: Vault, login: LoginSite, previous: Account, updated: Account) = synchronized(store) {
+            if (store.string(KEY).isEmpty()) return@synchronized
+            val oldOwner = identity(previous)
+            val newOwner = identity(updated)
+            if (oldOwner == newOwner) return@synchronized
+            val suffix = "." + login.name
+            val entries = store.json(KEY)
+            var changed = false
+            for (name in entries.keys()) {
+                if (!name.endsWith(suffix)) continue
+                val row = entries.optJSONObject(name) ?: continue
+                if (!row.optBoolean("off") && row.text("owner") == oldOwner) {
+                    row.put("owner", newOwner)
+                    changed = true
+                }
+            }
+            if (changed) store.put(KEY, entries)
+        }
+
         internal fun eligible(site: Site) = !site.fromPeer && site.requiresDirectory
         internal fun canShare(site: Site) = eligible(site) && site.isSpider && !site.script
         internal fun canDelegateScript(site: Site, login: LoginSite) = eligible(site) && site.script &&
@@ -305,6 +326,16 @@ internal class SiteAccounts(private val store: Vault) {
             states.any { it == SiteAccess.CHANGED } -> SiteAccess.CHANGED
             states.isNotEmpty() && states.all { it == SiteAccess.DETACHED } -> SiteAccess.DETACHED
             else -> SiteAccess.NATIVE
+        }
+    }
+
+    /** Providers explicitly detached or invalidated for this repo (when not using original impl),
+     * so stale native-scanned credentials cannot bleed back after sign-out or revocation. */
+    fun blockedNativeProviders(source: String, sites: List<Site>): Set<LoginSite> = synchronized(store) {
+        if (source.isBlank() || store.flag("private")) return@synchronized emptySet()
+        LoginSite.entries.filterTo(mutableSetOf()) { login ->
+            !isUsingOriginalImpl(source, login) &&
+                repoStatus(source, sites, login) in setOf(SiteAccess.DETACHED, SiteAccess.CHANGED)
         }
     }
 

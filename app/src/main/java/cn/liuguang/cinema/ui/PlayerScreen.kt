@@ -159,13 +159,18 @@ internal enum class Drawer(val title: String) {
     var pos by mutableLongStateOf(0)
     var duration by mutableLongStateOf(0)
     var buffered by mutableLongStateOf(0)
-    var tvTool = ""
+    var tvTool by mutableStateOf("")
+    var tvToolSeq by mutableIntStateOf(0)
+    fun focusTvTool(tool: String) {
+        tvTool = tool
+        tvToolSeq++
+    }
     var focusedTvTool = ""
     private val tvTargets = mutableMapOf<String,FocusRequester>()
     fun tvTarget(tool: String) = tvTargets.getOrPut(tool) { FocusRequester() }
     fun tvSize() {
         expanded = !expanded
-        tvTool = if (expanded) "" else "size"
+        focusTvTool(if (expanded) "" else "size")
         touch()
     }
     var railFocused by mutableStateOf(false)
@@ -190,7 +195,18 @@ internal enum class Drawer(val title: String) {
         remotePreview = value != null
     }
     var hover by mutableStateOf<Long?>(null)
-    var ratio by mutableIntStateOf(engine.options.ratio)
+    private var selectedRatio by mutableIntStateOf(engine.options.ratio)
+    var ratio: Int
+        get() = selectedRatio
+        set(value) {
+            val next = value.coerceIn(0, ratios.lastIndex)
+            if (selectedRatio != next) {
+                selectedRatio = next
+                store.put("aspect", next.toString())
+                engine.setRatio(next)
+            }
+        }
+    internal fun syncRatio(value: Int) { selectedRatio = value.coerceIn(0, ratios.lastIndex) }
     private val subtitleLoads = CommentLoads()
     val subtitle get() = model.activeCaptions?.takeIf { it.key==engine.current?.captionKey }
     var sourceTracks by mutableStateOf<List<CaptionTrack>>(emptyList())
@@ -518,8 +534,8 @@ internal enum class Drawer(val title: String) {
             activity.requestedOrientation = orientation }
     }
     LaunchedEffect(item, pip, player, engine.playing) { activity.refreshPip() }
+    LaunchedEffect(engine.options.ratio) { state.syncRatio(engine.options.ratio) }
     LaunchedEffect(item, pip, player) {
-        state.ratio = engine.options.ratio
         if (!pip && !tvControls) runCatching { focus.requestFocus() }
         state.pictureHeight = 0
         state.speed = player.playbackParameters.speed
@@ -531,7 +547,7 @@ internal enum class Drawer(val title: String) {
             state.duration = if (engine.rollingWindow) 0L else player.duration.coerceAtLeast(0)
             state.buffered = player.bufferedPosition.coerceAtLeast(0)
             if (!item.audio && !pip) state.pictureHeight = player.videoSize.height
-            delay(if (!pip && (state.controls || item.audio)) 160L else 800L)
+            delay(if (!pip && engine.playing && (state.controls || item.audio)) 160L else 800L)
         }
     }
     LaunchedEffect(engine.failure, tvControls, state.drawer, item.historyKey) {
@@ -645,12 +661,12 @@ internal enum class Drawer(val title: String) {
         if (!tvControls && remoteWindow && !locked && state.drawer == null && it.playbackRemote()) {
             remoteInput = true
             if (it.key.isConfirm() || state.controls && (it.key == Key.DirectionLeft || it.key == Key.DirectionRight || it.key == Key.DirectionUp)) {
-                state.tvTool = when {
+                state.focusTvTool(when {
                     it.key == Key.DirectionLeft -> Icons.Outlined.ClosedCaption.name
                     it.key == Key.DirectionRight && resizable -> "size"
                     it.key == Key.DirectionUp -> "rail"
                     else -> ""
-                }
+                })
                 state.touch()
                 return@onPreviewKeyEvent true
             }
@@ -738,8 +754,8 @@ internal enum class Drawer(val title: String) {
                 // A tiny seek or rendition switch shouldn't flash an indeterminate
                 // indicator over the picture. Animate controls, never the video surface.
                 var waiting by remember(player,item) { mutableStateOf(false) }
-                LaunchedEffect(engine.buffering,item,player,pip) {
-                    if (engine.buffering && !item.audio && !pip) {
+                LaunchedEffect(engine.buffering,engine.failure,item,player,pip) {
+                    if (engine.buffering && engine.failure.isEmpty() && !item.audio && !pip) {
                         delay(235)
                         waiting = true
                     } else waiting = false

@@ -246,6 +246,36 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         managingSite = null
     }
 
+    internal fun promoteSyncedRepository(repo: Repository, openAuth: Boolean = false,
+                                         preferSiteKey: String? = null, reload: Boolean = false) {
+        work {
+            try {
+                val previousKey = preferSiteKey ?: selected?.takeIf { it.source == repo.origin || it.source == repo.sites.firstOrNull()?.source }?.key
+                val promoted = catalog.promoteSyncedRepository(repo)
+                val target = previousKey?.let { key -> promoted.sites.firstOrNull { it.key == key } }
+                    ?: promoted.sites.firstOrNull { SiteAccounts.eligible(it) }
+                    ?: promoted.sites.firstOrNull()
+                if (reload && target != null) {
+                    afterCatalogChange(target)
+                    selectSite(target, explicit = true)
+                } else {
+                    afterCatalogChange(selected?.let { cur -> catalog.find(cur.hash) ?: target } ?: target)
+                }
+                alert(if (openAuth) "已转为本机仓库，可继续授权复用账号" else "已转为本机可信仓库")
+                if (openAuth && target != null) {
+                    val authSite = promoted.sites.firstOrNull { SiteAccounts.eligible(it) } ?: target
+                    if (SiteAccounts.eligible(authSite)) openUnifiedAuth(authSite)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { alert(e.forUser()) }
+        }
+    }
+
+    internal fun promoteSiteAndReload(site: Site) {
+        val repo = catalog.repositoryFor(site) ?: return alert("未找到对应仓库，请重试")
+        promoteSyncedRepository(repo, openAuth = false, preferSiteKey = site.key, reload = true)
+    }
+
     private val settingsCardTitle = Regex("查看|状态|配置|设置|管理|清除|清理|删除|解绑|退出|重置|清空")
     private val settingsCardPayload = Regex("查看|状态|清除|清理|删除|解绑|退出|重置|清空")
     private fun detectCloudLogin(site: Site, title: String, payload: String, lineName: String = "", rawUrl: String = ""): LoginSite? {
@@ -1797,20 +1827,79 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
             var resolvedInput: Playback? = null
             fun offerFile(source: Site, episode: CloudEpisode, original: Playback, fallback: (() -> Unit)?) {
                 if (!accept() || owner != playbackAttemptId) return
-                resolving = null
                 val origin = screen
                 val before = detail
                 fun stillSelected() = owner == playbackAttemptId && screen == origin && detail === before &&
                     accept() && !store.flag("private") && catalog.find(source.hash) === source && catalog.authorized(source)
-                shareNeedsLogin = false
-                viewingShare = ShareRequest(episode.link.official,episode,source,playVerified = { file ->
-                    if (stillSelected()) {
-                        val joined = original.withCloudFile(file)
-                        if (showPlayer(joined)) onReady(joined)
-                    } else alert("站点或播放内容已变更，请重新选择")
-                }, useSite = fallback?.let { retry -> {
-                    if (stillSelected()) retry() else alert("站点或播放内容已变更，请重新选择")
-                } })
+                fun openManualSheet() {
+                    if (!stillSelected()) return
+                    resolving = null
+                    shareNeedsLogin = false
+                    viewingShare = ShareRequest(episode.link.official,episode,source,playVerified = { file ->
+                        if (stillSelected()) {
+                            val joined = original.withCloudFile(file)
+                            if (showPlayer(joined)) onReady(joined)
+                        } else alert("站点或播放内容已变更，请重新选择")
+                    }, useSite = fallback?.let { retry -> {
+                        if (stillSelected()) retry() else alert("站点或播放内容已变更，请重新选择")
+                    } })
+                }
+                val provider = episode.link.provider
+                val account = if (CloudSettings.autoTransfer(store) && provider != Provider.ALI) {
+                    CloudCredentials.preferred(store, provider)
+                } else null
+                if (account == null) {
+                    openManualSheet()
+                    return
+                }
+                resolving = work {
+                    try {
+                        val played = withContext(Dispatchers.IO) {
+                            val api = ShareBrowser(episode.link, account, current = {
+                                !store.flag("private") && CloudCredentials.preferred(store, provider) == account
+                            })
+                            api.connect(episode.link.code)
+                            val opened = api.open(episode)
+                            val selected = opened.selection?.takeIf { episode.matches(it) && !api.pending(it) }
+                                ?: return@withContext null
+                            val receipt = DriveCopies.index(account, episode.link, selected.file)
+                            val cached = api.cached(selected) ?: DriveCopies.find(store, receipt, selected.file)
+                            val savedNew = cached == null
+                            val file = cached ?: api.save(selected).also {
+                                if (!store.flag("private") && CloudCredentials.preferred(store, provider) == account) {
+                                    DriveCopies.remember(store, receipt, it.id)
+                                }
+                            }
+                            ensureActive()
+                            if (store.flag("private") || CloudCredentials.preferred(store, provider) != account) {
+                                throw UserProblem("账号已变更，请重新选择")
+                            }
+                            Servers.play(account, file, store) to savedNew
+                        }
+                        if (played == null) {
+                            openManualSheet()
+                            return@work
+                        }
+                        val (playback, savedNew) = played
+                        if (!stillSelected()) {
+                            alert("站点或播放内容已变更，请重新选择")
+                            return@work
+                        }
+                        resolving = null
+                        val joined = original.withCloudFile(playback)
+                        if (showPlayer(joined)) {
+                            onReady(joined)
+                            if (savedNew) {
+                                val notice = "已自动转存至${provider.label}「流光影院」"
+                                cn.liuguang.cinema.player.PlaybackService.instance.value?.feedback?.inform(android.os.SystemClock.elapsedRealtime(), notice)
+                                    ?: alert(notice)
+                            }
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        openManualSheet()
+                    }
+                }
             }
             fun tryAuthorizedCloudReuse(source: Site?, playbackReq: Playback, extraEpisode: CloudEpisode? = null): Boolean {
                 if (useSite || store.flag("private") || source == null || source.fromPeer || !SiteAccounts.eligible(source) ||

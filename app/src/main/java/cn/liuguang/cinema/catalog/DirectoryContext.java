@@ -423,7 +423,7 @@ final class DirectoryContext extends Application {
         { "baidu_cookie", "baidu_cookie.txt", "baidu.txt", "baidu_ck.txt", "baiducookie.txt", "baidu_pan_cookie.txt", "bd_cookie.txt", "bd_ck.txt", "bd_cookie", "baidu_cookie", "cookie_baidu.txt" },
         { "baidu_bduss", "bduss.txt", "baidu_bduss.txt" },
         { "bili_cookie", "bili_cookie.txt", "bilibili_cookie.txt", "bilicookie.txt", ".bilibili_cookie", "bili.txt", "bilibili.txt", "bili_ck.txt", "bili_cookie", "cookie_bili.txt", "cookie_bilibili.txt" },
-        { "ali_access_token", "ali_access_token.txt", "alipan_access_token.txt", "aliyun_access_token.txt" }
+        { "ali_access_token", "ali_access_token.txt", "alipan_access_token.txt", "aliyun_access_token.txt", "ali_token.txt", "aliyun_token.txt", "alipan_token.txt" }
     };
 
     private static String sha256Hex(byte[] bytes) {

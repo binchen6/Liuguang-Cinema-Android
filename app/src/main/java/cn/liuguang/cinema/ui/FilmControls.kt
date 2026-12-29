@@ -160,8 +160,13 @@ private val shadow = Shadow(Color.Black.copy(.8f), Offset(0f,1.5f),4f)
                     }
                 }
             }
-            if (portrait && state.activity.canRotate) LensButton(Icons.Outlined.ScreenRotation,"转为横屏") { state.landscape() }
-            LensButton(Icons.Outlined.FullscreenExit,"退出全屏") { state.portrait() }
+            if (portrait && state.activity.canRotate) {
+                LensButton(if (state.expanded) Icons.Outlined.ScreenRotation else Icons.Outlined.Fullscreen,
+                    if (state.expanded) "转为横屏" else "全屏播放") { state.landscape() }
+            }
+            if (!portrait || state.expanded) {
+                LensButton(Icons.Outlined.FullscreenExit,"退出全屏") { state.portrait() }
+            }
         }
     }
 }

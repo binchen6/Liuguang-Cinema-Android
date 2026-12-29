@@ -340,18 +340,28 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
             if (site == null) full("link") { LinkCard(model) }
             if (site != null && page.problem.isNotEmpty() && !page.more) full("problem") {
                 val trust = site.requiresDirectory && !model.catalog.authorized(site)
-                val context = androidx.compose.ui.platform.LocalContext.current
                 val verify = model.canVerifyHome(site,page)
+                val syncedIsolation = !trust && !verify && site.fromPeer && site.requiresDirectory
+                val explanation = if (syncedIsolation) {
+                    "${page.problem}\n\n此仓库来自跨端同步，默认在隔离环境运行。若信任该来源，转为本机仓库后即可启用文件缓存并重试。"
+                } else page.problem
                 CatalogNotice(if (trust) "启用仓库站点" else "暂时无法加载",
-                    page.problem,if (trust) Icons.Outlined.VerifiedUser else Icons.Outlined.CloudOff,
-                    if (trust) "启用本站" else if (verify) "到 B 站验证" else "重试",{
+                    explanation,if (trust || syncedIsolation) Icons.Outlined.VerifiedUser else Icons.Outlined.CloudOff,
+                    when {
+                        trust -> "启用本站"
+                        verify -> "到 B 站验证"
+                        syncedIsolation -> "转为本机仓库并重试"
+                        else -> "重试"
+                    },{
                         when {
                             trust -> model.prepareDirectories(target=site)
                             verify -> model.verifyHome(site,page)
+                            syncedIsolation -> model.promoteSiteAndReload(site)
                             else -> model.load(more = page.more)
                         }
                     },
-                    { model.picker = true })
+                    { model.picker = true },
+                    refresh = if (syncedIsolation) ({ model.load(more = page.more) }) else null)
             }
             if (remaining.isNotEmpty() && (landing || !showMenu)) full("picks") {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {

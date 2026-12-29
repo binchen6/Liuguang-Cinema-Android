@@ -117,12 +117,25 @@ internal val SUBTITLE_TARGETS = listOf(
             }
             Action("测试连接",Icons.Outlined.NetworkCheck,enabled = testing == null) {
                 if (testing != null) return@Action
-                val config = store.string(CommentCatalog.KEY)
-                val relayValue = relay.trim()
+                val existing = savedConfig()
+                val nextApp = app.trim().ifEmpty { existing?.text("app").orEmpty() }
+                val nextSecret = secret.trim().ifEmpty { existing?.text("secret").orEmpty() }
+                val relayInput = relay.trim()
+                val nextRelay = if (relayInput.isEmpty()) "" else CommentCatalog.parseRelays(relayInput, strict = true).joinToString(",")
+                when {
+                    relayInput.isNotEmpty() && nextRelay.isEmpty() -> {
+                        status = "请输入有效的公网 HTTPS 中继地址，多个地址用逗号分隔"; return@Action
+                    }
+                    (nextApp.isNotEmpty() || nextSecret.isNotEmpty()) && !CommentCatalog.validAccount(nextApp, nextSecret) -> {
+                        status = "请同时填写有效的 AppId 和 AppSecret"; return@Action
+                    }
+                }
+                val testConfig = if (nextApp.isEmpty() && nextSecret.isEmpty() && nextRelay.isEmpty()) ""
+                    else JSONObject().put("app", nextApp).put("secret", nextSecret).put("relay", nextRelay).toString()
                 testing = scope.launch {
                     status = "正在测试连接…"
                     try {
-                        val result = CommentCatalog(credentials = { config }, relay = { relayValue }).testConnection()
+                        val result = CommentCatalog(credentials = { testConfig }, relay = { nextRelay }).testConnection()
                         status = result.message + if (result.target.isNotBlank()) " · ${result.target}" else ""
                     } finally { if (isActive) testing = null }
                 }

@@ -25,6 +25,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 data class MagnetProgress(
     val phase: String,
@@ -47,7 +48,7 @@ internal object TorrentEngine {
     @Volatile private var networkCallbackRegistered = false
     @Volatile private var live: Stream? = null
     @Volatile private var previous: Stream? = null
-    private val pendingMetadata = ConcurrentHashMap<String, CompletableDeferred<TorrentHandle>>()
+    private val pendingMetadata = ConcurrentHashMap<String, CopyOnWriteArrayList<CompletableDeferred<TorrentHandle>>>()
     private val activeSchedulers = ConcurrentHashMap<String, TorrentPieceScheduler>()
     private val dirNamePattern = Regex("""^p2p-[0-9a-f-]{36}$""")
     private val localHttpClient: okhttp3.OkHttpClient by lazy {
@@ -83,8 +84,8 @@ internal object TorrentEngine {
                             val ih = h.swig().info_hashes()
                             if (ih.has_v2()) ih.getV2().to_hex().lowercase() else ""
                         }.getOrDefault("")
-                        if (legacy.isNotEmpty()) pendingMetadata.remove(legacy)?.complete(h)
-                        if (v2.isNotEmpty()) pendingMetadata.remove(v2)?.complete(h)
+                        if (legacy.isNotEmpty()) pendingMetadata.remove(legacy)?.forEach { it.complete(h) }
+                        if (v2.isNotEmpty()) pendingMetadata.remove(v2)?.forEach { it.complete(h) }
                     }
                 }
                 is PieceFinishedAlert -> {
@@ -253,7 +254,9 @@ internal object TorrentEngine {
         var handle: TorrentHandle? = null
         val key = parsed.cacheKey
         val metadataWaiter = CompletableDeferred<TorrentHandle>()
-        pendingMetadata[key] = metadataWaiter
+        pendingMetadata.compute(key) { _, existing ->
+            (existing ?: CopyOnWriteArrayList()).apply { add(metadataWaiter) }
+        }
         val enriched = buildString {
             append(parsed.canonical)
             for (tr in TrackerCatalog.PUBLIC_TRACKERS) {
@@ -315,7 +318,13 @@ internal object TorrentEngine {
             saveDhtState()
             result
         } finally {
-            pendingMetadata.remove(key)
+            pendingMetadata.compute(key) { _, existing ->
+                if (existing == null) null
+                else {
+                    existing.remove(metadataWaiter)
+                    if (existing.isEmpty()) null else existing
+                }
+            }
             if (!published) {
                 handle?.let { h -> runCatching { if (h.isValid) manager.remove(h, remove_flags_t()) } }
                 erase(context.cacheDir, directory)

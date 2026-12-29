@@ -20,32 +20,84 @@ public abstract class JSON {
             }
         })
         .create();
+    private static String stripBomAndTrim(String text) {
+        if (text == null) return "";
+        int start = 0;
+        int len = text.length();
+        while (start < len && (text.charAt(start) == '\uFEFF' || text.charAt(start) <= ' ')) start++;
+        int end = len;
+        while (end > start && text.charAt(end - 1) <= ' ') end--;
+        return text.substring(start, end);
+    }
+    private static String unwrapJsonp(String t) {
+        if (t.isEmpty() || t.charAt(0) == '{' || t.charAt(0) == '[') return t;
+        int paren = t.indexOf('(');
+        String end = t;
+        while (end.endsWith(";")) end = end.substring(0, end.length() - 1).trim();
+        if (paren > 0 && paren <= 96 && end.endsWith(")")) {
+            String payload = end.substring(paren + 1, end.length() - 1).trim();
+            if ((payload.startsWith("{") && payload.endsWith("}")) || (payload.startsWith("[") && payload.endsWith("]"))) {
+                return payload;
+            }
+        }
+        return t;
+    }
+    private static String normalizeFallback(String text) {
+        try {
+            return cn.liuguang.cinema.data.RepositoryInput.INSTANCE.normalizeJson(text, true);
+        } catch (Throwable ignored) {
+            return text;
+        }
+    }
     public static Object parse(String text) {
         if (text == null) return null;
-        String t = text.trim();
+        String t = unwrapJsonp(stripBomAndTrim(text));
+        if (t.isEmpty()) return null;
         if (t.startsWith("{")) return parseObject(t);
         if (t.startsWith("[")) return parseArray(t);
         return t;
     }
     public static JSONObject parseObject(String text) {
-        if (text == null || text.trim().isEmpty()) return null;
-        try { return JSONObject.fromOrg(new org.json.JSONObject(text)); }
-        catch (org.json.JSONException e) { throw new JSONException(e.getMessage(), e); }
+        String t = unwrapJsonp(stripBomAndTrim(text));
+        if (t.isEmpty()) return null;
+        try { return JSONObject.fromOrg(new org.json.JSONObject(t)); }
+        catch (org.json.JSONException first) {
+            String normalized = normalizeFallback(t);
+            if (!normalized.equals(t)) {
+                try { return JSONObject.fromOrg(new org.json.JSONObject(normalized)); }
+                catch (org.json.JSONException second) { throw new JSONException(second.getMessage(), second); }
+            }
+            throw new JSONException(first.getMessage(), first);
+        }
     }
     public static <T> T parseObject(String text, Class<T> clazz) {
         if (clazz == JSONObject.class) return clazz.cast(parseObject(text));
-        return GSON.fromJson(text, clazz);
+        String t = unwrapJsonp(stripBomAndTrim(text));
+        if (t.isEmpty()) return null;
+        return GSON.fromJson(t, clazz);
     }
     public static <T> T parseObject(String text, Type type) {
-        return GSON.fromJson(text, type);
+        String t = unwrapJsonp(stripBomAndTrim(text));
+        if (t.isEmpty()) return null;
+        return GSON.fromJson(t, type);
     }
     public static <T> T parseObject(String text, TypeReference<T> type) {
-        return GSON.fromJson(text, type.getType());
+        String t = unwrapJsonp(stripBomAndTrim(text));
+        if (t.isEmpty()) return null;
+        return GSON.fromJson(t, type.getType());
     }
     public static JSONArray parseArray(String text) {
-        if (text == null || text.trim().isEmpty()) return null;
-        try { return JSONArray.fromOrg(new org.json.JSONArray(text)); }
-        catch (org.json.JSONException e) { throw new JSONException(e.getMessage(), e); }
+        String t = unwrapJsonp(stripBomAndTrim(text));
+        if (t.isEmpty()) return null;
+        try { return JSONArray.fromOrg(new org.json.JSONArray(t)); }
+        catch (org.json.JSONException first) {
+            String normalized = normalizeFallback(t);
+            if (!normalized.equals(t)) {
+                try { return JSONArray.fromOrg(new org.json.JSONArray(normalized)); }
+                catch (org.json.JSONException second) { throw new JSONException(second.getMessage(), second); }
+            }
+            throw new JSONException(first.getMessage(), first);
+        }
     }
     public static <T> List<T> parseArray(String text, Class<T> clazz) {
         JSONArray arr = parseArray(text);

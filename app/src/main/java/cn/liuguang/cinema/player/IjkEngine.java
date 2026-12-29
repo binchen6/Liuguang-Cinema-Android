@@ -88,6 +88,7 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
     private MediaItem media;
     private PlaybackOptions settings;
     private boolean prepared, requested, firstFrame, live, released, seeking;
+    private int defaultAudioTrack = -1, defaultVideoTrack = -1, defaultTextTrack = -1;
     private long duration = C.TIME_UNSET, position, rendered;
     private float volume = 1f;
     private int playback = STATE_IDLE;
@@ -190,6 +191,9 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
         duration = C.TIME_UNSET;
         video = VideoSize.UNKNOWN;
         tracks = Tracks.EMPTY;
+        defaultAudioTrack = -1;
+        defaultVideoTrack = -1;
+        defaultTextTrack = -1;
         cues = CueGroup.EMPTY_TIME_ZERO;
         selection = new TrackSelectionParameters.Builder(context).build();
         try {
@@ -406,11 +410,17 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
                 int type = t.getTrackType();
                 String mime;
                 String label = t.getInfoInline();
-                if (type == ITrackInfo.MEDIA_TRACK_TYPE_AUDIO) mime = MimeTypes.AUDIO_UNKNOWN;
-                else if (type == ITrackInfo.MEDIA_TRACK_TYPE_VIDEO) mime = MimeTypes.VIDEO_UNKNOWN;
-                else if (type == ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT || type == ITrackInfo.MEDIA_TRACK_TYPE_SUBTITLE)
+                if (type == ITrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                    mime = MimeTypes.AUDIO_UNKNOWN;
+                    if (defaultAudioTrack < 0 && mp.getSelectedTrack(type) == i) defaultAudioTrack = i;
+                } else if (type == ITrackInfo.MEDIA_TRACK_TYPE_VIDEO) {
+                    mime = MimeTypes.VIDEO_UNKNOWN;
+                    if (defaultVideoTrack < 0 && mp.getSelectedTrack(type) == i) defaultVideoTrack = i;
+                } else if (type == ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT || type == ITrackInfo.MEDIA_TRACK_TYPE_SUBTITLE) {
                     mime = MimeTypes.APPLICATION_SUBRIP;
-                else continue;
+                    if (defaultTextTrack < 0 && mp.getSelectedTrack(type) == i) defaultTextTrack = i;
+                    else if (defaultTextTrack < 0) defaultTextTrack = i;
+                } else continue;
                 Format fmt = new Format.Builder().setId(i).setLanguage(t.getLanguage()).setLabel(label).setSampleMimeType(mime)
                     .setWidth(type == ITrackInfo.MEDIA_TRACK_TYPE_VIDEO ? video.width : -1)
                     .setHeight(type == ITrackInfo.MEDIA_TRACK_TYPE_VIDEO ? video.height : -1).build();
@@ -511,11 +521,28 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
         return done();
     }
     @Override protected ListenableFuture<?> handleSetTrackSelectionParameters(TrackSelectionParameters value) {
+        TrackSelectionParameters previous = selection;
         selection = value;
         if (core == null || !prepared) return done();
         try {
+            boolean overriddenAudio = false, overriddenVideo = false, overriddenText = false;
             for (TrackSelectionOverride override : value.overrides.values()) {
-                if (!override.trackIndices.isEmpty()) core.selectTrack(Integer.parseInt(override.mediaTrackGroup.id));
+                if (!override.trackIndices.isEmpty()) {
+                    int idx = Integer.parseInt(override.mediaTrackGroup.id);
+                    core.selectTrack(idx);
+                    int trackType = override.getType();
+                    if (trackType == C.TRACK_TYPE_AUDIO) overriddenAudio = true;
+                    else if (trackType == C.TRACK_TYPE_VIDEO) overriddenVideo = true;
+                    else if (trackType == C.TRACK_TYPE_TEXT) overriddenText = true;
+                }
+            }
+            if (!overriddenAudio && defaultAudioTrack >= 0 && previous != null &&
+                previous.overrides.values().stream().anyMatch(o -> o.getType() == C.TRACK_TYPE_AUDIO)) {
+                core.selectTrack(defaultAudioTrack);
+            }
+            if (!overriddenVideo && defaultVideoTrack >= 0 && previous != null &&
+                previous.overrides.values().stream().anyMatch(o -> o.getType() == C.TRACK_TYPE_VIDEO)) {
+                core.selectTrack(defaultVideoTrack);
             }
             if (value.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
                 int text = core.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
@@ -523,6 +550,10 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
                 int sub = core.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_SUBTITLE);
                 if (sub >= 0 && sub != text) core.deselectTrack(sub);
                 cues = CueGroup.EMPTY_TIME_ZERO;
+            } else if (!overriddenText && defaultTextTrack >= 0) {
+                int text = core.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
+                int sub = core.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_SUBTITLE);
+                if (text < 0 && sub < 0) core.selectTrack(defaultTextTrack);
             }
             populateTracks(core);
         } catch (IllegalArgumentException e) { return Futures.immediateFailedFuture(e); }

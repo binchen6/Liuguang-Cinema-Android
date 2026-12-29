@@ -6,7 +6,7 @@ import cn.liuguang.cinema.data.StreamChoice
 /** Main-thread events from displayed frames, never an estimate, a tap or an
  * HTTP 200. There is no URL, user-provided error or playback credential in a cue. */
 internal class QualityFeedback {
-    class Notice(val label: String, val failure: Boolean, val at: Long)
+    class Notice(val label: String, val failure: Boolean, val at: Long, val durationMs: Long = 0L)
     private data class Level(val height: Int, val width: Int, val bitrate: Int, val fps: Int, val choice: Int)
     var notice by mutableStateOf<Notice?>(null)
         private set
@@ -31,6 +31,10 @@ internal class QualityFeedback {
         restore = rollback
     }
     fun clear(cue: Notice) { if (notice === cue) notice = null }
+    fun inform(now: Long, message: String, failure: Boolean = false) {
+        if (message.isBlank()) return
+        notice = Notice(message, failure, now, durationMs = if (failure) 2400L else 2200L)
+    }
     fun failed(now: Long, automatic: Boolean, retained: Boolean) =
         warn(now,automatic,if (retained && hasPicture) "切换失败，保留原画质" else if (retained) "未能切换画质" else "切换失败，正在恢复")
 

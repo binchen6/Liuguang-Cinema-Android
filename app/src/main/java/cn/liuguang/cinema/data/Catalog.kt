@@ -99,7 +99,34 @@ class Catalog(context: Context, private val store: Vault) {
         val canonicalSource = currentRepo.sites.firstOrNull()?.source ?: currentRepo.origin
         siteAccounts.detachRepository(canonicalSource,currentRepo.sites,login,expectedAccess)
         DirectoryNativeCredentials.clearProvider(store, canonicalSource, login)
+        if (canonicalSource != currentRepo.origin) DirectoryNativeCredentials.clearProvider(store, currentRepo.origin, login)
         accountChanged(login)
+    }
+
+    /** Explicitly promotes a peer-synced repository (`fromPeer = true`) to a local trusted
+     * repository upon direct user confirmation, enabling native scratch storage and account reuse. */
+    suspend fun promoteSyncedRepository(repository: Repository): Repository = withContext(Dispatchers.IO) {
+        val promoted = lock.withLock {
+            val current = entries.value.firstOrNull { it.origin == repository.origin }
+                ?: entries.value.firstOrNull { it === repository }
+                ?: throw UserProblem("仓库已更改，请重试")
+            if (!current.fromPeer) return@withLock current
+            val fresh = CatalogCodec.repository(
+                current.origin, current.name, current.raw, fromPeer = false, address = current.base
+            ).copy(
+                backup = current.backup,
+                automatic = current.automatic,
+                updated = current.updated,
+                attempted = current.attempted,
+                usingBackup = current.usingBackup,
+                nested = current.nested
+            )
+            update(current, fresh, content = true)
+            fresh
+        }
+        store.flush("repos")
+        warmActive(promoted.sites.firstOrNull())
+        promoted
     }
 
     @Synchronized internal fun useOriginalSiteImpl(site: Site, login: LoginSite, original: Boolean) {
@@ -721,7 +748,8 @@ class Catalog(context: Context, private val store: Vault) {
         val id = if (page == null) request.currentLine.episodes[request.index].url else {
             val result = bili.query(site,CatalogRequest("detail",page.address),guest,session)
             checkAccount()
-            result.films.single().lines.single().episodes.single().url
+            result.films.singleOrNull()?.lines?.singleOrNull()?.episodes?.singleOrNull()?.url
+                ?: throw UserProblem("哔哩哔哩分集信息已变化，请重新打开详情")
         }
         if (page == null && !site.bili || !id.matches(Regex("bili:[1-9][0-9]{0,18}:[1-9][0-9]{0,18}:[0-9]{1,19}")))
             throw UserProblem("分集标识无效，请重新打开详情")
@@ -801,7 +829,8 @@ class Catalog(context: Context, private val store: Vault) {
             return DetailIdentity.metadata(site,film.id,film) ?: throw UserProblem("请重新打开原片单")
         }
         val card = detailEvidence(site,film)
-        val result = lookup(site,CatalogRequest("detail",film.id),false,reload,card).films.first { it.id == film.id }
+        val result = lookup(site,CatalogRequest("detail",film.id),false,reload,card).films.firstOrNull { it.id == film.id }
+            ?: throw UserProblem("未返回该作品详情，请刷新片单或更换来源")
         // Wildcard script details only provide a play identifier. Keep the
         // matching card's real title instead of displaying the episode label.
         return withListingTitle(site,film,result)

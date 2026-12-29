@@ -33,12 +33,12 @@ internal class LocalHttpRequest private constructor(
             var length: String? = null
             repeat(96) {
                 val header = line() ?: return null
-                if (header.isEmpty()) return LocalHttpRequest(request[0].uppercase(),request[1],range,length)
+                if (header.isEmpty()) return LocalHttpRequest(request[0].uppercase(java.util.Locale.ROOT),request[1],range,length)
                 val colon = header.indexOf(':')
                 if (colon <= 0) return null
                 val name = header.substring(0,colon)
                 if (name.any { it.isWhitespace() }) return null
-                val lower = name.lowercase()
+                val lower = name.lowercase(java.util.Locale.ROOT)
                 if (headers != null) headers[lower] = header.substring(colon+1).trim()
                 when (lower) {
                     "transfer-encoding" -> return null

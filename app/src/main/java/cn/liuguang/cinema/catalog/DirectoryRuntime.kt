@@ -115,7 +115,7 @@ internal open class JarFirstClassLoader(
             is Class<*> -> return@synchronized cached
             MISS -> throw ClassNotFoundException(name)
         }
-        val fromJar = try { lookup(name) } catch (_: ClassNotFoundException) { null }
+        val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
         if (fromJar != null) {
             fromJar.classLoader?.let { addOwnedLoader(it) }
             resolved[name] = fromJar
@@ -133,7 +133,7 @@ internal open class JarFirstClassLoader(
             resolved[name] = it
             return@synchronized it
         }
-        val fromJar = try { lookup(name) } catch (_: ClassNotFoundException) { null }
+        val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
         if (fromJar != null) {
             fromJar.classLoader?.let { addOwnedLoader(it) }
             resolved[name] = fromJar
@@ -186,6 +186,7 @@ internal open class JarFirstClassLoader(
     @Volatile private var lookup = jarLookup
     private val lock = Any()
     private val owned = CopyOnWriteArrayList<ClassLoader>()
+    private val delegates = CopyOnWriteArrayList<ClassLoader>()
     private val resolved = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
     internal fun installJarLookup(value: (String) -> Class<*>?) {
@@ -193,6 +194,28 @@ internal open class JarFirstClassLoader(
         resolved.clear()
     }
     internal fun addOwnedLoader(value: ClassLoader) { if (owned.none { it === value }) owned.add(value) }
+    internal fun addDelegateLoader(value: ClassLoader) {
+        if (value === this || value === host || !permitsDelegate(value)) return
+        addOwnedLoader(value)
+        if (delegates.none { it === value }) {
+            delegates.add(value)
+            resolved.entries.removeIf { it.value === MISS }
+        }
+    }
+    private fun findInDelegates(name: String): Class<*>? {
+        for (child in delegates) {
+            try {
+                return findOwnClass(child, name)
+            } catch (_: ClassNotFoundException) {}
+            catch (_: LinkageError) {}
+            try {
+                val loaded = child.loadClass(name)
+                if (loaded.classLoader === child || owns(loaded)) return loaded
+            } catch (_: ClassNotFoundException) {}
+            catch (_: LinkageError) {}
+        }
+        return null
+    }
 
     public override fun loadClass(name: String, resolve: Boolean): Class<*> {
         if (strictParent(name) || name == "com.github.catvod.spider.Proxy" && proxyBridge != null)
@@ -217,7 +240,7 @@ internal open class JarFirstClassLoader(
                 resolved[name] = it
                 return it
             }
-            val fromJar = try { lookup(name) } catch (_: ClassNotFoundException) { null }
+            val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
             if (fromJar != null) {
                 fromJar.classLoader?.let { addOwnedLoader(it) }
                 resolved[name] = fromJar
@@ -407,6 +430,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
     private var classes: ClassLoader? = null
     private val spiders = LinkedHashMap<String,Spider>(8,1f,true)
     @Volatile private var initFault: DirectoryFault? = null
+    @Volatile private var initError: Throwable? = null
     private val active = java.util.IdentityHashMap<Spider,Int>()
     private val stage = ThreadLocal<String>()
     private var phase: String
@@ -434,6 +458,8 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
             if (!isolated) preInitFileSnapshot.set(app.snapshotTextFiles())
         }
         return try {
+            initFault = null
+            initError = null
             classes(archive).also { created ->
                 phase = "init"
                 if (created is JarFirstClassLoader) app.setArchiveLoader(created.bootstrapParent())
@@ -446,14 +472,15 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                     if (!isolated) network.initializing(false)
                 }
                 if (!isolated && initFault in setOf(DirectoryFault.STORAGE, DirectoryFault.NETWORK)) {
-                    // Do not permanently cache a broken loader caused by a transient/recoverable init fault.
+                    // Do not permanently cache or hand out a broken loader caused by a transient/recoverable init fault.
+                    val pendingError = initError ?: java.io.IOException("Directory initialization failed")
                     releaseImage()
                     app.setArchiveLoader(null)
                     classes = null
                     session = null
                     archiveDigest = null
                     storageScope = null
-                    return@also
+                    throw pendingError
                 }
                 app.setArchiveLoader(created)
                 classes = created
@@ -461,6 +488,10 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         } catch (failure: Throwable) {
             releaseImage()
             app.setArchiveLoader(null)
+            classes = null
+            session = null
+            archiveDigest = null
+            storageScope = null
             throw failure
         }
     }
@@ -618,7 +649,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
             }
         }
         if (isolated) {
-            invokeAll(calls)?.let { initFault = classify(it) }
+            invokeAll(calls)?.let { initError = it; initFault = classify(it) }
             return
         }
         runCatching {
@@ -649,22 +680,29 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
             // A completed bootstrap can register listeners or create login state. Never replay it.
             resolvedError = readOnlyInitWithFallback(calls.drop(failedAt))
         }
-        if (resolvedError == null && loader is JarFirstClassLoader && loader.hasProxyBridge()) {
-            val entry = calls.first { it.first.name == "com.github.catvod.spider.Init" }.first
-            runCatching {
-                val child = entry.getMethod("loader").invoke(null) as? ClassLoader ?: return@runCatching
-                if (child === entry.classLoader || !loader.permitsDelegate(child) || child === baseContext.classLoader)
-                    return@runCatching
-                val candidate = child.loadClass("com.github.catvod.spider.Proxy")
-                if (candidate.classLoader !== child) return@runCatching
-                val declared = LocalProxyEndpoint.declaredBy(candidate) { it.classLoader === child }
-                    ?: return@runCatching
-                loader.installProxyBridge(declared.handler)
-                loader.proxyEndpoint = declared.address
+        if (resolvedError == null && loader is JarFirstClassLoader) {
+            val child = findChildDelegateLoader(loader)
+            if (child != null) {
+                loader.addDelegateLoader(child)
+                if (loader.hasProxyBridge()) {
+                    runCatching {
+                        val candidate = child.loadClass("com.github.catvod.spider.Proxy")
+                        if (candidate.classLoader === child) {
+                            LocalProxyEndpoint.declaredBy(candidate) { it.classLoader === child }?.let { declared ->
+                                loader.installProxyBridge(declared.handler)
+                                loader.proxyEndpoint = declared.address
+                            }
+                        }
+                    }
+                }
             }
         }
         if (resolvedError != null) {
+            initError = resolvedError
             initFault = classify(resolvedError)
+        } else if (initFault in setOf(DirectoryFault.STORAGE, DirectoryFault.NETWORK, DirectoryFault.INIT)) {
+            initError = null
+            initFault = null
         }
     }
 
@@ -742,6 +780,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         archiveDigest = null
         storageScope = null
         initFault = null
+        initError = null
         phase = "archive"
     }
 
@@ -965,7 +1004,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
             val fileNotFound = types.filterIsInstance<java.io.FileNotFoundException>()
             val errno = types.filterIsInstance<android.system.ErrnoException>()
             val hasStorageErrno = errno.any {
-                it.errno in setOf(android.system.OsConstants.EACCES, android.system.OsConstants.EROFS)
+                it.errno in setOf(android.system.OsConstants.EACCES, android.system.OsConstants.EROFS, android.system.OsConstants.ENOSPC)
             }
             val hasEnoent = errno.any { it.errno == android.system.OsConstants.ENOENT }
             if (fileNotFound.isEmpty() && !hasStorageErrno && !hasEnoent) return null
@@ -973,14 +1012,17 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                 return DirectoryFault.NETWORK
             }
             if (isolated) return DirectoryFault.STORAGE
-            // Native helper has a writable private scratch root; only real permission/read-only FS
-            // failures should report STORAGE. Missing optional files map to NETWORK/QUERY.
+            // Native helper has a writable private scratch root; only real permission, read-only FS,
+            // or disk-full failures should report STORAGE. Missing optional files in spider-work are ENOENT.
             if (hasStorageErrno) return DirectoryFault.STORAGE
-            val missingScratch = fileNotFound.any {
-                it.message.orEmpty().contains("spider-work") || it.message.orEmpty().contains("Permission denied", true) ||
-                    it.message.orEmpty().contains("Read-only file system", true)
+            val storageBlocked = fileNotFound.any {
+                val msg = it.message.orEmpty()
+                msg.contains("Permission denied", true) ||
+                    msg.contains("Read-only file system", true) ||
+                    msg.contains("No space left", true) ||
+                    msg.contains("Directory storage unavailable", true)
             }
-            return if (missingScratch) DirectoryFault.STORAGE else DirectoryFault.NETWORK
+            return if (storageBlocked) DirectoryFault.STORAGE else null
         }
     }
 

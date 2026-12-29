@@ -27,15 +27,18 @@ import java.time.format.DateTimeFormatter
     val tint = if (active == null) palette.secondary else LocalPositive.current
     val storeRev by model.store.revision.collectAsState()
     val accessRev by model.store.siteAccountRevision.collectAsState()
+    val canonicalSource = remember(repo) { repo.sites.firstOrNull()?.source ?: repo.origin }
     val authTarget = remember(repo) { repo.sites.firstOrNull { SiteAccounts.eligible(it) } }
-    val authSummary = remember(repo, authTarget, storeRev, accessRev) {
+    val peerAuthCandidate = remember(repo) { if (repo.fromPeer) repo.sites.firstOrNull { SiteAccounts.eligible(it.copy(fromPeer = false)) } else null }
+    var confirmPromoteForAuth by remember(repo) { mutableStateOf(false) }
+    val authSummary = remember(repo, canonicalSource, authTarget, storeRev, accessRev) {
         if (authTarget == null || model.store.flag("private")) ""
         else {
             val eligibleSites = repo.sites.filter { SiteAccounts.eligible(it) }
             val accounts = model.catalog.siteAccounts
-            val originals = LoginSite.entries.filter { accounts.isUsingOriginalImpl(repo.origin, it) }
+            val originals = LoginSite.entries.filter { accounts.isUsingOriginalImpl(canonicalSource, it) }
             val reused = LoginSite.entries.filter {
-                accounts.repoStatus(repo.origin, eligibleSites, it) in setOf(SiteAccess.SHARED, SiteAccess.LINKED)
+                accounts.repoStatus(canonicalSource, eligibleSites, it) in setOf(SiteAccess.SHARED, SiteAccess.LINKED)
             }
             when {
                 reused.isNotEmpty() -> "已复用 · " + reused.joinToString("/") { it.label }
@@ -86,10 +89,20 @@ import java.time.format.DateTimeFormatter
             }
             if (authTarget != null && !model.store.flag("private"))
                 Tool(Icons.Outlined.VerifiedUser,"${repo.name} 账号授权") { model.openUnifiedAuth(authTarget) }
+            else if (peerAuthCandidate != null && !model.store.flag("private"))
+                Tool(Icons.Outlined.VerifiedUser,"${repo.name} 转为本机并授权") { confirmPromoteForAuth = true }
             if (web) IconButton({ model.refreshSource(repo) },Modifier.focusRing(CircleShape),enabled = !model.busy) {
                 Icon(Icons.Outlined.Refresh,"刷新${repo.name}",Modifier.size(23.dp))
             }
             Tool(Icons.Outlined.MoreHoriz,"管理${repo.name}",edit)
+        }
+        if (confirmPromoteForAuth) {
+            Confirm("转为本机可信仓库？",
+                "「${repo.name.take(36)}」来自跨端同步，默认在隔离环境运行。转为本机仓库后将启用完整文件缓存，并支持复用本机已登录的网盘与 B 站账号。",
+                "转为本机并配置账号",{ confirmPromoteForAuth = false }) {
+                confirmPromoteForAuth = false
+                model.promoteSyncedRepository(repo, openAuth = true)
+            }
         }
         HorizontalDivider(Modifier.padding(horizontal = 14.dp),color = palette.outlineVariant.copy(.42f))
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 15.dp,end = 3.dp),
@@ -119,6 +132,13 @@ import java.time.format.DateTimeFormatter
             Field("备用地址（可选）",backup,secret = true,paste = true) { backup = it; failure = "" }
             Text("只填写同一仓库的可信镜像。主地址恢复后会优先使用主地址。",style = typography.bodySmall,color = palette.onSurfaceVariant)
             Toggle("定时刷新","每天 6、12、18 点后，在前台空闲时检查",automatic) { automatic = it }
+        }
+        if (repo.fromPeer) {
+            Hint("此仓库来自跨端同步，默认在隔离环境运行。若信任该来源，可转为本机仓库以启用文件缓存与网盘/B站账号复用。")
+            Action("转为本机可信仓库",Icons.Outlined.VerifiedUser,false,!model.busy && !saving,Modifier.fillMaxWidth()) {
+                dismiss()
+                model.promoteSyncedRepository(repo)
+            }
         }
         if (failure.isNotEmpty()) Text(failure,color = palette.error,style = typography.bodySmall)
         Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {

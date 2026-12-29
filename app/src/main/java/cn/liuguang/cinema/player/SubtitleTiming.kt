@@ -42,6 +42,20 @@ internal class LoadedCaptions(val key:String, val title:String, val cues:List<Ti
         }
         return output
     }
+    fun nextBoundaryMs(stamp:Long):Long? {
+        if (cues.isEmpty()) return null
+        val last=TimedText.indexAt(cues,stamp)
+        var next=Long.MAX_VALUE
+        if (last>=0) {
+            for (i in last downTo maxOf(0,last-63)) {
+                val cue=cues[i]
+                if (cue.end in (stamp+1)..<next) next=cue.end
+            }
+        }
+        val upcoming=cues.getOrNull(last+1)
+        if (upcoming!=null && upcoming.start in (stamp+1)..<next) next=upcoming.start
+        return next.takeIf { it != Long.MAX_VALUE }
+    }
 }
 
 internal object CaptionFiles {

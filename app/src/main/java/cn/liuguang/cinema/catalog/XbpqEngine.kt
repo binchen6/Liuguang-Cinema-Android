@@ -99,31 +99,30 @@ object XbpqEngine {
     private fun encodeParam(value: String, charset: Charset): String =
         URLEncoder.encode(value, charset.name()).replace("+", "%20")
 
-    private fun substitute(template: String, key: String, page: Int, id: String, filters: Map<String, String>,
-                           charset: Charset = Charsets.UTF_8, encodeTokens: Boolean = true): String {
+    private val tokenPattern = Regex("""\*\*|\{wd\}|fysearch|\{key\}|\{cateId\}|\{catePg\}|\{pg\}|\{page\}|fyclass|fypage|fyid|\{id\}|\{\{fl\.([^|}]+)(?:\|\|)?\}\}""")
+
+    internal fun substitute(template: String, key: String, page: Int, id: String, filters: Map<String, String>,
+                            charset: Charset = Charsets.UTF_8, encodeTokens: Boolean = true): String {
         val encodedKey = if (encodeTokens) encodeParam(key, charset) else key
         val encodedId = if (encodeTokens) encodeParam(id, charset) else id
-        var out = template
-            .replace("**", encodedKey)
-            .replace("{wd}", encodedKey)
-            .replace("fysearch", encodedKey)
-            .replace("{key}", encodedKey)
-            .replace("{cateId}", encodedId)
-            .replace("{catePg}", page.toString())
-            .replace("{pg}", page.toString())
-            .replace("{page}", page.toString())
-            .replace("fyclass", encodedId)
-            .replace("fypage", page.toString())
-            .replace("fyid", encodedId)
-            .replace("{id}", encodedId)
-        for ((k, v) in filters) out = out.replace("{{fl.$k}}", v).replace("{{fl.$k||}}", v)
-        val section = Regex("""\[([^\]]+)]$""").find(out)
-        if (section != null) {
+        val pageText = page.toString()
+        val section = Regex("""\[([^\]]+)]$""").find(template)
+        val selected = if (section != null) {
             val first = section.groupValues[1].trim()
-            val main = out.substring(0, section.range.first)
-            out = if (page <= 1 && first.isNotEmpty()) first else main
+            val main = template.substring(0, section.range.first)
+            if (page <= 1 && first.isNotEmpty()) first else main
+        } else template
+        return tokenPattern.replace(selected) { match ->
+            when (val token = match.value) {
+                "**", "{wd}", "fysearch", "{key}" -> encodedKey
+                "{cateId}", "fyclass", "fyid", "{id}" -> encodedId
+                "{catePg}", "{pg}", "{page}", "fypage" -> pageText
+                else -> {
+                    val filterKey = match.groupValues[1]
+                    filters[filterKey] ?: token
+                }
+            }
         }
-        return out
     }
 
     private fun encodeFormTemplate(template: String, key: String, page: Int, id: String,
@@ -167,7 +166,7 @@ object XbpqEngine {
     private suspend fun fetch(site: Site, rule: JSONObject, url: String, key: String = "", page: Int = 1,
                               id: String = "", filters: Map<String, String> = emptyMap(), timeout: Long = 12): Fetched {
         val charset = charsetOf(rule)
-        val address = substitute(url, key, page, id, filters, charset).let { value ->
+        val address = url.let { value ->
             when {
                 value.startsWith("http://", true) || value.startsWith("https://", true) -> value
                 value.startsWith("//") -> "https:" + value

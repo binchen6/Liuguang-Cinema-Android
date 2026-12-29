@@ -91,7 +91,7 @@ public final class OkHttp {
         Request.Builder builder = new Request.Builder().url(url);
         applyHeaders(builder, headers);
         try (Response response = client.newCall(builder.build()).execute()) {
-            return response.body() == null ? "" : response.body().string();
+            return readBodyText(response);
         }
     }
     public static String string(String url, Map<String,String> params, Map<String,String> headers, Map<String,String> cookies) throws IOException {
@@ -113,7 +113,7 @@ public final class OkHttp {
     public static String string(Request request) throws IOException {
         try (Response response = client().newCall(request).execute()) {
             if (response.body() == null) throw new IOException("Empty response");
-            return response.body().string();
+            return readBodyText(response);
         }
     }
     public static byte[] bytes(String url) throws IOException { return bytes(url, Collections.emptyMap()); }
@@ -219,9 +219,20 @@ public final class OkHttp {
         applyHeaders(builder, headers);
         return builder.build();
     }
+    private static String readBodyText(Response response) throws IOException {
+        if (response.body() == null) return "";
+        byte[] raw = response.body().bytes();
+        if (raw.length == 0) return "";
+        String contentType = response.header("Content-Type");
+        try {
+            return cn.liuguang.cinema.data.RepositoryInput.INSTANCE.text(raw, contentType == null ? "" : contentType, cn.liuguang.cinema.data.RepositoryInput.LIMIT);
+        } catch (Throwable ignored) {
+            return new String(raw, StandardCharsets.UTF_8);
+        }
+    }
     private static OkResult result(Request request) throws IOException {
         try (Response response = client().newCall(request).execute()) {
-            String text = response.body() == null ? "" : response.body().string();
+            String text = readBodyText(response);
             return new OkResult(text, response.code(), response.headers(), response.request().url().toString());
         }
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,7 +75,7 @@ import androidx.compose.foundation.selection.selectable
     })
     val hasTime = !item.live && state.duration>0L
     val canSeek = hasTime && !engine.rollingWindow && state.player.isCurrentMediaItemSeekable
-    LaunchedEffect(item,state.controls,state.drawer,state.expanded) {
+    LaunchedEffect(item,state.controls,state.drawer,state.expanded,state.tvToolSeq) {
         if (!state.controls || state.drawer != null) return@LaunchedEffect
         val tool = state.tvTool
         state.tvTool = ""
@@ -152,6 +153,8 @@ import androidx.compose.foundation.selection.selectable
             verticalAlignment=Alignment.CenterVertically) {
             if (episodes)
                 TvAction(state,if(item.live) "频道" else "选集",Icons.AutoMirrored.Outlined.PlaylistPlay) { state.drawer=Drawer.Episodes }
+            if (item.queue != null)
+                TvAction(state,"播放队列",Icons.AutoMirrored.Outlined.QueueMusic) { state.drawer=Drawer.Queue }
             if (speed) TvAction(state,if(state.speed==1f) "倍速" else "${state.speed}×",Icons.Outlined.Speed) { state.drawer=Drawer.Speed }
             TvAction(state,if(item.audio) "音轨" else "画质",Icons.Outlined.Tune) { state.drawer=Drawer.Tracks }
             if(state.canSwitch(item)) TvAction(state,"换源",Icons.Outlined.SwapHoriz) { state.drawer=Drawer.Sources }

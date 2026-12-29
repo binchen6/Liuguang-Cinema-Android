@@ -109,8 +109,16 @@ internal data class SubtitleLook(
             var line by remember(loaded) { mutableStateOf("") }
             LaunchedEffect(player,loaded,timing,playing,position) {
                 do {
-                    line=loaded.active(timing.stamp(player.currentPosition.coerceAtLeast(0L)))
-                    if (playing) delay(40L)
+                    val now=player.currentPosition.coerceAtLeast(0L)
+                    val stamp=timing.stamp(now)
+                    line=loaded.active(stamp)
+                    if (playing) {
+                        val next=loaded.nextBoundaryMs(stamp)
+                        val speed=(player.playbackParameters.speed*timing.speed).coerceAtLeast(0.25f)
+                        val waitMs=if (next==null) 350L
+                            else ((next-stamp)/speed).toLong().coerceIn(35L,350L)
+                        delay(waitMs)
+                    }
                 } while (isActive && playing)
             }
             line

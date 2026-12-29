@@ -47,6 +47,8 @@ internal data class DirectoryReviewRow(val state: String = "",val hash: String =
     var active by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var committing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    val hasSyncedRepo = remember(groups) { groups.any { it.owner.fromPeer } }
+    var promoteSynced by remember(request) { mutableStateOf(true) }
     val chosen = groups.filter { rows[it.id]?.grant == true }
     val queued = groups.filter { rows[it.id]?.queued == true }
     val hasUz = remember { groups.any { it.first.scriptSource?.uz == true } }
@@ -166,8 +168,13 @@ internal data class DirectoryReviewRow(val state: String = "",val hash: String =
                     }
                 }
             }
+            if (hasSyncedRepo) item {
+                Toggle("同时转为本机可信仓库",
+                    "同步仓库默认在隔离环境运行。开启后将为本次启用的同步仓库开通本地文件缓存，并支持复用网盘/B站账号。",
+                    promoteSynced) { promoteSynced = it }
+            }
             item {
-                Text("只启用信任的来源。组件在隔离进程读取目录，可访问公共网站。组件变更后需要重新确认。",
+                Text("只启用信任的来源。组件变更后需要重新确认。",
                     color=palette.onSurfaceVariant,style=typography.bodySmall)
             }
         }
@@ -187,6 +194,12 @@ internal data class DirectoryReviewRow(val state: String = "",val hash: String =
                 model.work {
                     try {
                         model.catalog.approve(grants)
+                        if (hasSyncedRepo && promoteSynced) {
+                            val syncedRepos = chosen.map { it.owner }.filter { it.fromPeer }.distinctBy { it.origin }
+                            for (synced in syncedRepos) {
+                                model.catalog.promoteSyncedRepository(synced)
+                            }
+                        }
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         model.directoriesEnabled(request,total)
                     } catch (e: CancellationException) { throw e }

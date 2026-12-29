@@ -161,10 +161,12 @@ internal fun Overlay.handleKey(
     if (tv && preview == null && first) {
         when (code) {
             AndroidKey.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                if (player.isPlaying) player.pause() else player.play()
-                touch(); return true
+                toggle(); return true
             }
-            AndroidKey.KEYCODE_MEDIA_PLAY -> { player.play(); touch(); return true }
+            AndroidKey.KEYCODE_MEDIA_PLAY -> {
+                if (engine.ended) engine.seekFromUser(0)
+                player.play(); touch(); return true
+            }
             AndroidKey.KEYCODE_MEDIA_PAUSE -> { player.pause(); touch(); return true }
             AndroidKey.KEYCODE_MEDIA_STOP -> { close(); return true }
             AndroidKey.KEYCODE_MEDIA_NEXT -> { tune(item, 1); return true }

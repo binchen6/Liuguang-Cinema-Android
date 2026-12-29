@@ -56,8 +56,14 @@ internal class TorrentPieceScheduler(
         val entry = entries[index] ?: entries[defaultIndex] ?: return null
         synchronized(scheduleLock) {
             if (activeIndex != entry.index) {
+                val previous = activeIndex
                 activeIndex = entry.index
                 lastScheduledPiece = -1
+                if (previous >= 0) {
+                    waitLock.withLock {
+                        fileChannels.remove(previous)?.let { runCatching { it.close() } }
+                    }
+                }
                 val priority = Array(numFiles) {
                     if (it == entry.index || entry.subtitles.any { s -> s.index == it }) Priority.DEFAULT
                     else Priority.IGNORE

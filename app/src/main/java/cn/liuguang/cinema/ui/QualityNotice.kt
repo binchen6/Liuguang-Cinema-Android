@@ -27,15 +27,17 @@ import kotlinx.coroutines.delay
     val progress = remember { Animatable(if (reduce) 1f else 0f) }
     LaunchedEffect(cue,hidden,reduce) {
         val age = SystemClock.elapsedRealtime() - cue.at
+        val hold = if (cue.durationMs > 0L) cue.durationMs else if (cue.failure) 1780L else 1040L
         if (hidden && age < 1500) delay(1500-age)
         if (!hidden && age < 1500) {
             if (reduce) progress.snapTo(1f) else progress.animateTo(1f,tween(145,easing=glide))
-            delay(if (cue.failure) 1780 else 1040)
+            delay(hold)
             if (!reduce) progress.animateTo(0f,tween(130))
         }
         feedback.clear(cue)
     }
-    if (hidden || SystemClock.elapsedRealtime() - cue.at > 3500) return
+    val maxAge = if (cue.durationMs > 0L) cue.durationMs + 2200L else 3500L
+    if (hidden || SystemClock.elapsedRealtime() - cue.at > maxAge) return
     Row(Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing)
         .padding(top=if (top) 66.dp else 14.dp,end=16.dp).graphicsLayer {
             val v = progress.value
