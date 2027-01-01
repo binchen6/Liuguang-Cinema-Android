@@ -22,6 +22,7 @@ interface IReadPublic {
     // Only the active local dialog can prepare a verified client handoff.
     boolean prepareClient(String ticket, int provider);
     oneway void leaveClient(String ticket);
+    oneway void requestStoragePermission();
     ParcelFileDescriptor get(String address, String headers);
     // Optional single bounded writer for an already authorized local live request.
     ParcelFileDescriptor openLive();

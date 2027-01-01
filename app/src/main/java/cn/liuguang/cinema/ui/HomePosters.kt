@@ -73,9 +73,11 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
     val continuing = !resume.finished && resume.position > 0 && model.store.flag("resume",true)
     val metadata = film.target(model.catalog.find(film.site)) == CatalogTarget.Title
     val dynamic = LocalGlass.current.dynamic
-    Box(Modifier.fillMaxSize().clipToBounds().background(ink).filmAction("查看详情") { model.open(film) }) {
-        Artwork(film,true,Modifier.fillMaxSize().graphicsLayer {
-            if (dynamic) {
+    Box(Modifier.fillMaxSize().clipToBounds().background(ink).filmAction("查看详情",
+        sharedKey = SharedArtworkKey(film.identity,"home-spotlight",true)) { model.open(film) }) {
+        val flying = sharedTransitionRunning()
+        Artwork(film,true,Modifier.fillMaxSize().sharedArtwork(film,"home-spotlight",true).graphicsLayer {
+            if (dynamic && !flying) {
                 translationY = scrollPx()*.24f
                 scaleX = 1f + (translationY/size.height.coerceAtLeast(1f))*.14f
                 scaleY = scaleX
@@ -98,7 +100,8 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
                 horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 CinemaButton(if (metadata) "查看详情" else if (continuing) "继续观看" else "立即播放",
                     if (metadata) Icons.Outlined.Info else Icons.Filled.PlayArrow,
-                    Modifier.widthIn(max = 162.dp)) { model.open(film,playNow = !metadata) }
+                    Modifier.widthIn(max = 162.dp),
+                    sharedKey = SharedArtworkKey(film.identity,"home-spotlight",true)) { model.open(film,playNow = !metadata) }
                 LensButton(if (saved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                     if (saved) "取消收藏" else "收藏",saved) { model.store.toggleFavorite(film) }
             }
@@ -152,9 +155,10 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(films,key = { it.identity }) { film ->
                 val progress = remember(revision,film) { model.store.resume(film) }
-                Column(Modifier.width(180.dp).focusRing(radius,Optic.Card).clip(radius).filmAction("继续观看") { model.open(film,playNow = true) }) {
+                Column(Modifier.width(180.dp).focusRing(radius,Optic.Card).clip(radius).filmAction("继续观看",
+                    sharedKey = SharedArtworkKey(film.identity,"home-resume",true)) { model.open(film,playNow = true) }) {
                     Box(Modifier.fillMaxWidth().aspectRatio(1.73f).clip(radius)) {
-                        Artwork(film,true,Modifier.fillMaxSize())
+                        Artwork(film,true,Modifier.fillMaxSize().sharedArtwork(film,"home-resume",true))
                         Box(Modifier.matchParentSize().background(Brush.verticalGradient(.35f to Color.Transparent,1f to Color.Black.copy(.84f))))
                         Row(Modifier.align(Alignment.BottomStart).padding(8.dp),verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.PlayArrow,null,tint = pearl,modifier = Modifier.size(19.dp))
@@ -220,13 +224,15 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
         return
     }
     var options by remember(film.identity) { mutableStateOf(false) }
-    val cell = modifier.focusRing(radius,Optic.Card).clip(radius)
-        .filmAction(longClick = { options = true }) { model.open(film) }
     val wide = layout == CatalogLayout.Wide
-    if (layout == CatalogLayout.List) FilmSummary(model,film,cell)
+    val origin = if (model.screen == Screen.Detail) "detail-recommendations" else "${model.screen.name}:${layout.name}"
+    val sharedKey = SharedArtworkKey(film.identity,origin,wide)
+    val cell = modifier.focusRing(radius,Optic.Card).clip(radius)
+        .filmAction(longClick = { options = true },sharedKey = sharedKey) { model.open(film) }
+    if (layout == CatalogLayout.List) FilmSummary(model,film,cell,sharedOrigin = origin)
     else Column(cell) {
         Box(Modifier.fillMaxWidth().aspectRatio(if(wide) wideRatio ?: 1.68f else .694f).clip(radius)) {
-            Artwork(film,wide,Modifier.fillMaxSize())
+            Artwork(film,wide,Modifier.fillMaxSize().sharedArtwork(film,origin,wide))
             if (film.score.toFloatOrNull()?.let { it in .1f..10f } == true) Box(Modifier.align(Alignment.TopStart)
                 .padding(6.dp).glass(RoundedCornerShape(7.dp),Optic.Cinema).padding(horizontal = 5.dp,vertical = 1.dp)) {
                 ScoreLabel(film.score,true)

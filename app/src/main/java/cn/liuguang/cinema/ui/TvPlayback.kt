@@ -42,7 +42,11 @@ import androidx.compose.foundation.selection.selectable
         listOf("字幕","弹幕").forEachIndexed { index,label ->
             val tab = index == 1
             val active = tab == comments
-            Box(Modifier.weight(1f).heightIn(min=52.dp).focusRequester(if (tab) second else first)
+            val req = if (tab) second else first
+            val otherReq = if (tab) first else second
+            Box(Modifier.weight(1f).heightIn(min=56.dp).focusRequester(req)
+                .tvFocusSelect(enabled = !active, selected = active, delayMs = 60L) { select(tab) }
+                .tvWrapKeys(index, 2, horizontal = true) { _ -> runCatching { otherReq.requestFocus() } }
                 .focusRing(controlRadius).clip(controlRadius)
                 .background(if (active) palette.primaryContainer else palette.surfaceVariant)
                 .selectable(active,role=Role.Tab) { select(tab) }.padding(8.dp),
@@ -139,6 +143,39 @@ import androidx.compose.foundation.selection.selectable
             if (next) TvIcon(Icons.Outlined.SkipNext,when { item.live -> "下一频道"; item.audio -> "下一首"; else -> "下一集" },
                 Modifier.tvAnchor(state,"next")) { state.tune(item,1) }
         }
+        val toolbarItems = buildList {
+            if (episodes) add("episodes")
+            if (item.queue != null) add("queue")
+            if (speed) add("speed")
+            add("tracks")
+            if (cn.liuguang.cinema.player.Mp3VideoOverride.needsManualPrompt(state.model.store, item, engine.failure.isNotEmpty())) add("mp4")
+            if (state.canSwitch(item)) add("sources")
+            add("captions")
+            if (!item.audio) add("danmaku")
+            if (!item.audio) add("ratio")
+            add("more")
+        }
+        val toolIcon = mapOf(
+            "episodes" to Icons.AutoMirrored.Outlined.PlaylistPlay.name,
+            "queue" to Icons.AutoMirrored.Outlined.QueueMusic.name,
+            "speed" to Icons.Outlined.Speed.name,
+            "tracks" to Icons.Outlined.Tune.name,
+            "mp4" to Icons.Outlined.Movie.name,
+            "sources" to Icons.Outlined.SwapHoriz.name,
+            "captions" to Icons.Outlined.ClosedCaption.name,
+            "danmaku" to Icons.Outlined.Forum.name,
+            "ratio" to Icons.Outlined.AspectRatio.name,
+            "more" to Icons.Outlined.MoreHoriz.name
+        )
+        @Composable fun wrapTool(id: String): Modifier {
+            val idx = toolbarItems.indexOf(id)
+            if (idx < 0) return Modifier
+            return Modifier.tvWrapKeys(idx, toolbarItems.size, horizontal = true) { target ->
+                toolIcon[toolbarItems[target]]?.let { iconKey ->
+                    runCatching { state.tvTarget(iconKey).requestFocus() }
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth().onPreviewKeyEvent {
                 // The full-width slider is geometrically closer than the play
                 // button to tools on the far right of a scrolled toolbar.
@@ -152,20 +189,24 @@ import androidx.compose.foundation.selection.selectable
             horizontalArrangement=Arrangement.spacedBy(if(layout.width>1000.dp) 15.dp else 6.dp),
             verticalAlignment=Alignment.CenterVertically) {
             if (episodes)
-                TvAction(state,if(item.live) "频道" else "选集",Icons.AutoMirrored.Outlined.PlaylistPlay) { state.drawer=Drawer.Episodes }
+                TvAction(state,if(item.live) "频道" else "选集",Icons.AutoMirrored.Outlined.PlaylistPlay,wrapTool("episodes")) { state.drawer=Drawer.Episodes }
             if (item.queue != null)
-                TvAction(state,"播放队列",Icons.AutoMirrored.Outlined.QueueMusic) { state.drawer=Drawer.Queue }
-            if (speed) TvAction(state,if(state.speed==1f) "倍速" else "${state.speed}×",Icons.Outlined.Speed) { state.drawer=Drawer.Speed }
-            TvAction(state,if(item.audio) "音轨" else "画质",Icons.Outlined.Tune) { state.drawer=Drawer.Tracks }
-            if(state.canSwitch(item)) TvAction(state,"换源",Icons.Outlined.SwapHoriz) { state.drawer=Drawer.Sources }
-            TvAction(state,if(item.audio) "歌词" else "字幕",Icons.Outlined.ClosedCaption) { state.captions() }
-            if (!item.audio) TvAction(state,"弹幕",Icons.Outlined.Forum) { state.captions(comments=true) }
-            if (!item.audio) TvAction(state,"比例",Icons.Outlined.AspectRatio) {
+                TvAction(state,"播放队列",Icons.AutoMirrored.Outlined.QueueMusic,wrapTool("queue")) { state.drawer=Drawer.Queue }
+            if (speed) TvAction(state,if(state.speed==1f) "倍速" else "${state.speed}×",Icons.Outlined.Speed,wrapTool("speed")) { state.drawer=Drawer.Speed }
+            TvAction(state,if(item.audio) "音轨" else "画质",Icons.Outlined.Tune,wrapTool("tracks")) { state.drawer=Drawer.Tracks }
+            if (cn.liuguang.cinema.player.Mp3VideoOverride.needsManualPrompt(state.model.store, item, engine.failure.isNotEmpty()))
+                TvAction(state, if (item.forceMp4) "恢复音频" else "按视频播", Icons.Outlined.Movie,wrapTool("mp4")) {
+                    engine.setMp3AsMp4(!item.forceMp4)
+                }
+            if(state.canSwitch(item)) TvAction(state,"换源",Icons.Outlined.SwapHoriz,wrapTool("sources")) { state.drawer=Drawer.Sources }
+            TvAction(state,if(item.audio) "歌词" else "字幕",Icons.Outlined.ClosedCaption,wrapTool("captions")) { state.captions() }
+            if (!item.audio) TvAction(state,"弹幕",Icons.Outlined.Forum,wrapTool("danmaku")) { state.captions(comments=true) }
+            if (!item.audio) TvAction(state,"比例",Icons.Outlined.AspectRatio,wrapTool("ratio")) {
                 state.ratio=(state.ratio+1)%ratios.size
                 state.model.alert(ratios[state.ratio].first)
                 state.touch()
             }
-            TvAction(state,"更多",Icons.Outlined.MoreHoriz) { state.drawer=Drawer.More }
+            TvAction(state,"更多",Icons.Outlined.MoreHoriz,wrapTool("more")) { state.drawer=Drawer.More }
         }
     }
 }
@@ -181,14 +222,14 @@ private fun Modifier.tvAnchor(state: Overlay, target: String) =
     val active by animateFloatAsState(if(over) 1f else 0f,
         tween(if(LocalLayout.current.reduce) 0 else 130,easing=glide),label="电视工具")
     val color=lerp(pearl,ink,active)
-    Row(modifier.tvAnchor(state,icon.name).onFocusChanged { over=it.isFocused }.heightIn(min=48.dp)
+    Row(modifier.tvAnchor(state,icon.name).onFocusChanged { over=it.isFocused }.heightIn(min=54.dp)
         .clip(glassPill).background(lerp(Color.White.copy(.115f),pearl,active))
         .clickable(role=Role.Button) {
             onClick()
             if(state.drawer!=null) state.tvTool=icon.name
-        }.padding(horizontal=15.dp),
+        }.padding(horizontal=18.dp),
         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-        Icon(icon,null,Modifier.size(22.dp),tint=color)
+        Icon(icon,null,Modifier.size(25.dp),tint=color)
         Text(label,style=typography.titleSmall,color=color,maxLines=1)
     }
 }

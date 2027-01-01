@@ -50,15 +50,17 @@ internal enum class CatalogLayout(val title: String,val icon: ImageVector) {
 }
 
 @Composable internal fun FilmSummary(model: CinemaModel, film: Film, modifier: Modifier = Modifier,
-                                    site: String = "", more: (@Composable () -> Unit)? = null) {
+                                    site: String = "", sharedOrigin: String? = null,
+                                    more: (@Composable () -> Unit)? = null) {
     val revision by model.store.libraryRevision.collectAsState()
     val progress = remember(revision,film.identity) { model.store.resume(film) }
     val compact = LocalLayout.current.small
     val short = LocalLayout.current.width < 310.dp
+    val origin = sharedOrigin ?: "${model.screen.name}:summary"
     Row(modifier.fillMaxWidth().heightIn(min = if(compact) 90.dp else 118.dp),verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 13.dp)) {
         Box(Modifier.width(if (short) 55.dp else if(compact) 66.dp else 84.dp).aspectRatio(.715f).clip(radius)) {
-            Artwork(film,false,Modifier.fillMaxSize())
+            Artwork(film,false,Modifier.fillMaxSize().sharedArtwork(film,origin,false))
             if (progress.duration > 0 && !progress.finished) LinearProgressIndicator(
                 progress = { (progress.position.toFloat()/progress.duration).coerceIn(0f,1f) },
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp),

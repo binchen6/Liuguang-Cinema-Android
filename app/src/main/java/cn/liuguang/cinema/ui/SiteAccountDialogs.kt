@@ -203,12 +203,26 @@ import kotlinx.coroutines.*
                             blocked.onAuthorized?.invoke()
                         }
                     }
-                if (jar != null) {
-                    val filesFirst = remember(site,jar,version) { model.catalog.hostFilesFirst(site) }
-                    Toggle("优先使用本站的播放方案",
-                        if (!filesFirst) "先让站点处理网盘分享和磁力地址，沿用站点设置的线路、下载和代理。"
-                        else "应用优先打开可识别的磁力地址和支持的公开分享。已授权仓库的账号仍按规则复用。", !filesFirst) {
-                        if (!model.catalog.hostFilesFirst(site,jar,!it)) model.alert("站点或授权已变化，请重新打开统一授权")
+                val repoJarPair = remember(repoSites, version, generation) {
+                    repoSites.firstNotNullOfOrNull { candidate ->
+                        if (candidate.script) null else model.catalog.siteGrant(candidate)?.let { candidate to it }
+                    }
+                }
+                if (repoJarPair != null) {
+                    val (repoJarSite, repoJar) = repoJarPair
+                    val filesFirst = remember(site.source, repoSites, repoJar, version, generation) {
+                        model.catalog.hostFilesFirstForRepo(site.source, repoSites)
+                    }
+                    Toggle("优先使用本仓库的播放方案",
+                        if (!filesFirst) "由本仓库统一处理网盘分享和磁力地址，沿用本仓库的线路、下载与代理方案。"
+                        else "应用优先直接打开可识别的网盘分享（含夸克/UC/百度/阿里）和磁力地址，避免等待站点响应；已授权账号自动复用。",
+                        !filesFirst) { useRepo ->
+                        if (!model.catalog.hostFilesFirst(repoJarSite, repoJar, !useRepo)) {
+                            model.alert("仓库或授权已变化，请重新打开统一授权")
+                        } else {
+                            val key = model.catalog.repoPlaybackKey(repoJarSite.source)
+                            authScope.launch(Dispatchers.IO) { model.store.flush(key) }
+                        }
                     }
                 }
                 Text("选择网盘或 B 站服务：已登录账号可直接授权复用给整个当前仓库；未登录将自动弹出应用统一登录页。",style=typography.bodyMedium)

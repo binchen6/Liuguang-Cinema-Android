@@ -184,6 +184,7 @@ import cn.liuguang.cinema.data.*
                     state.engine.quality.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_TEXT))) { state.captions() }
                 WatchTool(Icons.Outlined.Forum,"弹幕",state.showComments && state.comments.isNotEmpty()) { state.captions(comments = true) }
                 if (!item.live) WatchTool(Icons.Outlined.Bedtime,"定时",note.remaining > 0 || note.minutesLeft > 0) { state.drawer = Drawer.Schedule }
+                if (!item.live && !item.audio) WatchTool(Icons.Outlined.Timelapse,"片头片尾",note.timing.own) { state.drawer = Drawer.Timing }
                 else WatchTool(Icons.Outlined.AspectRatio,"比例") {
                     state.ratio = (state.ratio+1)%ratios.size
                     model.alert(ratios[state.ratio].first)
@@ -196,7 +197,6 @@ import cn.liuguang.cinema.data.*
                 if (!item.live && item.currentLine.episodes.size == 1) {
                     if (film.description.isNotBlank()) Text(film.description,style = typography.bodyMedium,
                         color = palette.onSurfaceVariant,maxLines = 4,overflow = TextOverflow.Ellipsis)
-                    Entry("片头片尾",if (note.timing.own) "本片专属" else "跟随全局",Icons.Outlined.Timelapse) { state.drawer = Drawer.Timing }
                     Entry("画面与声音","解码、渲染和网络",Icons.Outlined.Tune) { model.go(Screen.PlayerSettings) }
                 }
                 if (item.live && item.stations.size > 1) Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {

@@ -36,6 +36,8 @@ internal enum class PermissionUse(val title: String, val purpose: String, val al
     MediaAlerts("媒体与通知","读取你允许的照片、视频、音频并显示离线下载、联动和授权进度。系统可能分次询问。","每项均可单独选择，拒绝后仍能手动打开文件。"),
     LibraryFolder("添加媒体文件夹","系统选择器将授予并保留所选目录的读取权限，用于建立和刷新媒体库。","也可以只打开单个文件。"),
     DownloadFolder("选择下载目录","仅为你选定的文件夹保留访问权限，将离线文件导出到该目录。","可继续使用应用内的默认存储位置。"),
+    AllFiles("访问设备上所有文件","部分仓库站点需要读取 /sdcard/TVBox 或 /sdcard/TV 等共享目录中的配置与本地文件。流光影院不会把应用内统一授权凭据写入公共目录。",
+        "不开启也能使用应用私有存储和大多数在线站点，需要时可在系统设置中随时撤销。"),
     Notification("发送通知","用于显示下载和联动进度、授权结果和更新提示。","仍可在应用内查看进度和结果。"),
     Link("联动状态通知","连接电脑时，通过通知显示联动状态和停止入口。","也可以在联动页面查看状态并手动停止。"),
     Focus("实时状态与超级岛","让系统显示下载进度、联动状态和授权结果。具体样式取决于设备和通知设置。","关闭实时状态仍可在应用内查看进度。"),
@@ -57,6 +59,7 @@ internal enum class PermissionUse(val title: String, val purpose: String, val al
             SystemIntegration.PERM_MEDIA_VISUAL -> Visual
             SystemIntegration.PERM_MEDIA_AUDIO -> Audio
             SystemIntegration.PERM_FILES -> DownloadFolder
+            SystemIntegration.PERM_ALL_FILES -> AllFiles
             SystemIntegration.PERM_OVERLAY -> Overlay
             SystemIntegration.PERM_INSTALL -> Install
             else -> App
@@ -115,5 +118,43 @@ internal class PermissionGuide {
     return { action ->
         if (runCatching { context.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED }.getOrDefault(false)) action()
         else guide.explain(PermissionUse.Camera,agree=action)
+    }
+}
+
+@Composable internal fun AllFilesPermissionPrompt(
+    siteName: String,
+    onDismiss: () -> Unit,
+    onGranted: () -> Unit
+) {
+    val context = LocalContext.current
+    val runtimeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (SystemIntegration.hasAllFilesAccess(context)) onGranted() else onDismiss()
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        if (SystemIntegration.hasAllFilesAccess(context)) onGranted()
+        onPauseOrDispose { }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        FeedColumn(Modifier.widthIn(max = 420.dp).fillMaxWidth().clip(largeRadius)
+            .background(palette.surface.copy(alpha = 1f)), inside = Modifier.padding(22.dp), tvBack = false,
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(PermissionUse.AllFiles.title, style = typography.titleLarge, color = palette.onSurface)
+            Text("「${siteName.take(40)}」请求访问设备上的所有文件。\n${PermissionUse.AllFiles.purpose}",
+                style = typography.bodyMedium, color = palette.onSurface)
+            Text(PermissionUse.AllFiles.alternative,
+                style = typography.bodySmall, color = palette.onSurfaceVariant)
+            Action("前往授权", Icons.Outlined.VerifiedUser, primary = true, modifier = Modifier.fillMaxWidth()) {
+                val perms = SystemIntegration.runtimePermissionsFor(SystemIntegration.PERM_ALL_FILES)
+                if (perms.isNotEmpty()) {
+                    runCatching { runtimeLauncher.launch(perms) }
+                        .onFailure { SystemIntegration.openAllFilesAccessSettings(context) }
+                } else {
+                    SystemIntegration.openAllFilesAccessSettings(context)
+                }
+            }
+            TextButton(onDismiss, Modifier.fillMaxWidth()) { Text("暂不") }
+        }
     }
 }

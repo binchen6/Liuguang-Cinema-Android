@@ -44,17 +44,11 @@ internal fun CinemaModel.refreshFromRemote(repo: Repository) {
     val choose = { model.picker=true }
     val refresh = { if (repo != null && model.selected === site && model.screen==Screen.Home) model.refreshFromRemote(repo) }
     val width = if(text) Modifier.widthIn(max=LocalLayout.current.width*.18f) else Modifier
-    val grow by animateFloatAsState(
-        if (lit) 1.05f else 1f,
-        if (LocalLayout.current.reduce) snap() else spring(dampingRatio = 0.78f, stiffness = 460f),
-        label = "片源按钮焦点"
-    )
     Box {
         Row(width.heightIn(min=48.dp).widthIn(min=48.dp).zIndex(if (lit) 2f else 0f).testTag("tv-source").onFocusChanged { over=it.isFocused }
             .tvConfirm(true,site,choose,refresh)
             .tvRelease(site,enabled=!model.picker,accepts={ it==NativeKey.KEYCODE_DPAD_DOWN },action=choose)
-            .graphicsLayer { scaleX = grow; scaleY = grow }
-            .then(if (lit) Modifier.border(3.dp, day.lightTrack.copy(.78f), glassPill) else Modifier)
+            .focusRing(glassPill,Optic.Control,stationary=true)
             .clip(glassPill).background(if(lit) pearl else ink.copy(.28f))
             .border(1.dp, if (lit) pearl else pearl.copy(.18f), glassPill)
             .combinedClickable(role=Role.Button,onClickLabel="切换仓库或站点",onLongClickLabel="刷新当前仓库",
@@ -95,7 +89,10 @@ internal fun CinemaModel.refreshFromRemote(repo: Repository) {
     val row = remember { FocusRequester() }
     val field = remember { FocusRequester() }
     val headings = remember { FocusRequester() }
+    val repoRequesters = remember(items.size) { (items.indices).associateWith { FocusRequester() } }
+    val siteScope = rememberCoroutineScope()
     val sites = remember(repo,filter) { repo?.sites.orEmpty().filter { it.name.contains(filter,true) } }
+    val siteRequesters = remember(repo?.id, filter, sites.size) { (sites.indices).associateWith { FocusRequester() } }
     val initial = remember(sites,active) { sites.indexOfFirst { it.hash==active }.coerceAtLeast(0) }
     // Returning from the repository column must target a mounted row. The
     // originally selected site may have left the lazy viewport many rows ago.
@@ -129,15 +126,20 @@ internal fun CinemaModel.refreshFromRemote(repo: Repository) {
                 }
                 FeedList(Modifier.fillMaxWidth().weight(1f),state=repos,tvBack=false,
                     contentPadding = PaddingValues(6.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    items(items,key={ it.id }) { r ->
+                    itemsIndexed(items,key={ _, r -> r.id }) { rIdx, r ->
                         fun enter() {
                             if(repo?.id!=r.id) id=r.id
                             else if (tv && !runCatching { target.requestFocus() }.getOrDefault(false))
                                 headings.requestFocus()
                         }
                         val selected = repo?.id==r.id
-                        Column(Modifier.fillMaxWidth().heightIn(min=58.dp)
+                        Column(Modifier.fillMaxWidth().heightIn(min=64.dp)
+                            .focusRequester(repoRequesters.getValue(rIdx))
                             .then(if (selected) Modifier.focusRequester(group) else Modifier)
+                            .tvWrapKeys(rIdx, items.size, horizontal = false, wrapStart = rIdx == 0, wrapEnd = rIdx == items.lastIndex) { nextIdx ->
+                                id = items[nextIdx].id
+                                siteScope.tvFocusLazyIndex(repos, nextIdx, repoRequesters)
+                            }
                             .focusProperties { right=target }
                             .onFocusChanged { if(tv && it.isFocused) id=r.id }
                             .tvConfirm(tv,r,::enter) { refresh(r) }
@@ -165,7 +167,12 @@ internal fun CinemaModel.refreshFromRemote(repo: Repository) {
                     contentPadding = PaddingValues(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     itemsIndexed(sites) { i, site ->
                         val used=site.hash==active
-                        Box(Modifier.then(if (i==preview) Modifier.focusRequester(row) else Modifier)
+                        Box(Modifier.focusRequester(siteRequesters.getValue(i))
+                            .then(if (i==preview) Modifier.focusRequester(row) else Modifier)
+                            .tvWrapKeys(i, sites.size, horizontal = false, wrapStart = false, wrapEnd = i == sites.lastIndex) { nextIdx ->
+                                preview = nextIdx
+                                siteScope.tvFocusLazyIndex(siteState, nextIdx, siteRequesters)
+                            }
                             .onFocusChanged { if (tv && it.hasFocus) preview = i }
                             .focusProperties { left=group }) {
                             Entry(site.name,when {

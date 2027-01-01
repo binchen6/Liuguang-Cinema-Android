@@ -74,6 +74,17 @@ private fun Overlay.timeline(event: KeyEvent, item: Playback, focused: Boolean):
     return true
 }
 
+internal enum class TvUpKeyAction { None, OpenTiming, Summon, TuneChannel }
+
+internal fun tvUpKeyAction(tv: Boolean, controls: Boolean, previewActive: Boolean,
+                           drawerOpen: Boolean, locked: Boolean, liveMultiStation: Boolean,
+                           canTiming: Boolean = true): TvUpKeyAction = when {
+    !tv || drawerOpen || locked || previewActive || controls -> TvUpKeyAction.None
+    liveMultiStation -> TvUpKeyAction.TuneChannel
+    canTiming -> TvUpKeyAction.OpenTiming
+    else -> TvUpKeyAction.Summon
+}
+
 internal fun Overlay.tune(item: Playback, delta: Int) {
     if (engine.current != item) return
     if (item.live && item.stations.size > 1)
@@ -151,6 +162,30 @@ internal fun Overlay.handleKey(
         }
     }
     if (drawer != null) return false
+    if (key == Key.DirectionUp) {
+        when (tvUpKeyAction(tv,controls,preview != null,drawer != null,locked,item.live && item.stations.size > 1,
+                canTiming = !item.live && !item.audio && !engine.rollingWindow)) {
+            TvUpKeyAction.OpenTiming -> {
+                if (first) {
+                    touch()
+                    drawer = Drawer.Timing
+                }
+                return true
+            }
+            TvUpKeyAction.Summon -> {
+                if (event.type == KeyEventType.KeyDown && first) {
+                    touch()
+                    runCatching { actionFocus.requestFocus() }
+                }
+                return true
+            }
+            TvUpKeyAction.TuneChannel -> {
+                if (event.type == KeyEventType.KeyDown && first) tune(item,-1)
+                return true
+            }
+            TvUpKeyAction.None -> Unit
+        }
+    }
     val confirm = key.isConfirm()
     if (locked) {
         if (confirm) { locked = false; touch() }

@@ -83,7 +83,7 @@ class AuthorizationTimelineTest {
         }
     }
 
-    @Test fun promotionIsLimitedToActiveTasksAndStopsAtTheScanDeadline() {
+    @Test fun promotionCoversActiveTasksAndAuthSuccessUntilResume() {
         val island = FocusIslandNotifier
         val time = AuthorizationTimeline(AuthorizationPhase.ALBUM,1000L,30_000L)
         val pending = island.authPendingPayload("测试",time.state(1500L))
@@ -97,11 +97,49 @@ class AuthorizationTimelineTest {
         assertTrue(island.requestPromotion(island.downloadPayload("样片",1,3)))
         assertTrue(island.requestPromotion(island.downloadPayload("样片",0,0)))
         assertTrue(island.requestPromotion(island.linkPayload(false,"正在连接电脑")))
-        for (item in listOf(island.authCompletePayload("测试"),island.authFailurePayload("测试",true),
+        assertTrue(island.requestPromotion(island.authCompletePayload("测试")))
+        assertTrue(island.requestPromotion(island.sitePayload(LoginSite.UC,FocusIslandNotifier.SiteResult.SUCCESS)))
+        for (item in listOf(island.authFailurePayload("测试",true),island.authFailurePayload("测试",false),
+            island.sitePayload(LoginSite.UC,FocusIslandNotifier.SiteResult.FAILED),
+            island.sitePayload(LoginSite.UC,FocusIslandNotifier.SiteResult.EXPIRED),
             island.downloadPayload("样片",2,3,paused=true),island.downloadPayload("样片",3,3),
             island.linkPayload(false,"等待连接"),island.linkPayload(true,"已连接电脑"),
             island.previewPayload(50),island.playbackPayload(null,true,1,100))) {
             assertFalse(island.requestPromotion(item))
         }
+    }
+
+    @Test fun authSuccessHasNoIslandTimeoutOrInventedProgressWhileFailuresExpire() {
+        val island = FocusIslandNotifier
+        for (done in listOf(island.authCompletePayload("测试"),
+            island.sitePayload(LoginSite.UC,FocusIslandNotifier.SiteResult.SUCCESS))) {
+            assertFalse(done.indeterminate)
+            assertFalse(done.activeTask)
+            assertEquals(-1,island.percent(done))
+            assertTrue(done.smallText.isNotBlank())
+            val root = JSONObject(island.buildParamJson(done))
+            val v2 = root.getJSONObject("param_v2")
+            assertFalse(v2.has("timeout"))
+            val islandParam = v2.getJSONObject("param_island")
+            assertFalse(islandParam.has("islandTimeout"))
+            assertFalse(root.getJSONObject("param_island").has("islandTimeout"))
+            assertFalse(v2.getJSONObject("progressInfo").getBoolean("show"))
+            assertFalse(root.getJSONObject("progressInfo").getBoolean("show"))
+            assertEquals(-1,islandParam.getJSONObject("bigIslandArea").getInt("progress"))
+            assertTrue(island.requestPromotion(done))
+        }
+        for (failed in listOf(island.authFailurePayload("测试",true),island.authFailurePayload("测试",false),
+            island.sitePayload(LoginSite.UC,FocusIslandNotifier.SiteResult.FAILED),
+            island.sitePayload(LoginSite.UC,FocusIslandNotifier.SiteResult.EXPIRED))) {
+            assertFalse(island.requestPromotion(failed))
+            val root = JSONObject(island.buildParamJson(failed))
+            val v2 = root.getJSONObject("param_v2")
+            assertTrue(v2.has("timeout"))
+            assertTrue(v2.getJSONObject("param_island").has("islandTimeout"))
+            assertFalse(v2.getJSONObject("progressInfo").getBoolean("show"))
+        }
+        val previewDone = JSONObject(island.buildParamJson(island.previewPayload(100))).getJSONObject("param_v2")
+        assertTrue(previewDone.has("timeout"))
+        assertTrue(previewDone.getJSONObject("param_island").has("islandTimeout"))
     }
 }

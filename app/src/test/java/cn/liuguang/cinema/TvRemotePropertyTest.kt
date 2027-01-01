@@ -5,6 +5,10 @@ import cn.liuguang.cinema.testutil.PropertyTest
 import cn.liuguang.cinema.ui.SettingsDirectory
 import cn.liuguang.cinema.ui.railFraction
 import cn.liuguang.cinema.ui.railNumber
+import cn.liuguang.cinema.ui.wrapFocusIndex
+import cn.liuguang.cinema.ui.wrapKeyTarget
+import cn.liuguang.cinema.ui.shouldAutoSelectFocus
+import androidx.compose.ui.input.key.Key
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -45,5 +49,28 @@ class TvRemotePropertyTest {
         val hit = SettingsDirectory.destination(Screen.Settings, "TMDB", tv = true)
         assertNotNull(hit)
         assertEquals("discovery", hit!!.id)
+    }
+
+    @Test fun wrapKeyTargetPreservesUpWrapAndHonoursAxisAndFlags() {
+        assertEquals(5, wrapKeyTarget(Key.DirectionUp, 0, 6, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertEquals(0, wrapKeyTarget(Key.DirectionDown, 5, 6, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertEquals(5, wrapKeyTarget(Key.DirectionLeft, 0, 6, horizontal = true, wrapStart = true, wrapEnd = true))
+        assertEquals(0, wrapKeyTarget(Key.DirectionRight, 5, 6, horizontal = true, wrapStart = true, wrapEnd = true))
+        assertNull(wrapKeyTarget(Key.DirectionUp, 0, 6, horizontal = true, wrapStart = true, wrapEnd = true))
+        assertNull(wrapKeyTarget(Key.DirectionUp, 0, 6, horizontal = false, wrapStart = false, wrapEnd = true))
+        assertNull(wrapKeyTarget(Key.DirectionRight, 5, 6, horizontal = true, wrapStart = true, wrapEnd = false))
+        assertNull(wrapKeyTarget(Key.DirectionUp, 0, 1, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertNull(wrapKeyTarget(Key.DirectionUp, 6, 6, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertNull(wrapKeyTarget(Key.DirectionUp, -1, 6, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertEquals(3, wrapFocusIndex(0, -2, 5))
+        assertEquals(4, wrapFocusIndex(1, -2, 5))
+    }
+
+    @Test fun autoFocusSelectFiresOnlyForSettledUnselectedFocusOnce() {
+        for (enabled in listOf(false, true)) for (tv in listOf(false, true)) for (focused in listOf(false, true))
+            for (selected in listOf(false, true)) for (fired in listOf(false, true)) {
+                val expected = enabled && tv && focused && !selected && !fired
+                assertEquals(expected, shouldAutoSelectFocus(enabled, tv, focused, selected, fired))
+            }
     }
 }

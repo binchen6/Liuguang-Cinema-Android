@@ -56,10 +56,10 @@ import kotlinx.coroutines.delay
 @Composable internal fun TvBillboard(film: Film, target: CatalogTarget, saved: Resume, focus: TvFocus, modifier: Modifier,
                                      play: () -> Unit, details: () -> Unit) {
     val layout = LocalLayout.current
-    val scale = LocalDensity.current.fontScale
+    val scale = LocalDensity.current.fontScale / TV_DEFAULT_FONT_BOOST
     BoxWithConstraints(modifier.testTag("vod-featured")) {
-        val tall = maxHeight >= 280.dp * scale
-        val mid = maxHeight >= 203.dp * scale
+        val tall = maxHeight >= 250.dp * scale.coerceAtLeast(.85f)
+        val mid = maxHeight >= 180.dp * scale.coerceAtLeast(.85f)
         val narrow = maxWidth < 780.dp
         val title = when {
             tall -> typography.displayLarge

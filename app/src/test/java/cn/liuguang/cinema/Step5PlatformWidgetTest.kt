@@ -1,6 +1,11 @@
 package cn.liuguang.cinema
 
+import cn.liuguang.cinema.data.Episode
 import cn.liuguang.cinema.data.Film
+import cn.liuguang.cinema.data.Line
+import cn.liuguang.cinema.data.Playback
+import cn.liuguang.cinema.player.MediaNotificationMeta
+import cn.liuguang.cinema.player.PlaybackArtworkCache
 import cn.liuguang.cinema.platform.CinemaShare
 import cn.liuguang.cinema.platform.FocusIslandNotifier
 import cn.liuguang.cinema.platform.FocusPayload
@@ -11,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -157,12 +163,140 @@ class Step5PlatformWidgetTest {
         assertTrue(provider.contains("return base.createNotification(session, mediaButtonPreferences, actionFactory, callback)"))
         assertFalse(provider.contains("FocusIslandNotifier.augment"))
         assertFalse(playback.contains("updatePlaybackIsland("))
+        assertTrue(playback.contains("MediaNotificationMeta.metadata("))
+        assertTrue(playback.contains("setArtworkData(artwork,"))
+        assertTrue(playback.contains("setBitmapLoader(PlaybackArtworkBitmapLoader())"))
+        assertTrue(playback.contains("override fun loadBitmapFromMetadata("))
+        assertTrue(playback.contains("coverCache.putIfCurrent(request.token"))
+        assertFalse(playback.contains("replaceMediaItem("))
+        assertFalse(playback.contains(".setArtist(item.film.actor"))
         val focus = source("src/main/java/cn/liuguang/cinema/platform/FocusIslandNotifier.kt",
             "app/src/main/java/cn/liuguang/cinema/platform/FocusIslandNotifier.kt",
             "../app/src/main/java/cn/liuguang/cinema/platform/FocusIslandNotifier.kt")
         assertTrue(focus.contains("context.getDrawable(R.drawable.notification)"))
         assertFalse(focus.contains("setColorized(true)"))
         assertFalse(focus.contains("setCustomContentView("))
+    }
+
+    @Test fun mediaNotificationTitlesUseFilmAndEpisodeWithoutActors() {
+        val film = Film("demo", "f1", "流浪地球2 [HD中字] 更新至第1集",
+            picture = "https://i0.hdslb.com/bfs/archive/cover.jpg@Referer=https://www.bilibili.com/",
+            actor = "演员甲, 演员乙",
+            lines = listOf(Line("主线A", listOf(Episode("第 3 集", "https://example.org/ep3.m3u8")))))
+        val item = Playback(film, line = 0, index = 0)
+        val title = MediaNotificationMeta.title(item)
+        val subtitle = MediaNotificationMeta.subtitle(item, "来源站点")
+        assertEquals("流浪地球2", title)
+        assertFalse(title.contains("第 3 集"))
+        assertEquals("第 3 集 · 来源站点", subtitle)
+        assertFalse(title.contains("演员"))
+        assertFalse(subtitle.contains("演员"))
+
+        val movie = Playback(cn.liuguang.cinema.data.singleFilm("同名片", "https://example.org/a.mp4", "demo"))
+        assertEquals("来源站点", MediaNotificationMeta.subtitle(movie, "来源站点"))
+        assertEquals("流光影院", MediaNotificationMeta.subtitle(movie, ""))
+        val blank = Playback(cn.liuguang.cinema.data.singleFilm(" ", "https://example.org/b.mp4", "demo").copy(name = " "))
+        assertEquals("流光影院", MediaNotificationMeta.title(blank))
+    }
+
+    @Test fun mediaArtworkCandidatesFitSizeAndBoundedCacheGeneration() {
+        val film = Film("demo", "f1", "片名",
+            picture = "https://i0.hdslb.com/bfs/archive/cover.jpg@Referer=https://www.bilibili.com/",
+            lines = listOf(Line("主线", listOf(Episode("第1集", "https://example.org/1.mp4")))))
+        val candidates = MediaNotificationMeta.coverCandidates(Playback(film))
+        assertTrue(candidates.isNotEmpty() && candidates.size <= 4)
+        assertEquals(candidates.size, candidates.map { it.first }.distinct().size)
+        assertTrue(candidates.all { it.first.isNotBlank() && !it.second.url.contains("@Referer") })
+        assertTrue(candidates.any { it.second.referer == "https://www.bilibili.com/" })
+        val privateFilm = film.copy(publicOnly = true, picture = "http://127.0.0.1/private.jpg", wide = "")
+        assertTrue(MediaNotificationMeta.coverCandidates(Playback(privateFilm)).isEmpty())
+
+        assertEquals(512 to 288, MediaNotificationMeta.fitSize(1920, 1080))
+        assertEquals(288 to 512, MediaNotificationMeta.fitSize(1080, 1920))
+        assertEquals(100 to 200, MediaNotificationMeta.fitSize(100, 200))
+        assertNull(MediaNotificationMeta.fitSize(0, 100))
+        assertNull(MediaNotificationMeta.fitSize(100, 100, 0))
+
+        val cache = PlaybackArtworkCache(maxEntries = 4, maxTotalBytes = 10_000, maxEntryBytes = 300)
+        val firstToken = cache.begin(setOf("a", "b"))
+        assertFalse(cache.putIfCurrent(firstToken - 1, "a", ByteArray(50) { 1 }))
+        assertFalse(cache.putIfCurrent(firstToken, "outside", ByteArray(50) { 1 }))
+        assertFalse(cache.putIfCurrent(firstToken, "a", ByteArray(301) { 1 }))
+        assertTrue(cache.putIfCurrent(firstToken, "a", ByteArray(250) { 1 }))
+
+        cache.invalidate()
+        assertFalse(cache.putIfCurrent(firstToken, "a", ByteArray(10)))
+
+        val nextToken = cache.begin(setOf("b", "c"))
+        assertFalse(cache.putIfCurrent(firstToken, "a", ByteArray(10) { 9 }))
+        assertNull(cache.findCached(listOf("otherFilmKey")))
+        assertTrue(cache.putIfCurrent(nextToken, "b", ByteArray(240) { 3 }))
+        val bEntry = cache.findCached(listOf("b"))
+        assertEquals("b", bEntry?.first)
+        assertEquals(240, bEntry?.second?.size)
+
+        val byteCapCache = PlaybackArtworkCache(maxEntries = 3, maxTotalBytes = 500, maxEntryBytes = 300)
+        val capToken = byteCapCache.begin(setOf("k1", "k2", "k3", "k4"))
+        assertTrue(byteCapCache.putIfCurrent(capToken, "k1", ByteArray(250) { 1 }))
+        assertTrue(byteCapCache.putIfCurrent(capToken, "k2", ByteArray(250) { 2 }))
+        assertTrue(byteCapCache.putIfCurrent(capToken, "k3", ByteArray(200) { 3 }))
+        assertNull(byteCapCache.findCached(listOf("k1")))
+        assertNotNull(byteCapCache.findCached(listOf("k2")))
+        assertNotNull(byteCapCache.findCached(listOf("k3")))
+        assertFalse(byteCapCache.putIfCurrent(capToken, "k4", ByteArray(301)))
+
+        val twoEntries = PlaybackArtworkCache(maxEntries = 2, maxTotalBytes = 10_000, maxEntryBytes = 1000)
+        val t = twoEntries.begin(setOf("k1", "k2", "k3"))
+        twoEntries.putIfCurrent(t, "k1", byteArrayOf(1))
+        twoEntries.putIfCurrent(t, "k2", byteArrayOf(2))
+        assertNotNull(twoEntries.findCached(listOf("k1")))
+        twoEntries.putIfCurrent(t, "k3", byteArrayOf(3))
+        assertNull("least-recently-used cover evicted", twoEntries.findCached(listOf("k2")))
+        assertNotNull(twoEntries.findCached(listOf("k1", "k3")))
+    }
+
+    @Test fun currentArtworkLoaderScopeMatchesOnlyActiveEpisodeAndGeneration() {
+        val ep1 = Film("demo", "s1", "剧集",
+            picture = "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p1.jpg",
+            lines = listOf(Line("主线", listOf(Episode("第1集", "https://example.org/1.m3u8")))))
+        val ep2 = ep1.copy(id = "s2", name = "另一部剧",
+            picture = "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2.jpg",
+            lines = listOf(Line("主线", listOf(Episode("第2集", "https://example.org/2.m3u8")))))
+        val item1 = Playback(ep1, index = 0)
+        val item2 = Playback(ep2, index = 0)
+        val list1 = MediaNotificationMeta.coverCandidates(item1)
+        val list2 = MediaNotificationMeta.coverCandidates(item2)
+        assertTrue(list1.isNotEmpty() && list2.isNotEmpty())
+        assertNotEquals(list1.first().second.url, list2.first().second.url)
+        val title = MediaNotificationMeta.title(item1)
+        val title2 = MediaNotificationMeta.title(item2)
+        val sub1 = MediaNotificationMeta.subtitle(item1, "站点")
+        val sub2 = MediaNotificationMeta.subtitle(item2, "站点")
+
+        val byUri = MediaNotificationMeta.matchingCandidates(title, sub1,
+            list1.first().second.url, title, sub1, list1)
+        assertEquals(1, byUri.size)
+        assertEquals(list1.first().first, byUri.first().first)
+
+        val staleUri = MediaNotificationMeta.matchingCandidates(title2, sub2,
+            list1.first().second.url, title2, sub2, list2)
+        assertTrue("old metadata artworkUri must never resolve to a new episode cover", staleUri.isEmpty())
+
+        val withoutUri = MediaNotificationMeta.matchingCandidates(title2, sub2, null, title2, sub2, list2)
+        assertEquals(list2, withoutUri)
+        val wrongTitle = MediaNotificationMeta.matchingCandidates("别的片", sub2, null, title2, sub2, list2)
+        assertTrue(wrongTitle.isEmpty())
+
+        val cache = PlaybackArtworkCache()
+        val token1 = cache.begin(setOf(list1.first().first))
+        assertTrue(cache.isCurrent(token1, list1.first().first))
+        assertFalse(cache.isCurrent(token1, list2.first().first))
+        val token2 = cache.begin(setOf(list2.first().first))
+        assertFalse(cache.isCurrent(token1, list1.first().first))
+        assertTrue(cache.isCurrent(token2, list2.first().first))
+        assertFalse(cache.putIfCurrent(token1, list1.first().first, ByteArray(100)))
+        cache.invalidate()
+        assertFalse(cache.isCurrent(token2, list2.first().first))
     }
 
     @Test fun shareSanitizesCredentialsLocalPathsAndClassifiesInbound() {

@@ -422,6 +422,7 @@ import androidx.compose.ui.platform.testTag
                     CategoryStrip(groups,groups.indexOf(group),Modifier.fillMaxWidth()) { group=groups[it]; pick=""; jump=null }
                 }
                 Row(Modifier.weight(1f).padding(top=4.dp),horizontalArrangement=Arrangement.spacedBy(layout.gap)) {
+                    val stationRequesters = remember(shown.size) { (shown.indices).associateWith { FocusRequester() } }
                     if (mainList) {
                         val size = if(split) Modifier.weight(if(layout.tv) .98f else .85f) else Modifier.fillMaxWidth()
                         FeedList(size.fillMaxHeight(),state=rows,viewport=Modifier.testTag("live-stations"),
@@ -431,13 +432,23 @@ import androidx.compose.ui.platform.testTag
                             if (shown.isEmpty() && list.isNotEmpty()) item {
                                 Hint(if(group=="收藏") "选择频道旁的爱心即可收藏。" else "未找到匹配频道。")
                             }
-                            items(shown,key = { it.key }) { ch ->
+                            itemsIndexed(shown,key = { _, it -> it.key }) { idx, ch ->
                                 val slot = match(ch) ?: programmes(ch).firstOrNull { now in it.start until it.end }
                                 val choose = { pick=ch.key; jump=slot?.start }
-                                StationTile(ch,numbers[ch.key] ?: 1,slot,now,active==ch,ch.key in favorite,
-                                    preview=if(layout.tv && split) choose else null,
-                                    select={ if(layout.tv && split && (slot == null || now in slot.start until slot.end)) tune(ch) else choose() },
-                                    play={ tune(ch) },favorite={ toggle(ch) })
+                                Box(if (layout.tv) Modifier.focusRequester(stationRequesters.getValue(idx))
+                                    .tvWrapKeys(idx, shown.size, horizontal = false, wrapStart = false, wrapEnd = idx == shown.lastIndex) { targetIdx ->
+                                        scope.tvFocusLazyIndex(rows, targetIdx, stationRequesters) { i ->
+                                            shown.getOrNull(i)?.let { targetCh ->
+                                                val s = match(targetCh) ?: programmes(targetCh).firstOrNull { now in it.start until it.end }
+                                                pick = targetCh.key; jump = s?.start
+                                            }
+                                        }
+                                    } else Modifier) {
+                                    StationTile(ch,numbers[ch.key] ?: 1,slot,now,active==ch,ch.key in favorite,
+                                        preview=if(layout.tv && split) choose else null,
+                                        select={ if(layout.tv && split && (slot == null || now in slot.start until slot.end)) tune(ch) else choose() },
+                                        play={ tune(ch) },favorite={ toggle(ch) })
+                                }
                             }
                         }
                     }

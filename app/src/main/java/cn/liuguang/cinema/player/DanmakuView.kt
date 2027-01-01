@@ -37,10 +37,10 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
             if (isAttachedToWindow) source.addListener(events)
         }
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, next.size*textScale,resources.displayMetrics)
-        val unchanged = !playerChanged && input === cues && rules == filter &&
+        val unchanged = !playerChanged && input == cues && rules == filter &&
             style == next && drawing.textSize == px && drawing.typeface == font
         if (unchanged) return
-        val discard = input !== cues || rules != filter
+        val discard = input != cues || rules != filter
         val measure = discard || style.layoutKey()!=next.layoutKey() || drawing.textSize!=px || drawing.typeface!=font
         drawing.typeface=font
         drawing.textSize=px
@@ -48,7 +48,6 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
         input=cues
         style=next
         rules=filter
-        if (discard) plan=null
         if (measure) arrange()
         invalidate()
     }
@@ -72,13 +71,16 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
         plan=null
     }
     override fun onSizeChanged(w: Int,h: Int,oldw: Int,oldh: Int) {
-        plan=null
         arrange()
     }
 
     private fun arrange() {
         building?.cancel()
-        if (!isAttachedToWindow || width<=0 || height<=0 || input.isEmpty()) return
+        if (!isAttachedToWindow || width<=0 || height<=0) return
+        if (input.isEmpty()) {
+            plan=null
+            return
+        }
         val w=width
         val h=height
         val text=Paint(drawing).apply { textScaleX=1f }
@@ -86,12 +88,13 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
         val cues=input
         val filter=rules
         val layout=style
+        val previousPlan=plan
         building=scope.launch {
             val result=try {
                 withContext(Dispatchers.Default) {
                     val visible=filter.apply(cues)
                     ensureActive()
-                    DanmakuPlan.build(visible,layout,w,h,lineHeight,density) { text.measureText(it) }
+                    DanmakuPlan.build(visible,layout,w,h,lineHeight,density,previousPlan) { text.measureText(it) }
                 }
             } catch (ex: CancellationException) { throw ex }
             catch (ex: Exception) {

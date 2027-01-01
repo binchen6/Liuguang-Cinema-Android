@@ -446,6 +446,10 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
     private var loadingDetail: Job? = null
     private var alternatives: Job? = null
     private var importing: Job? = null
+    internal var repoSync by mutableStateOf<RepoSyncState?>(null)
+        private set
+    private var repoSyncJob: Job? = null
+    private var repoSyncRunId = 0L
     private var resolving: Job? = null
     private var playbackAttemptId = 0L
     var preparingPlayback by mutableStateOf(false)
@@ -915,6 +919,98 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun refreshCurrentRepository() {
+        val site = selected ?: return
+        val repo = catalog.repositoryFor(site) ?: return
+        if (busy) { alert("仓库正在导入或更新，请稍候"); return }
+        repoSyncJob?.cancel()
+        val token = ++repoSyncRunId
+        val origin = repo.origin
+        val repoName = repo.name
+        val canFetchConfig = repo.origin.web() || LocalRepositoryStorage.isManagedFile(repo.origin)
+        val engine = RepoSyncEngine<Site>(
+            parallel = 4,
+            perSiteTimeoutMs = 25_000L,
+            keyOf = { it.hash },
+            nameOf = { it.name },
+            safeError = { error ->
+                error.forUser().replace(Regex("https?://\\S+"), "远程地址")
+                    .replace(Regex("[\\r\\n\\t]+"), " ").trim().take(48)
+            },
+            emit = { snapshot ->
+                if (token == repoSyncRunId) {
+                    repoSync = snapshot
+                    if (snapshot.finished) message = snapshot.summary
+                }
+            }
+        )
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                engine.run(
+                    runId = token,
+                    origin = origin,
+                    repoName = repoName,
+                    sitesAfterSync = {
+                        catalog.entries.value.firstOrNull { it.origin == origin }?.sites.orEmpty()
+                    },
+                    syncRepo = {
+                        if (!canFetchConfig) "本地快照仓库，按现有清单刷新各站"
+                        else {
+                            val fresh = catalog.refresh(repo)
+                            if (fresh.usingBackup) "主地址不可用，已改用备用地址"
+                            else "已同步仓库清单（${fresh.sites.size} 站）"
+                        }
+                    },
+                    loadSite = { target ->
+                        currentCoroutineContext().ensureActive()
+                        if (token != repoSyncRunId) throw CancellationException("已被新的仓库同步取代")
+                        if (!target.builtIn && !catalog.authorized(target) && !catalog.canAutoEnable(target))
+                            throw UserProblem("组件待授权")
+                        val page = catalog.query(target, CatalogRequest("home"), reload = true)
+                        when {
+                            page.films.isNotEmpty() -> "${page.films.size} 部影片"
+                            page.categories.isNotEmpty() -> "${page.categories.size} 个分类"
+                            else -> "已返回空列表"
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (token == repoSyncRunId) {
+                    val summary = "仓库同步未完成：${e.forUser().take(60)}"
+                    repoSync = repoSync?.copy(finished = true, summary = summary)
+                    message = summary
+                }
+            }
+            if (token == repoSyncRunId) {
+                val currentSel = selected
+                val updatedRepo = catalog.entries.value.firstOrNull { it.origin == origin }
+                if (currentSel != null && updatedRepo != null) {
+                    val replacement = updatedRepo.sites.firstOrNull { it.hash == currentSel.hash }
+                    if (replacement != null) {
+                        selected = replacement
+                        loadPage(page.category, page.filters, more = false, automatic = false, refresh = false)
+                    } else if (screen == Screen.Home && selected?.hash == currentSel.hash) {
+                        afterCatalogChange()
+                    }
+                }
+            }
+        }
+        repoSyncJob = job
+        job.invokeOnCompletion {
+            if (repoSyncJob === job) repoSyncJob = null
+        }
+    }
+
+    fun cancelRepoSync() {
+        repoSyncJob?.cancel()
+    }
+
+    fun dismissRepoSync() {
+        if (repoSync?.running != true) repoSync = null
+    }
+
     suspend fun refreshWhenIdle() {
         val network = connectivity ?: return
         snapshotFlow {
@@ -944,6 +1040,11 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelImport() { importing?.cancel(); busy = false; reconcileCatalog() }
     fun remove(repo: Repository) = work {
+        if (repoSync?.origin == repo.origin) {
+            ++repoSyncRunId
+            repoSyncJob?.cancel()
+            repoSync = null
+        }
         catalog.remove(repo)
         afterCatalogChange()
         message = "已移除 ${repo.name}"
@@ -998,6 +1099,10 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
             select(next)
         }
         if (!changingRepository && screen == Screen.Search && query.isNotBlank()) searchFor()
+    }
+    internal fun refreshSiteAfterPermission(site: Site) {
+        catalog.invalidateComponent(site)
+        selectSite(site, explicit = true)
     }
     fun select(site: Site?) = selectSite(site,false)
     private fun selectSite(site: Site?, explicit: Boolean) {
@@ -1154,11 +1259,11 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                     more = result.pages > number && result.films.isNotEmpty() && (!more || films.size > old.current.films.size))
                 if (needHome && !store.flag("private") && !site.fromPeer && !site.settingsDirectory &&
                     catalog.authorized(site) && home.categories.isNotEmpty()) {
-                    val upcoming = home.categories.map { it.id }.filter { it.isNotBlank() && it != actual }.take(2)
+                    val upcoming = home.categories.map { it.id }.filter { it.isNotBlank() && it != actual }.take(1)
                     if (upcoming.isNotEmpty()) {
                         prefetchJob?.cancel()
                         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-                            delay(280)
+                            delay(900)
                             for (catId in upcoming) {
                                 ensureActive()
                                 if (selected !== site || catalog.generation.value != revision) break
@@ -1477,6 +1582,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         if (screen != Screen.Detail) go(Screen.Detail)
         loadingDetail?.cancel()
         alternatives?.cancel()
+        prefetchJob?.cancel()
         val opensForm = site != null && (site.settingsDirectory || site.nativeForm(film))
         val readyFromSearch = !opensForm && site != null && (fromSearch || swap) && freshEpisodeList(site,film)
         detail = DetailState(film, loading = !readyFromSearch && (site != null || film.site == "bili"),alternatives = peers)
@@ -1515,8 +1621,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 val metadataOrPiandan = site != null && !site.fromPeer &&
                     (full.lines.isEmpty() || site.curated || site.recommendationShelf || site.ownRecommendations)
                 val autoAggregate = metadataOrPiandan && (!fromSearch && !swap || full.lines.isEmpty() && peers.isEmpty())
-                if (site != null && !opensForm && !store.flag("private") && full.name.isNotBlank() &&
-                    (autoAggregate || !fromSearch && !swap && site.changeable))
+                if (site != null && !opensForm && !store.flag("private") && full.name.isNotBlank() && autoAggregate)
                     findSources(automatic = true)
                 if (!store.flag("private") && TmdbService.isEnabled(store) && full.name.isNotBlank()) {
                     launch {
@@ -1821,6 +1926,8 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                                 input: suspend () -> Playback) {
         val owner = ++playbackAttemptId
         resolving?.cancel()
+        prefetchJob?.cancel()
+        alternatives?.cancel()
         preparingPlayback = true
         playbackIssue = ""
         resolving = work {
@@ -1943,12 +2050,17 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 offerFile(site,linked,value) { resolvePlayback(accept,onReady,useSite=true,bypassUnifiedAuth=true) { value } }
                 return@work
             }
-            val share = CloudShare.parse(rawUrl)
+            val directEpisode = if (initialIssue == null && site != null && catalog.hostFilesFirst(site) &&
+                !value.live && value.cacheId.isEmpty() && value.cast == null && value.stream.isEmpty())
+                CloudEpisode.parse(rawUrl, CloudEpisode.lineService(value.currentLine.name)?.provider) else null
+            val parsedShare = CloudShare.parse(rawUrl)
+            val share = parsedShare ?: directEpisode?.link
+            val shareAddress = if (parsedShare != null) rawUrl else directEpisode?.link?.official.orEmpty()
             // A local component may turn a share or magnet into its own
             // managed queue, playback proxy or authorization interface.
-            val nativeFile = catalog.componentFirst(catalog.find(value.film.site),rawUrl,useSite)
+            val nativeFile = catalog.componentFirst(catalog.find(value.film.site), shareAddress.ifEmpty { rawUrl }, useSite)
             if (initialIssue == null && share != null && !nativeFile && !value.live && value.cacheId.isEmpty()) {
-                if (accept()) presentShare(rawUrl,value.film.site,CloudEpisode.parse(rawUrl,null))
+                if (accept()) presentShare(shareAddress, value.film.site, directEpisode ?: CloudEpisode.parse(rawUrl, null))
                 return@work
             }
             if (initialIssue == null && !nativeFile && cn.liuguang.cinema.player.MagnetStream.isTorrentOrMagnet(rawUrl) && !value.live && value.cacheId.isEmpty()) {
@@ -2161,6 +2273,13 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 }
                 onReady(request)
             }
+            } catch (e: cn.liuguang.cinema.catalog.DirectoryHost.DirectoryDismissed) {
+                currentCoroutineContext().ensureActive()
+                if (owner == playbackAttemptId && accept()) {
+                    playbackIssue = "站点播放窗口已关闭，未返回可用播放地址"
+                    message = playbackIssue
+                }
+                return@work
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

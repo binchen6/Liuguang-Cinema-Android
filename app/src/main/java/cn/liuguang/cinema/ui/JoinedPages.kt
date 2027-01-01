@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -206,34 +205,39 @@ private class LastContent<T>(var value: T)
         })
     val run = strip.slide
     Box(modifier.clipToBounds().then(gesture)) {
-        val keys = if (retained.isEmpty()) run.panes.map { it.page }
-            else order.filter { page -> page in retained || run.panes.any { it.page == page } }
+        // Canonical order never reorders existing slots, avoiding slot-table group moves.
+        val panePages = run.panes.map { it.page }
+        val keys = order.filter { page -> page in retained || page in panePages }
         keys.forEach { page ->
             key(page) {
                 val index = run.panes.indexOfFirst { it.page == page }
-                // Unplaced pages retain state without recording invisible display lists.
-                val traveling = Modifier.layout { measurable,constraints ->
+                // Retained but unplaced pages keep composition state without measuring,
+                // placing, drawing or recording a full LazyColumn on every pass.
+                val traveling = if (index < 0) {
+                    Modifier.layout { _, _ -> layout(0, 0) {} }
+                } else Modifier.layout { measurable, constraints ->
                     val child = measurable.measure(constraints)
-                    layout(child.width,child.height) { if (index >= 0) child.place(0,0) }
+                    layout(child.width, child.height) { child.place(0, 0) }
                 }.graphicsLayer {
-                    if (index < 0) return@graphicsLayer
-                    val width = size.width.roundToInt()
-                    val t = run.progress
-                    val left = (run.edge(index,t)*width).roundToInt()
-                    val right = (run.edge(index+1,t)*width).roundToInt()
-                    val x = (run.x(index,t)*width).roundToInt().coerceIn(right-width,left)
-                    val start = if (left == 0) 0 else left-x
-                    val end = if (right == width) width else right-x
-                    translationX = if (left >= right) width.toFloat() else (if (rtl) -x else x).toFloat()
-                    clip = true
-                    shape = if (left >= right || (start == 0 && end == width)) RectangleShape
-                        else if (rtl) PaneClip(width-end,width-start) else PaneClip(start,end)
-                    val coverage = (run.edge(index + 1, t) - run.edge(index, t)).coerceIn(0f, 1f)
-                    val calm = reduced || tv
-                    val scale = if (calm) 1f else .992f + .008f * coverage
-                    transformOrigin = TransformOrigin(.5f, .5f)
-                    scaleX = scale
-                    scaleY = scale
+                    if (tv) {
+                        clip = false
+                        translationX = 0f
+                        scaleX = 1f
+                        scaleY = 1f
+                        val t = run.progress
+                        alpha = (run.edge(index + 1, t) - run.edge(index, t)).coerceIn(0f, 1f)
+                    } else {
+                        val width = size.width.roundToInt()
+                        val t = run.progress
+                        val left = (run.edge(index, t) * width).roundToInt()
+                        val right = (run.edge(index + 1, t) * width).roundToInt()
+                        val x = (run.x(index, t) * width).roundToInt().coerceIn(right - width, left)
+                        translationX = if (left >= right) width.toFloat() else (if (rtl) -x else x).toFloat()
+                        scaleX = 1f
+                        scaleY = 1f
+                        alpha = 1f
+                        clip = false
+                    }
                 }
                 val bounds = if (wrap) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
                 Box(bounds.then(traveling).pageInput(selected == page)) { content(page) }

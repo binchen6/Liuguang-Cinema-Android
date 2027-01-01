@@ -139,7 +139,7 @@ class AuthorizationNotificationDeviceTest {
             FocusIslandNotifier.downloadPayload("离线样例",10,10) to false,
             FocusIslandNotifier.linkPayload(false,"正在连接电脑") to true,
             FocusIslandNotifier.linkPayload(true,"已连接电脑") to false,
-            FocusIslandNotifier.authCompletePayload("测试") to false,
+            FocusIslandNotifier.authCompletePayload("测试") to true,
             FocusIslandNotifier.authPendingPayload("测试") to true)
         for ((payload,promote) in samples) {
             val builder = Notification.Builder(app,payload.channel)
@@ -154,11 +154,18 @@ class AuthorizationNotificationDeviceTest {
         report("auth vectorIcons=${glyphs.size} built=${samples.size} privateDownload=true posted=false")
     }
 
+    /** Instrumentation startActivity is background-blocked (result 102) on HyperOS; shell am start is foreground-exempt. */
+    private fun launchMainForeground() {
+        val pfd = runner.uiAutomation.executeShellCommand(
+            "am start -n ${app.packageName}/cn.liuguang.cinema.MainActivity")
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
+    }
+
     private suspend fun setup() {
         checkTarget()
         if (!DirectoryForeground.available()) {
             report("foreground-request")
-            app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            launchMainForeground()
         }
         withTimeout(30_000) { while (!DirectoryForeground.available()) delay(100) }
         report("foreground-ready")
@@ -289,6 +296,8 @@ class AuthorizationNotificationDeviceTest {
                 check(done.notification.channelId == NotificationChannels.AUTH)
                 check(done.notification.smallIcon?.resId == R.drawable.notify_warning)
                 check(!done.notification.extras.getBoolean(NotificationCompat.EXTRA_REQUEST_PROMOTED_ONGOING))
+                check(done.notification.flags and Notification.FLAG_ONGOING_EVENT == 0)
+                check(done.notification.timeoutAfter == 120_000L)
                 delay(1500)
                 check(manager.activeNotifications.none { it.id == AuthorizationService.PENDING_ID })
                 report("auth replaced=true staleBlocked=true expired=true pending=0")
@@ -316,6 +325,111 @@ class AuthorizationNotificationDeviceTest {
                     timed.close()
                     FocusIslandNotifier.cancelAuthCompleteIsland(app)
                 }
+            }
+        }
+    }
+
+    private fun shellOut(command: String): String {
+        val pfd = runner.uiAutomation.executeShellCommand(command)
+        return android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use {
+            String(it.readBytes(), Charsets.UTF_8)
+        }
+    }
+
+    private fun findVisibleText(node: android.view.accessibility.AccessibilityNodeInfo?, expected: String): android.view.accessibility.AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isVisibleToUser && node.text?.toString() == expected) return node
+        for (i in 0 until node.childCount) {
+            val hit = findVisibleText(node.getChild(i), expected)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    private fun countNodes(node: android.view.accessibility.AccessibilityNodeInfo?): Int {
+        if (node == null) return 0
+        var sum = 1
+        for (i in 0 until node.childCount) sum += countNodes(node.getChild(i))
+        return sum
+    }
+
+    /** Tap the real SystemUI card coordinates with a real touch so SystemUI dispatches contentIntent. */
+    private suspend fun tapNotificationCardInShade(expected: String) {
+        shellOut("cmd statusbar expand-notifications")
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
+        var diag = ""
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val root = runner.uiAutomation.rootInActiveWindow
+            val node = findVisibleText(root, expected)
+            if (node != null) {
+                val rect = android.graphics.Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0) {
+                    shellOut("input tap ${rect.centerX()} ${rect.centerY()}")
+                    report("authSuccess cardTapped=true bounds=$rect")
+                    return
+                }
+            }
+            diag = "rootPkg=${root?.packageName} nodeCount=${countNodes(root)}"
+            delay(300)
+        }
+        shellOut("cmd statusbar collapse")
+        error("Notification card not visible in expanded shade ($diag)")
+    }
+
+    @Test fun successNoticePersistsUntilAppResume() {
+        runBlocking {
+            setup()
+            val enhanced = FocusIslandNotifier.isEnabled(CinemaData.vault)
+            val client = "常驻测试"
+            val title = "$client · 授权完成"
+            try {
+                app.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                withTimeout(10_000) { while (DirectoryForeground.available()) delay(100) }
+                FocusIslandNotifier.showAuthCompleteIsland(app,CinemaData.vault,client)
+                val row = delivered(FocusIslandNotifier.AUTH_ISLAND_ID,title)
+                val notice = row.notification
+                check(notice.channelId == NotificationChannels.AUTH)
+                check(notice.flags and Notification.FLAG_ONGOING_EVENT != 0)
+                check(notice.flags and Notification.FLAG_AUTO_CANCEL == 0)
+                // HyperOS NMS rewrites unset timeoutAfter to its PT72H default (259200000 ms).
+                report("authSuccess oemTimeoutAfter=${notice.timeoutAfter}")
+                check(notice.timeoutAfter == 0L || notice.timeoutAfter == 259_200_000L)
+                check(notice.smallIcon?.resId == R.drawable.notify_done)
+                val shape = shape(notice)
+                check(!shape.requested || shape.publicShape)
+                val param = notice.extras.getString(FocusIslandNotifier.EXTRA_PARAM)
+                if (enhanced) {
+                    check(param != null)
+                    val v2 = JSONObject(param).getJSONObject("param_v2")
+                    check(!v2.has("timeout"))
+                    check(!v2.getJSONObject("param_island").has("islandTimeout"))
+                    check(!v2.getJSONObject("progressInfo").getBoolean("show"))
+                    check(v2.getJSONObject("param_island").getJSONObject("bigIslandArea").getInt("progress") == -1)
+                } else check(param == null)
+                if (Build.VERSION.SDK_INT >= 36) {
+                    report("authSuccess promotionRequested=${shape.requested} oemEligible=${notice.hasPromotableCharacteristics()} " +
+                        "promotedAllowed=${SystemIntegration.promotedAllowed(app)} oemPromoted=${shape.promoted}")
+                    check(shape.requested == enhanced)
+                }
+                delay(2500)
+                val still = manager.activeNotifications.singleOrNull { it.id == FocusIslandNotifier.AUTH_ISLAND_ID }
+                check(still != null && still.key == row.key)
+                check(still.notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+                check(still.notification.flags and Notification.FLAG_AUTO_CANCEL == 0)
+                report("authSuccess persistent=true ongoing=true timeoutAfter=${still.notification.timeoutAfter} requested=${shape.requested} enhanced=$enhanced")
+
+                check(notice.contentIntent != null)
+                tapNotificationCardInShade(title)
+                withTimeout(10_000) {
+                    while (manager.activeNotifications.any { it.id == FocusIslandNotifier.AUTH_ISLAND_ID }) delay(100)
+                }
+                withTimeout(10_000) { while (!DirectoryForeground.available()) delay(100) }
+                report("authSuccess resumeCancelled=true")
+            } finally {
+                launchMainForeground()
+                FocusIslandNotifier.cancelAuthCompleteIsland(app)
             }
         }
     }

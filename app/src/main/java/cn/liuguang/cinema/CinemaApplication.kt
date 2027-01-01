@@ -9,6 +9,13 @@ import android.webkit.WebView
  * before the main login window. Give them a separate profile before any provider
  * or component can touch WebView. This does not grant access to login cookies. */
 class CinemaApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || getProcessName() == packageName) {
+            cn.liuguang.cinema.ui.SceneAssets.prewarm(this)
+        }
+    }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&

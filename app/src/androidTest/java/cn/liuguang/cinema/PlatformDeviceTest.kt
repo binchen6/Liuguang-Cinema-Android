@@ -34,7 +34,7 @@ class PlatformDeviceTest {
         val focus = SystemIntegration.focusAllowed(app)
         val promoted = SystemIntegration.promotedAllowed(app)
         val perms = SystemIntegration.permissions(app)
-        assertEquals(12, perms.size)
+        assertEquals(13, perms.size)
         Log.i("PlatformQA", "profile=${profile.osLabel} hyper=${profile.hyperOs} sdk=${profile.sdk} focus=$focus promoted=$promoted")
         if (SystemIntegration.isXiaomi(app)) {
             val raw = runCatching {

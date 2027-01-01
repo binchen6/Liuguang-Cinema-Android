@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -35,12 +36,39 @@ import kotlinx.coroutines.delay
 
 private val shadow = Shadow(Color.Black.copy(.8f), Offset(0f,1.5f),4f)
 
+internal data class FilmChromePolicy(
+    val compactPhone: Boolean,
+    val showSideMute: Boolean,
+    val showClock: Boolean,
+    val showInfo: Boolean,
+    val playSmall: Boolean,
+    val centerGap: Dp,
+    val actionMinHeight: Dp,
+    val richTablet: Boolean
+)
+
+internal fun filmChromePolicy(portrait: Boolean, small: Boolean, tablet: Boolean,
+                              widthDp: Float, heightDp: Float, fontScale: Float): FilmChromePolicy {
+    val compactPhone = !portrait && !tablet && heightDp < 460f
+    val short = portrait || widthDp < 690f || fontScale > 1.18f
+    return FilmChromePolicy(
+        compactPhone = compactPhone,
+        showSideMute = !portrait && !compactPhone,
+        showClock = !short && !compactPhone,
+        showInfo = !small && !compactPhone,
+        playSmall = small || compactPhone,
+        centerGap = if (compactPhone) 22.dp else if (portrait) 10.dp else 32.dp,
+        actionMinHeight = if (compactPhone) 42.dp else 48.dp,
+        richTablet = tablet && !portrait
+    )
+}
+
 @Composable private fun FilmAction(priority: Int, label: String, image: ImageVector? = null, prominent: Boolean = false,
-                                    onClick: () -> Unit) {
+                                    minHeight: Dp = 48.dp, onClick: () -> Unit) {
     val sky = LocalDaylight.current
     val glass = if (prominent) Modifier.glass(glassPill,Optic.Cinema,sky.choice) else Modifier
     val text = if (prominent) sky.onChoice else pearl
-    Box(Modifier.layoutId(priority).heightIn(min = 48.dp).widthIn(min = 54.dp).focusRing(glassPill,Optic.Cinema).clip(glassPill)
+    Box(Modifier.layoutId(priority).heightIn(min = minHeight).widthIn(min = 54.dp).focusRing(glassPill,Optic.Cinema).clip(glassPill)
         .clickable(role = Role.Button,onClick = onClick),contentAlignment = Alignment.Center) {
         Row(glass.padding(vertical = 8.dp,horizontal = if (prominent) 13.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -85,24 +113,25 @@ private val shadow = Shadow(Color.Black.copy(.8f), Offset(0f,1.5f),4f)
         state.pictureHeight.takeIf { it > 0 }?.let { "${it}P" },
         if (item.live || state.engine.rollingWindow) "直播" else null).filter(String::isNotBlank).distinct().joinToString("  ·  ")
     val brightness = LocalDaylight.current
+    val policy = filmChromePolicy(portrait,small,layout.tablet,layout.width.value,layout.height.value,font)
     fun tune(step: Int) = state.tune(item,step)
     @Composable fun Sources() {
-        if (state.canSwitch(item)) FilmAction(2,"换源",if (short) null else Icons.Outlined.SwapHoriz) { state.drawer = Drawer.Sources }
+        if (state.canSwitch(item)) FilmAction(2,"换源",if (short) null else Icons.Outlined.SwapHoriz,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Sources }
         if (canSelect) FilmAction(0,when {
             item.live -> "频道"
             !multiple -> "线路"
             else -> "选集"
-        }, if (short) null else Icons.AutoMirrored.Outlined.PlaylistPlay, prominent = true) { state.drawer = Drawer.Episodes }
+        }, if (short) null else Icons.AutoMirrored.Outlined.PlaylistPlay, prominent = true,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Episodes }
     }
     Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 4.dp),verticalAlignment = Alignment.CenterVertically) {
         LensButton(Icons.AutoMirrored.Outlined.ArrowBack,"返回") { state.close() }
         Column(Modifier.weight(1f).padding(horizontal = 9.dp),verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(item.title,style = typography.titleMedium.copy(shadow = shadow),fontWeight = FontWeight.Bold,color = Color.White,
                 maxLines = 1,overflow = TextOverflow.Ellipsis)
-            if (!small && info.isNotEmpty()) Text(info,style = typography.labelSmall,color = pearl.copy(.84f),
+            if (policy.showInfo && info.isNotEmpty()) Text(info,style = typography.labelSmall,color = pearl.copy(.84f),
                 maxLines = 1,overflow = TextOverflow.Ellipsis)
         }
-        if (!short) ClockText()
+        if (policy.showClock) ClockText()
         if (small) LensButton(Icons.Outlined.LockOpen,"锁定画面") { state.locked = true; state.touch() }
         if (item.cast != null) LensButton(Icons.Outlined.CastConnected,"管理投屏",true) { state.drawer = Drawer.Cast }
         else if (!portrait || layout.width >= 360.dp) LensButton(Icons.Outlined.Cast,"投屏") { state.drawer = Drawer.Cast }
@@ -113,17 +142,17 @@ private val shadow = Shadow(Color.Black.copy(.8f), Offset(0f,1.5f),4f)
         Box(Modifier.align(Alignment.CenterStart)) {
             LensButton(Icons.Outlined.LockOpen,"锁定画面") { state.locked = true; state.touch() }
         }
-        if (!portrait && !item.live && !state.engine.rollingWindow) Box(Modifier.align(Alignment.CenterEnd)) {
+        if (policy.showSideMute && !item.live && !state.engine.rollingWindow) Box(Modifier.align(Alignment.CenterEnd)) {
             LensButton(if (state.muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                 if (state.muted) "恢复声音" else "静音",state.muted) { state.mute() }
         }
         if (!service.buffering && service.failure.isBlank()) Row(Modifier.align(Alignment.Center).absoluteOffset(x = centerX, y = (-9).dp),
-            verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(if (portrait) 10.dp else 32.dp)) {
+            verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(policy.centerGap)) {
             if (item.live && multiple || service.canAdvance(-1))
                 LensButton(Icons.Outlined.SkipPrevious,if (item.live) "上个频道" else "上一集") { tune(-1) }
             else if (!item.live && state.duration > 0) LensButton(Icons.Outlined.Replay10,"后退十秒") { state.seek(state.pos-10000) }
             else Spacer(Modifier.size(48.dp))
-            PlayButton(state,focus)
+            PlayButton(state,focus,small = policy.playSmall)
             if (item.live && multiple || service.canAdvance(1))
                 LensButton(Icons.Outlined.SkipNext,if (item.live) "下个频道" else "下一集") { tune(1) }
             else if (!item.live && state.duration > 0) LensButton(Icons.Outlined.Forward10,"快进十秒") { state.seek(state.pos+10000) }
@@ -139,20 +168,24 @@ private val shadow = Shadow(Color.Black.copy(.8f), Offset(0f,1.5f),4f)
             Text(formatTime(state.duration),color = Color.White,style = label,maxLines = 1)
         }
         Row(Modifier.fillMaxWidth().glass(glassPill,Optic.Cinema,brightness.cinemaFill)
-            .padding(horizontal = if (short) 3.dp else 8.dp,vertical = 2.dp),verticalAlignment = Alignment.CenterVertically) {
-            if (small) PlayButton(state,focus)
+            .padding(horizontal = if (short) 3.dp else 8.dp,vertical = if (policy.compactPhone) 0.dp else 2.dp),verticalAlignment = Alignment.CenterVertically) {
+            if (small) PlayButton(state,focus,small = true)
             // Measure the natural width of each full label, including the active speed
             // and large fonts. Lower-priority actions are also in the More drawer.
             TransportActions(Modifier.weight(1f),short) {
                 if (!item.live) FilmAction(1,if (state.speed == 1f) "倍速" else "${state.speed}×",
-                    if (short) null else Icons.Outlined.Speed) { state.drawer = Drawer.Speed }
-                FilmAction(3,"画质",if (short) null else Icons.Outlined.HighQuality) { state.drawer = Drawer.Tracks }
-                FilmAction(4,"字幕",if (short) null else Icons.Outlined.ClosedCaption) { state.captions() }
-                FilmAction(5,"弹幕",if (short) null else Icons.Outlined.Forum) { state.captions(comments = true) }
+                    if (short) null else Icons.Outlined.Speed,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Speed }
+                FilmAction(3,"画质",if (short) null else Icons.Outlined.HighQuality,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Tracks }
+                if (!item.live && !item.audio && !service.rollingWindow)
+                    FilmAction(4,"片头片尾",if (short) null else Icons.Outlined.Timelapse,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Timing }
+                FilmAction(5,"字幕",if (short) null else Icons.Outlined.ClosedCaption,minHeight = policy.actionMinHeight) { state.captions() }
+                FilmAction(6,"弹幕",if (short) null else Icons.Outlined.Forum,minHeight = policy.actionMinHeight) { state.captions(comments = true) }
+                if (policy.richTablet && !item.live)
+                    FilmAction(7,"画面",Icons.Outlined.DisplaySettings,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Video }
                 if (!short && !item.live)
-                    FilmAction(7,"定时",Icons.Outlined.Bedtime) { state.drawer = Drawer.Schedule }
+                    FilmAction(9,"定时",Icons.Outlined.Bedtime,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Schedule }
                 Sources()
-                if (!portrait) Box(Modifier.layoutId(6)) {
+                if (!portrait) Box(Modifier.layoutId(8)) {
                     LensButton(Icons.Outlined.AspectRatio,"画面比例") {
                         state.ratio = (state.ratio+1)%ratios.size
                         model.alert(ratios[state.ratio].first)

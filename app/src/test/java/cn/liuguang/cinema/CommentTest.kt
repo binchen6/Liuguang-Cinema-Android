@@ -92,6 +92,30 @@ class CommentTest {
         }
         assertEquals(listOf("https://dm.video.qq.com/barrage/segment/a/t/v1/30000/60000"),calls)
     }
+    @Test fun shortSegmentsRetainInFlightCuesAndSkipDuplicatePrefetchDeliveries() = runBlocking {
+        val times=listOf(0L,2000L,4000L,6000L,8000L,10000L,12000L)
+        val index=times.indices.joinToString(",") { "\"${times[it]}\":{\"segment_name\":\"s$it.json\"}" }
+        val api = CommentCatalog(http = CommentHttp { url,_,_,_ ->
+            if (url.contains("base/a")) return@CommentHttp """{"segment_index":{$index}}""".toByteArray()
+            val part=url.substringAfterLast('/').removePrefix("s").removeSuffix(".json").toInt()
+            if (part>=4) """{"barrage_list":[]}""".toByteArray()
+            else """{"barrage_list":[{"content":"part$part","time_offset":"${part*2000+1800}"}]}""".toByteArray()
+        })
+        val track = CommentWindow(api,CommentMatch(CommentSource.Tencent,CommentEpisode("a","上集",1),"夜航"),"","")
+        val delivered=mutableListOf<List<Long>>()
+        var cues=emptyList<TimedText.Cue>()
+        track.update(100,60000) { cues=it; delivered.add(it.map { c -> c.start }) }
+        track.update(2300,60000) { cues=it; delivered.add(it.map { c -> c.start }) }
+        assertTrue(cues.map { it.start }.contains(1800L))
+        track.update(4300,60000) { cues=it; delivered.add(it.map { c -> c.start }) }
+        assertTrue("segment current-2 cue at 1800 must remain while still on screen",cues.map { it.start }.contains(1800L))
+        assertEquals(listOf(1800L,3800L,5800L,7800L),cues.map { it.start })
+        val countAfterSwitch=delivered.size
+        track.update(8300,60000) { cues=it; delivered.add(it.map { c -> c.start }) }
+        assertEquals("empty prefetches must not re-deliver an unchanged list",countAfterSwitch,delivered.size)
+        assertEquals(listOf(1800L,3800L,5800L,7800L),cues.map { it.start })
+    }
+
     @Test fun signingUsesOnlyLocalSettingsAndPath() = runBlocking {
         var called = 0
         val api = CommentCatalog({ JSONObject().put("app","sample").put("secret","test-only").toString() }, CommentHttp { url,headers,_,_ ->

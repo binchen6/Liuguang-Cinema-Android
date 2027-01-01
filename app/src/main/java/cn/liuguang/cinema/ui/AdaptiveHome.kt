@@ -2,6 +2,7 @@ package cn.liuguang.cinema.ui
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -124,10 +125,11 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
     val height = (if (compact) 144.dp else if (layout.tv) 189.dp else 220.dp) +
         ((scale-1f).coerceAtLeast(0f) * (if (compact) 85f else 112f)).dp
     Box(modifier.fillMaxWidth().testTag("vod-featured").heightIn(min = height).clip(largeRadius).background(ink)
-        .filmAction("查看详情") { model.open(film) }) {
+        .filmAction("查看详情",sharedKey = SharedArtworkKey(film.identity,"compact-featured",true)) { model.open(film) }) {
         Crossfade(film,modifier = Modifier.matchParentSize(),animationSpec = tween(if (layout.reduce) 0 else 205),label = "海报背景") {
             Box(Modifier.fillMaxSize(),contentAlignment = Alignment.CenterEnd) {
-                Artwork(it,true,Modifier.fillMaxWidth(if (layout.tv || layout.tablet) .63f else 1f).fillMaxHeight(),
+                Artwork(it,true,Modifier.fillMaxWidth(if (layout.tv || layout.tablet) .63f else 1f).fillMaxHeight()
+                    .sharedArtwork(it,"compact-featured",true),
                     edge = true,alignment = BiasAlignment(0f,-.44f))
             }
         }
@@ -147,12 +149,14 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
             if (!compact && film.description.isNotBlank() && !layout.tv) Text(film.description, style = typography.bodyMedium,
                 color = pearl.copy(.89f),maxLines = 2,overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                CinemaButton(title,if (metadata) Icons.Outlined.Info else Icons.Outlined.PlayArrow,Modifier.weight(1f,false)) {
+                CinemaButton(title,if (metadata) Icons.Outlined.Info else Icons.Outlined.PlayArrow,Modifier.weight(1f,false),
+                    sharedKey = SharedArtworkKey(film.identity,"compact-featured",true)) {
                     model.open(film,playNow = !metadata)
                 }
                 if (!metadata) {
-                    if (!compact) CinemaButton("详情",Icons.Outlined.Info,Modifier.weight(1f,false),false) { model.open(film) }
-                    else LensButton(Icons.Outlined.Info,"影片详情") { model.open(film) }
+                    val detailKey = SharedArtworkKey(film.identity,"compact-featured",true)
+                    if (!compact) CinemaButton("详情",Icons.Outlined.Info,Modifier.weight(1f,false),false,sharedKey = detailKey) { model.open(film) }
+                    else LensButton(Icons.Outlined.Info,"影片详情",sharedKey = detailKey) { model.open(film) }
                 }
             }
         }
@@ -258,7 +262,11 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
                     if (banner) full("featured") { FilmBanner(model,films.first(),compact = true) }
                     if (!page.more && page.problem.isNotBlank() || films.isEmpty()) full("status") { CatalogProblem(model) }
                     items(films.drop(if (banner) 1 else 0),key = { it.identity }) { film ->
-                        CatalogPoster(model,film,layout = if (compactText && view == CatalogLayout.Poster) CatalogLayout.List else view)
+                        CatalogPoster(model,film,Modifier.animateItem(
+                            fadeInSpec = sceneSpring,
+                            placementSpec = spring(dampingRatio = .88f,stiffness = 340f),
+                            fadeOutSpec = sceneSpring
+                        ),layout = if (compactText && view == CatalogLayout.Poster) CatalogLayout.List else view)
                     }
                     if (page.more && page.problem.isNotBlank() && films.isNotEmpty()) full("append-error") { CatalogProblem(model) }
                     if (page.loading && films.isNotEmpty()) full("next") { LinearProgressIndicator(Modifier.fillMaxWidth()) }

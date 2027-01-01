@@ -142,11 +142,11 @@ internal class SiteAccounts(private val store: Vault) {
             driveField.matchEntire(key)?.let { return if (it.groupValues[1].equals("uc",true)) LoginSite.UC else LoginSite.QUARK }
             return when (compact(key)) {
                 "quarkcookie","cookiequark","quarkpancookie","quarkdrivecookie","cookiequarkpan","panquarkcookie","quarkck","quarktoken","qkcookie","qkck" -> LoginSite.QUARK
-                "uccookie","cookieuc","ucpancookie","ucdrivecookie","cookieucpan","panuccookie","ucck","uctoken" -> LoginSite.UC
+                "uccookie","cookieuc","ucpancookie","ucdrivecookie","cookieucpan","panuccookie","ucck","uctoken","uctvtoken" -> LoginSite.UC
                 "baiducookie","cookiebaidu","baidupancookie","bdcookie","baidudrivecookie","cookiebaidupan","panbaiducookie",
                 "baidubduss","baidupanbduss","baiduck","bdck","baidutoken","bdtoken","bdpancookie" -> LoginSite.BAIDU
                 "bilicookie","bilibilicookie","cookiebili","cookiebilibili","bilisessdata","bilibilisessdata","bilick","bilibilick","bilitoken","bilibilitoken" -> LoginSite.BILI
-                "aliaccesstoken","alipanaccesstoken","aliyunaccesstoken","aliyundriveaccesstoken" -> LoginSite.ALI
+                "aliaccesstoken","alipanaccesstoken","aliyunaccesstoken","aliyundriveaccesstoken","alitk","alipantk","aliyuntk" -> LoginSite.ALI
                 else -> null
             }
         }

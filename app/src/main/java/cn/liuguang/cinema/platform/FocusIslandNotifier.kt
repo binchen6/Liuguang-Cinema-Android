@@ -203,8 +203,9 @@ object FocusIslandNotifier {
             ?: NotificationChannels.LIVE_ISLAND
         val accent = tone(payload).hex
         val compactTitle = if (id.startsWith("auth_") && state.isNotBlank()) state else title
-        val done = payload.channel == NotificationChannels.AUTH ||
-            state in setOf("已完成","演示结束")
+        val authDone = id == "auth_done"
+        val done = !authDone && (payload.channel == NotificationChannels.AUTH ||
+            state in setOf("已完成","演示结束"))
         fun build(titleLimit: Int, contentLimit: Int, shareLimit: Int): JSONObject {
             val base = JSONObject()
                 .put("type",2)
@@ -375,9 +376,9 @@ object FocusIslandNotifier {
     }
 
     internal fun requestPromotion(payload: FocusPayload): Boolean =
-        payload.activeTask && (payload.indeterminate || percent(payload) in 0..99)
+        payload.id == "auth_done" || (payload.activeTask && (payload.indeterminate || percent(payload) in 0..99))
 
-    /** Attaches HyperOS status data and an Android Live Update request for active operations. */
+    /** Attaches HyperOS status data and an Android Live Update request for active operations and persistent auth completion. */
     fun apply(context: Context, builder: Notification.Builder, payload: FocusPayload, useProgressStyle: Boolean = false) {
         runCatching {
             val json = buildParamJson(payload, context.packageName)
@@ -517,10 +518,10 @@ object FocusIslandNotifier {
                     .setContentText(payload.content)
                     .setShowWhen(false).setLocalOnly(true)
                     .setContentIntent(open)
-                    .setAutoCancel(true)
+                    .setOngoing(success)
+                    .setAutoCancel(!success)
                     .setOnlyAlertOnce(false)
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
-                    .setTimeoutAfter(120_000)
                     .setColor(tone(payload).argb)
                     .setCategory(if (success || review || rescan) Notification.CATEGORY_STATUS else Notification.CATEGORY_ERROR)
                     .addAction(Notification.Action.Builder(Icon.createWithResource(context,icon(payload)),when {
@@ -529,6 +530,7 @@ object FocusIslandNotifier {
                         review -> "查看结果"
                         else -> "返回重试"
                     },open).build())
+                if (!success) builder.setTimeoutAfter(120_000)
                 if (enhanced) apply(context,builder,payload,useProgressStyle=false)
                 manager.notify(AUTH_ISLAND_ID,builder.build())
             }

@@ -115,6 +115,53 @@ class DanmakuDisplayTest {
         assertTrue(sparse.rows.size<dense.rows.size)
     }
 
+    @Test fun scrollingLinesStayUntilCompletelyPastLeftEdge() = runBlocking {
+        val line=DanmakuPlan.build(listOf(cue(1000)),DanmakuStyle(),720,200,32f,2f) { 600f }.rows.single()
+        assertEquals(720f,line.x(720,1000),.01f)
+        assertTrue(line.x(720,line.end-60)+line.width>0f)
+        assertTrue(line.x(720,line.end)+line.width<0f)
+        assertTrue(line.x(720,2000)<line.x(720,1500))
+    }
+
+    @Test fun collisionUsesFullTravelAndWindowRebuildRetainsSharedLanes() = runBlocking {
+        val width=720
+        val style=DanmakuStyle(coverage=1f,density=2)
+        val measure:(String)->Float = { 50f+it.length*15f }
+        val stress=(0 until 200).map { i -> cue(i*170L,text="c$i-"+"宽".repeat(i%7*4)) }
+        val plan=DanmakuPlan.build(stress,style,width,360,32f,2f,null,measure)
+        fun assertNoOverlap(p: DanmakuPlan) {
+            for ((_,lines) in p.rows.groupBy { it.row }) {
+                for (i in lines.indices) for (j in i+1 until lines.size) {
+                    val a=lines[i]; val b=lines[j]
+                    val stop=minOf(a.end,b.end)
+                    var t=maxOf(a.cue.start,b.cue.start)
+                    while (t<=stop) {
+                        val ax=a.x(width,t); val bx=b.x(width,t)
+                        assertTrue("overlap in row ${a.row} at $t",bx>=ax+a.width || ax>=bx+b.width)
+                        t+=29L
+                    }
+                }
+            }
+        }
+        assertNoOverlap(plan)
+
+        val seg0=(0 until 25).map { cue(it*120L,text="old$it-${it%5}") }
+        val seg1=(0 until 25).map { cue(2000L+it*120L,text="keep$it-${it%4}") }
+        val seg2=(0 until 25).map { cue(5000L+it*120L,text="new$it-${it%3}") }
+        val first=DanmakuPlan.build(seg0+seg1,style,width,360,32f,2f,null,measure)
+        val again=DanmakuPlan.build(seg0+seg1,style,width,360,32f,2f,first,measure)
+        assertEquals(first.rows.map { Triple(it.row,it.duration,it.width) },again.rows.map { Triple(it.row,it.duration,it.width) })
+        val second=DanmakuPlan.build(seg1+seg2,style,width,360,32f,2f,first,measure)
+        val firstByCue=first.rows.associateBy { it.cue }
+        val kept=second.rows.filter { line ->
+            val old=firstByCue[line.cue]
+            old!=null && old.row==line.row && old.duration==line.duration
+        }
+        val detail=second.rows.mapNotNull { l -> firstByCue[l.cue]?.let { "${it.row}/${it.duration}->${l.row}/${l.duration}" } }.take(6)
+        assertTrue("kept=${kept.size} first=${first.rows.size} second=${second.rows.size} detail=$detail",kept.size>=10)
+        assertNoOverlap(second)
+    }
+
     @Test fun desktopJsonImportsAndFilteringRemainReversible() = runBlocking {
         val raw="""{"version":1,"rules":["剧透",{"Text":"屏蔽,整句","IsRegex":false},{"text":"^AD[0-9]+","isRegex":true},"剧透"]}"""
         val rules=CommentRules.decode(raw)

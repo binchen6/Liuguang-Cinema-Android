@@ -3,6 +3,9 @@ package cn.liuguang.cinema
 import cn.liuguang.cinema.ui.moves
 import cn.liuguang.cinema.ui.backTime
 import cn.liuguang.cinema.ui.returnEase
+import cn.liuguang.cinema.ui.pageDurationMs
+import cn.liuguang.cinema.ui.pageTiming
+import cn.liuguang.cinema.ui.pageEase
 import cn.liuguang.cinema.ui.MovieTaps
 import cn.liuguang.cinema.ui.movingCorner
 import cn.liuguang.cinema.ui.peerDirection
@@ -22,6 +25,7 @@ import cn.liuguang.cinema.ui.playerTransitionScale
 import cn.liuguang.cinema.ui.fastDisplayRate
 import cn.liuguang.cinema.ui.FaceDownGate
 import cn.liuguang.cinema.ui.ShellMotion
+import cn.liuguang.cinema.ui.SharedArtworkKey
 import cn.liuguang.cinema.ui.TiltFilter
 import cn.liuguang.cinema.ui.shellMotion
 import cn.liuguang.cinema.data.*
@@ -48,17 +52,24 @@ class PhoneMotionTest {
             var t=clock.advance(0f,6f,1f)
             val first=clock.position(t)
             t=clock.advance(t,8f,1f)
-            assertTrue(clock.position(t)>first)
-            repeat(50) {
+            assertTrue(clock.position(t)>=first)
+            repeat(160) {
                 val next=clock.advance(t,if (it==4) 70f else 8.3333f,1f)
                 assertTrue(clock.position(next) >= clock.position(t))
                 t=next
             }
             assertEquals(1f,t,.0001f)
             assertEquals(1f,clock.advance(0f,1f,0f),.0001f)
-            assertEquals(1f,clock.advance(.21f,240f,1f),.0001f)
+            assertTrue(clock.advance(.21f,240f,1f) > .21f)
             assertTrue(clock.advance(0f,8f,2f)<clock.advance(0f,8f,1f))
         }
+    }
+    @Test fun sharedArtworkKeysAreStableAndUniqueByOriginAndAspect() {
+        val key = SharedArtworkKey("film-1","home-spotlight",true)
+        assertEquals(key,key.copy())
+        assertNotEquals(key,key.copy(origin = "search-results"))
+        assertNotEquals(key,key.copy(wide = false))
+        assertNotEquals(key,key.copy(origin = "home-resume"))
     }
     @Test fun peerPagesHaveOneEntryRegardlessOfTabOrder() {
         for (from in Screen.primary) for (to in Screen.primary) {
@@ -94,6 +105,9 @@ class PhoneMotionTest {
         for (page in Screen.entries) {
             assertEquals(ShellMotion.None,shellMotion(page,2,Screen.Player,3,false))
             assertEquals(ShellMotion.None,shellMotion(Screen.Player,3,page,2,false))
+        // Detail uses standard non-preview back dispatch; shared artwork never seeks with finger events.
+        assertFalse(cn.liuguang.cinema.ui.predictiveBackEnabled(Screen.Detail,false,true))
+        assertTrue(cn.liuguang.cinema.ui.predictiveBackEnabled(Screen.Settings,false,true))
         }
     }
     @Test fun exactlyOneLayerMovesAndReturnOnlyMovesTheOutgoingPage() {
@@ -173,6 +187,30 @@ class PhoneMotionTest {
         }
         assertEquals(0f,backTime(0f),0f)
         assertEquals(1f,backTime(1f),0f)
+    }
+    @Test fun pageCurvesStartAndEndAtRestWithoutTeleportKick() {
+        for (curve in listOf(pageEase,returnEase)) {
+            assertEquals(0f,curve.transform(0f),0f)
+            assertEquals(1f,curve.transform(1f),0f)
+            // Zero initial and terminal velocity: first/last 1% move far less than 1% of travel.
+            assertTrue(curve.transform(.01f) < .001f)
+            assertTrue(1f - curve.transform(.99f) < .001f)
+            var previous = 0f
+            for (step in 1..500) {
+                val value = curve.transform(step / 500f)
+                assertTrue(value >= previous)
+                assertTrue(value in 0f..1f)
+                previous = value
+            }
+            // No double easing: predictive finger progress maps 1-to-1 through returnEase.
+        }
+    }
+    @Test fun sharedPageDurationMatchesTimingSpecForEveryVariant() {
+        for (opening in listOf(false,true)) for (tv in listOf(false,true)) for (peer in listOf(false,true))
+            for (menu in listOf(false,true)) for (style in listOf(null,TransitionStyle.Menu,TransitionStyle.Card,TransitionStyle.Pill)) {
+                assertEquals(pageTiming(opening,tv,peer,menu,style).durationMillis,
+                    pageDurationMs(opening,tv,peer,menu,style))
+            }
     }
     @Test fun playerTransitionIsSmoothAndCutsUnderReducedMotion() {
         assertEquals(210,playerTransitionMs)

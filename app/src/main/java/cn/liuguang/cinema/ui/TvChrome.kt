@@ -25,7 +25,7 @@ import kotlinx.coroutines.delay
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
-internal val Layout.tvBarHeight get() = if (height >= 600.dp) 78.dp else 64.dp
+internal val Layout.tvBarHeight get() = if (height >= 560.dp) 88.dp else 72.dp
 
 @Stable internal class TvFocus {
     val tab = FocusRequester()
@@ -61,17 +61,38 @@ internal val LocalTvFocus = staticCompositionLocalOf<TvFocus?> { null }
     val day = LocalDaylight.current
     val fg = if(home) pearl else palette.onSurface
     val accent = if(home) day.lightTrack else palette.primary
-    val wide = layout.width >= 945.dp && LocalDensity.current.fontScale <= 1.22f
-    val spacious = layout.width >= 1070.dp && LocalDensity.current.fontScale <= 1.12f
+    val wide = layout.width >= 945.dp && LocalDensity.current.fontScale <= 1.48f
+    val spacious = layout.width >= 1070.dp && LocalDensity.current.fontScale <= 1.40f
     val input = LocalInputModeManager.current
     val scale = LocalDensity.current.fontScale
     val insets = if (home) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
         .padding(start=layout.safeTv,end=layout.safeTv,top=(layout.safeTv*.38f).coerceAtMost(19.dp)) else Modifier
+    val site = model.selected
+    val showSource = home && site != null
+    val barItems = remember(home, showSource) {
+        buildList {
+            add("search")
+            Screen.primary.forEach { add("tab:${it.name}") }
+            if (showSource) add("source")
+            add("qr")
+            if (home) add("tune")
+        }
+    }
+    val barRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    fun barReq(id: String): FocusRequester = barRequesters.getOrPut(id) { FocusRequester() }
+    @Composable fun wrapBar(id: String): Modifier {
+        val idx = barItems.indexOf(id)
+        if (idx < 0) return Modifier
+        return Modifier.tvWrapKeys(idx, barItems.size, horizontal = true) { target ->
+            val targetId = barItems[target]
+            runCatching { barReq(targetId).requestFocus() }
+        }
+    }
     LaunchedEffect(model.root, focus) {
-        input.requestInputMode(InputMode.Keyboard)
+        if (input.inputMode != InputMode.Keyboard) input.requestInputMode(InputMode.Keyboard)
         if (model.root!=Screen.Mine) focus.roomTarget=null
         if (model.root!=Screen.Channel) focus.channelMenu=false
-        if (focus.roomTarget==null && (!focus.restoreShelf || !home)) {
+        if (!focus.inHeader && focus.roomTarget==null && (!focus.restoreShelf || !home)) {
             withFrameNanos { }
             focus.top()
         }
@@ -84,36 +105,44 @@ internal val LocalTvFocus = staticCompositionLocalOf<TvFocus?> { null }
         }.focusGroup().testTag("tv-navigation"),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(spacious) 14.dp else 6.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            CinemaMark(Modifier.size(if(wide) 35.dp else 28.dp),if(day.summer) Color(0xffff586e) else accent)
+            CinemaMark(Modifier.size(if(wide) 38.dp else 30.dp),if(day.summer) Color(0xffff586e) else accent)
             if(wide) Text("流光影院",color=fg,style=typography.titleLarge,fontWeight=FontWeight.Bold)
         }
         if(spacious) Spacer(Modifier.width(6.dp))
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).focusGroup().padding(vertical = 4.dp),
             horizontalArrangement=Arrangement.spacedBy(if(spacious) 10.dp else 4.dp),verticalAlignment=Alignment.CenterVertically) {
+            TvIcon(
+                Icons.Outlined.Search,
+                "搜索",
+                Modifier.testTag("nav-Search")
+                    .focusRequester(barReq("search"))
+                    .then(wrapBar("search")),
+                tint = fg,
+                focusBg = fg,
+                focusFg = if (home) ink else palette.surface
+            ) { model.go(Screen.Search) }
             for (screen in Screen.primary) {
-                val label = if (screen == Screen.Channel && layout.width < 890.dp * scale) "频道" else screen.title
+                val label = if (screen == Screen.Channel && layout.width < 890.dp * (scale / TV_DEFAULT_FONT_BOOST)) "频道" else screen.title
                 val selected = model.root == screen
+                val tabId = "tab:${screen.name}"
                 var over by remember { mutableStateOf(false) }
                 val fill = if(over) fg else if (selected) fg.copy(alpha = if (home) .12f else .08f) else Color.Transparent
-                val scaleTab by animateFloatAsState(
-                    if(over) 1.045f else 1f,
-                    if(layout.reduce) snap() else spring(dampingRatio = 0.78f, stiffness = 460f),
-                    label="主导航焦点"
-                )
-                Box(Modifier.then(if(selected) Modifier.focusRequester(focus.tab) else Modifier)
+                // Tabs switch on explicit confirm (CENTER), never on focus alone: traversing
+                // with a held D-pad must not navigate roots or start network loads.
+                Box(Modifier.focusRequester(barReq(tabId))
+                    .then(if(selected) Modifier.focusRequester(focus.tab) else Modifier)
+                    .then(wrapBar(tabId))
                     .tvConfirm(screen == Screen.Channel && selected,screen,{ focus.channelTools.requestFocus() },{ focus.channelMenu=true })
                     .onFocusChanged { over=it.isFocused }.focusProperties {
-                        if (home && model.page.current.films.isNotEmpty() && layout.height >= 480.dp && scale <= 1.4f) down=focus.primary
+                        if (home && model.page.current.films.isNotEmpty() && layout.height >= 480.dp && scale <= 1.68f) down=focus.primary
                         if (model.root==Screen.Mine) down=focus.roomFirst
                         if (model.root==Screen.Channel) down=focus.channelTools
-                    }.zIndex(if (over) 2f else 0f).heightIn(min=48.dp).testTag("nav-${screen.name}").semantics {
+                    }.heightIn(min=52.dp).testTag("nav-${screen.name}").semantics {
                         this.selected = selected
                         if (label != screen.title) contentDescription = screen.title
                     }
-                    .graphicsLayer { scaleX=scaleTab; scaleY=scaleTab }
-                    .then(if (over) Modifier.border(3.dp, accent.copy(.65f), glassPill) else Modifier)
                     .clip(glassPill).background(fill)
-                    .then(if (over) Modifier.border(1.5.dp, if (home) pearl else palette.surface, glassPill) else Modifier)
+                    .then(if (over) Modifier.border(2.5.dp, accent, glassPill) else Modifier)
                     .clickable(role=Role.Tab) { model.go(screen) }
                     .padding(horizontal=if(spacious) 18.dp else if (wide) 13.dp else 10.dp),contentAlignment=Alignment.Center) {
                     Text(label,Modifier.then(if(label != screen.title) Modifier.clearAndSetSemantics {} else Modifier),
@@ -125,13 +154,13 @@ internal val LocalTvFocus = staticCompositionLocalOf<TvFocus?> { null }
             }
         }
         if (home) {
-            val site = model.selected
-            if (site!=null) TvSourceButton(model,site,layout.width >= 755.dp && scale <= 1.35f)
-            TvIcon(Icons.Outlined.QrCode2,"扫码推送") { model.promptTvPush = true }
-            TvIcon(Icons.Outlined.Search,"搜索") { model.go(Screen.Search) }
-            TvIcon(Icons.Outlined.Tune,"片源管理") { model.go(Screen.Sources) }
+            if (site!=null) Box(Modifier.focusRequester(barReq("source")).then(wrapBar("source"))) {
+                TvSourceButton(model,site,layout.width >= 755.dp && scale <= 1.60f)
+            }
+            TvIcon(Icons.Outlined.QrCode2,"扫码推送",Modifier.focusRequester(barReq("qr")).then(wrapBar("qr"))) { model.promptTvPush = true }
+            TvIcon(Icons.Outlined.Tune,"片源管理",Modifier.focusRequester(barReq("tune")).then(wrapBar("tune"))) { model.go(Screen.Sources) }
         } else {
-            TvIcon(Icons.Outlined.QrCode2,"扫码推送", tint = fg, focusBg = fg, focusFg = palette.surface) { model.promptTvPush = true }
+            TvIcon(Icons.Outlined.QrCode2,"扫码推送",Modifier.focusRequester(barReq("qr")).then(wrapBar("qr")), tint = fg, focusBg = fg, focusFg = palette.surface) { model.promptTvPush = true }
         }
         if(spacious || wide && (!home || model.selected == null) || !home && layout.width >= 720.dp) TvClock(Modifier.padding(start=8.dp),fg)
     }
@@ -146,45 +175,30 @@ internal val LocalTvFocus = staticCompositionLocalOf<TvFocus?> { null }
     focusFg: Color = ink,
     action: () -> Unit
 ) {
-    val layout = LocalLayout.current
     val accent = LocalDaylight.current.lightTrack
     var over by remember { mutableStateOf(false) }
-    val grow by animateFloatAsState(
-        if (over) 1.09f else 1f,
-        if (layout.reduce) snap() else spring(dampingRatio = 0.78f, stiffness = 460f),
-        label = "图标焦点"
-    )
-    Box(modifier.size(48.dp).zIndex(if (over) 2f else 0f).onFocusChanged { over = it.isFocused }
-        .graphicsLayer { scaleX = grow; scaleY = grow }
-        .then(if (over) Modifier.border(3.dp, accent.copy(.75f), CircleShape) else Modifier)
+    Box(modifier.size(54.dp).onFocusChanged { over = it.isFocused }
         .clip(CircleShape)
         .background(if (over) focusBg else Color.Transparent)
+        .then(if (over) Modifier.border(2.5.dp, accent, CircleShape) else Modifier)
         .clickable(role = Role.Button, onClick = action),
         contentAlignment = Alignment.Center) {
-        Icon(icon, title, Modifier.size(25.dp), tint = if (over) focusFg else tint)
+        Icon(icon, title, Modifier.size(28.dp), tint = if (over) focusFg else tint)
     }
 }
 
 @Composable internal fun TvCommand(text:String, icon:ImageVector, modifier:Modifier=Modifier, primary:Boolean=false,
                                    action:()->Unit) {
     val day = LocalDaylight.current
-    val layout = LocalLayout.current
     var over by remember { mutableStateOf(false) }
     val active = if(over) pearl else if(primary) day.choice else Color(0x88242C38)
     val foreground = if(over) ink else if(primary) day.onChoice else pearl
-    val grow by animateFloatAsState(
-        if(over) 1.055f else 1f,
-        if(layout.reduce) snap() else spring(dampingRatio = 0.78f, stiffness = 460f),
-        label="操作焦点"
-    )
-    Row(modifier.heightIn(min=48.dp).zIndex(if (over) 2f else 0f).onFocusChanged { over=it.isFocused }
-        .graphicsLayer { scaleX=grow; scaleY=grow }
-        .then(if (over) Modifier.border(3.5.dp, day.lightTrack.copy(.82f), glassPill) else Modifier)
+    Row(modifier.heightIn(min=56.dp).onFocusChanged { over=it.isFocused }
         .clip(glassPill).background(active)
-        .border(if(over) 2.dp else 1.dp, if (over) pearl else pearl.copy(.24f), glassPill)
-        .clickable(role=Role.Button,onClick=action).padding(horizontal=22.dp,vertical=10.dp),
+        .border(if(over) 2.5.dp else 1.dp, if (over) day.lightTrack else pearl.copy(.24f), glassPill)
+        .clickable(role=Role.Button,onClick=action).padding(horizontal=26.dp,vertical=12.dp),
         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-        Icon(icon,null,Modifier.size(24.dp),tint=foreground)
+        Icon(icon,null,Modifier.size(26.dp),tint=foreground)
         Text(text,style=typography.titleMedium,color=foreground,fontWeight=FontWeight.Bold,maxLines=1,
             overflow=TextOverflow.Ellipsis)
     }

@@ -70,7 +70,7 @@ import kotlinx.coroutines.launch
     actions: @Composable RowScope.() -> Unit = {},
     blocks: LazyListScope.(Set<String>, String) -> Unit
 ) {
-    val layout = LocalLayout.current
+        val layout = LocalLayout.current
     val groups = SettingsDirectory.topics(page)
     val order = remember(page) { groups.map { it.id } }
     val pending = model.settingsTarget?.takeIf { it.first == page }?.second?.takeIf { it in order }
@@ -140,9 +140,10 @@ import kotlinx.coroutines.launch
         }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-            val split = (layout.tv || layout.tablet) && maxWidth >= 610.dp * scale.coerceAtMost(1.32f)
-            val rail = if (split) (maxWidth*.31f).coerceIn(182.dp,310.dp) else 0.dp
-            val width = (maxWidth - rail).coerceAtMost(820.dp)
+            val effectiveScale = if (layout.tv) (scale / TV_DEFAULT_FONT_BOOST).coerceAtLeast(1f) else scale
+            val split = (layout.tv || layout.tablet) && maxWidth >= 610.dp * effectiveScale.coerceAtMost(1.32f)
+            val rail = if (split) (maxWidth*.33f).coerceIn(210.dp,350.dp) else 0.dp
+            val width = (maxWidth - rail).coerceAtMost(860.dp)
             Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.Center) {
                 if (split) {
                     FeedColumn(Modifier.width(rail).fillMaxHeight(),
@@ -151,11 +152,14 @@ import kotlinx.coroutines.launch
                         enabled=model.screen == page,tvBack=!searching && !filtering,
                         verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         groups.forEachIndexed { index,group ->
+                            val prevGroup = groups[wrapFocusIndex(index, -1, groups.size)]
+                            val nextGroup = groups[wrapFocusIndex(index, +1, groups.size)]
                             TopicButton(page,group,selected==group.id && !filtering,true,
                                 Modifier.fillMaxWidth().focusRequester(topics.getValue(group.id))
+                                    .tvFocusSelect(enabled = !filtering, selected = selected == group.id, delayMs = 75L) { pick(group.id) }
                                     .focusProperties {
-                                        up = groups.getOrNull(index-1)?.let { topics.getValue(it.id) } ?: FocusRequester.Default
-                                        down = groups.getOrNull(index+1)?.let { topics.getValue(it.id) } ?: FocusRequester.Cancel
+                                        up = topics.getValue(prevGroup.id)
+                                        down = topics.getValue(nextGroup.id)
                                     }) { pick(group.id) }
                         }
                     }
@@ -168,10 +172,14 @@ import kotlinx.coroutines.launch
                         Row(Modifier.fillMaxWidth().padding(horizontal=edge,vertical=4.dp)
                             .clip(controlRadius).background(palette.onSurface.copy(.055f))
                             .then(if (fixed) Modifier else Modifier.horizontalScroll(scroll)).padding(3.dp)) {
-                            groups.forEach { group ->
+                            groups.forEachIndexed { index, group ->
                                 TopicButton(page,group,selected==group.id && !filtering,false,
                                     (if (fixed) Modifier.weight(1f) else Modifier.widthIn(min=56.dp*scale))
-                                        .focusRequester(topics.getValue(group.id))) { pick(group.id) }
+                                        .focusRequester(topics.getValue(group.id))
+                                        .tvFocusSelect(enabled = !filtering, selected = selected == group.id, delayMs = 75L) { pick(group.id) }
+                                        .tvWrapKeys(index, groups.size, horizontal = true) { target ->
+                                            runCatching { topics.getValue(groups[target].id).requestFocus() }
+                                        }) { pick(group.id) }
                             }
                         }
                     }
@@ -263,7 +271,7 @@ import kotlinx.coroutines.launch
     val ink = if (selected) palette.primary else palette.onSurface
     val reveal = remember { BringIntoViewRequester() }
     LaunchedEffect(selected,wide) { if (selected) reveal.bringIntoView() }
-    Column(modifier.heightIn(min=if(wide) 72.dp else 46.dp).bringIntoViewRequester(reveal)
+    Column(modifier.heightIn(min=if(wide) 82.dp else 50.dp).bringIntoViewRequester(reveal)
         .testTag("topic-${page.name}-${group.id}").focusRing(controlRadius,stationary=true)
         .clip(controlRadius).background(fill).drawBehind {
             if (selected) {

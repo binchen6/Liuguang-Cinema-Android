@@ -31,28 +31,24 @@ import kotlin.math.roundToInt
 /** A TV shelf owns one moving border. TelevisionHome owns forward paging:
  * restoring this border near the end must never request another page. */
 @Composable internal fun TvShelf(model: CinemaModel, films: List<Film>, selected: Int, row: LazyListState,
-                                request: FocusRequester, modifier: Modifier, choose:(Int)->Unit, open:(Film,Boolean)->Unit) {
+                                request: FocusRequester, modifier: Modifier, choose:(Int)->Unit, open:(Film,Boolean)->Unit,
+                                canWrapRight: Boolean = false) {
     val layout = LocalLayout.current
     val day = LocalDaylight.current
     val revision by model.store.revision.collectAsState()
     var reading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val cardRequesters = remember { mutableMapOf<Int, FocusRequester>() }
     BoxWithConstraints(modifier.onFocusChanged { reading = it.hasFocus }.focusGroup().testTag("vod-list")) {
         val edge = layout.safeTv
-        val gap = if (layout.width < 960.dp) 15.dp else 20.dp
+        val gap = if (layout.width < 960.dp) 16.dp else 22.dp
         val glow = 14.dp
-        val height = (maxHeight - glow * 2).coerceAtLeast(58.dp)
+        val height = (maxHeight - glow * 2).coerceAtLeast(64.dp)
         val px = LocalDensity.current
         val visible = maxWidth - edge * 2
-        val ideal = (height * 1.76f).coerceIn(133.dp, layout.width * .39f)
-        val count = ((visible + gap) / (ideal + gap)).roundToInt().coerceIn(2, 7)
+        val ideal = (height * 1.78f).coerceIn(176.dp, layout.width * .42f)
+        val count = ((visible + gap) / (ideal + gap)).roundToInt().coerceIn(2, 5)
         val width = with(px) { ((visible.roundToPx() - (count - 1) * gap.roundToPx()) / count).toDp() }
-        val step = with(px) { width.roundToPx() + gap.roundToPx() }
-        val jump by remember(row, selected) { derivedStateOf { kotlin.math.abs(row.firstVisibleItemIndex - selected) > 7 } }
-        val at by animateFloatAsState(
-            selected.toFloat(),
-            if (layout.reduce || jump) snap() else spring(dampingRatio = 0.80f, stiffness = 430f),
-            label = "遥控器选框"
-        )
         TvCellRow(glow) {
             LazyRow(state = row, modifier = Modifier.padding(horizontal = edge - glow).fillMaxSize().testTag("tv-shelf-row"),
                 contentPadding = PaddingValues(horizontal = glow, vertical = glow),
@@ -61,16 +57,18 @@ import kotlin.math.roundToInt
                     val resume = remember(revision, movie.identity) { model.store.resume(movie) }
                     val anchor = selected == index
                     val on = reading && anchor
-                    val rise by animateFloatAsState(
-                        if (on) 1.045f else 1f,
-                        if (layout.reduce) snap() else spring(dampingRatio = 0.78f, stiffness = 430f),
-                        label = "海报聚焦"
-                    )
+                    val cardReq = cardRequesters.getOrPut(index) { FocusRequester() }
                     Box(Modifier.size(width, height).zIndex(if (on) 2f else 0f)
+                        .focusRequester(cardReq)
                         .then(if (anchor) Modifier.focusRequester(request) else Modifier)
+                        .tvWrapKeys(index, films.size, horizontal = true, wrapStart = false, wrapEnd = canWrapRight) { target ->
+                            choose(target)
+                            scope.tvFocusLazyIndex(row, target, cardRequesters)
+                        }
                         .onFocusChanged { if (it.isFocused) choose(index) }
-                        .graphicsLayer { scaleX = rise; scaleY = rise }
-                        .clip(controlRadius).semantics { this.selected = anchor }
+                        .focusRing(controlRadius,Optic.Card,stationary=true)
+                        .clip(controlRadius)
+                        .semantics { this.selected = anchor }
                         .onPreviewKeyEvent {
                             when (it.nativeKeyEvent.keyCode) {
                                 NativeKey.KEYCODE_MEDIA_PLAY, NativeKey.KEYCODE_MEDIA_PLAY_PAUSE -> {
@@ -106,17 +104,6 @@ import kotlin.math.roundToInt
                     }
                 }
             }
-        }
-        if (reading) {
-            val frameRadius = RoundedCornerShape(16.dp)
-            Box(Modifier.offset(edge, glow).size(width, height).graphicsLayer {
-                // Scroll offsets track every frame. Only movement between cards is interpolated.
-                translationX = (at - row.firstVisibleItemIndex) * step - row.firstVisibleItemScrollOffset
-                scaleX = 1.045f; scaleY = 1.045f
-            }
-                .border(6.dp, day.lightTrack.copy(.42f), frameRadius)
-                .border(3.5.dp, ink.copy(.72f), controlRadius)
-                .border(2.5.dp, pearl, controlRadius))
         }
     }
 }

@@ -32,11 +32,8 @@ internal class DanmakuPlan private constructor(
                     val placement: Placement? = null) {
         val end = cue.start+duration
         val pinned = cue.mode == TimedText.Cue.TOP || cue.mode == TimedText.Cue.BOTTOM
-        fun x(view: Int, stamp: Long): Float {
-            if (pinned) return (view-width)*.5f
-            val distance = (view+width)*((stamp-cue.start).toFloat()/duration)
-            return if (cue.mode==TimedText.Cue.REVERSE) distance-width else view-distance
-        }
+        fun x(view: Int, stamp: Long): Float =
+            positionX(view,width,cue.mode,(stamp-cue.start).toFloat()/duration)
     }
 
     fun lastAt(stamp: Long): Int {
@@ -50,8 +47,18 @@ internal class DanmakuPlan private constructor(
     }
 
     companion object {
+        /** Extra travel beyond both edges so the full text (and stroke) clears before `end`. */
+        const val EXIT_PAD = 4f
+
+        fun positionX(view: Int, lineWidth: Float, mode: Int, fraction: Float): Float = when (mode) {
+            TimedText.Cue.TOP, TimedText.Cue.BOTTOM -> (view-lineWidth)*.5f
+            TimedText.Cue.REVERSE -> (view+lineWidth+2f*EXIT_PAD)*fraction-lineWidth-EXIT_PAD
+            else -> view-(view+lineWidth+EXIT_PAD)*fraction
+        }
+
         suspend fun build(input: List<TimedText.Cue>, style: DanmakuStyle, width: Int, height: Int,
-                          lineHeight: Float, density: Float, measure: (String)->Float): DanmakuPlan {
+                          lineHeight: Float, density: Float, previous: DanmakuPlan? = null,
+                          measure: (String)->Float): DanmakuPlan {
             require(width>0 && height>0 && lineHeight>0)
             val count = (height*style.coverage/lineHeight).toInt().coerceIn(1,100)
             val gap = (11+(3-style.density)*8)*density
@@ -60,13 +67,35 @@ internal class DanmakuPlan private constructor(
             val specials=java.util.PriorityQueue<Long>()
             val tails = arrayOfNulls<Line>(count)
             val lines = ArrayList<Line>()
-            var previous = -1L
+            val previousLines = previous?.let { plan ->
+                java.util.IdentityHashMap<TimedText.Cue,Line>().apply {
+                    for (line in plan.rows) putIfAbsent(line.cue,line)
+                }
+            }
+            val retainedByLane = if (previous == null) null else List(count) { ArrayList<Line>() }.also { lists ->
+                for (line in previous.rows) if (line.placement==null && line.row in 0 until count) lists[line.row].add(line)
+            }
+            val retainedCursors = IntArray(count)
+            fun laneFits(candW: Float, candDur: Long, candStart: Long, candMode: Int,
+                         candFixed: Boolean, last: Line?): Boolean {
+                if (last==null || candStart>=last.end) return true
+                if (last.pinned || candFixed || last.cue.mode!=candMode) return false
+                val lastX = last.x(width,candStart)
+                val candidateX = positionX(width,candW,candMode,0f)
+                val room = if (candMode==TimedText.Cue.REVERSE) lastX-(candidateX+candW)
+                    else candidateX-(lastX+last.width)
+                val candidateExitX = positionX(width,candW,candMode,(last.end-candStart).toFloat()/candDur)
+                val exit = if (candMode==TimedText.Cue.REVERSE) last.x(width,last.end)-(candidateExitX+candW)
+                    else candidateExitX
+                return room>=gap && exit>=gap
+            }
+            var previousStart = -1L
             var longest = 0L
             val context = currentCoroutineContext()
             for ((i,cue) in input.withIndex()) {
                 if (i%128==0) context.ensureActive()
-                if (cue.start<previous || !style.accepts(cue)) continue
-                previous=cue.start
+                if (cue.start<previousStart || !style.accepts(cue)) continue
+                previousStart=cue.start
                 while (active.isNotEmpty() && active.element()<=cue.start) active.remove()
                 if (active.size>=capacity) continue
                 val w = measure(cue.text)
@@ -90,20 +119,33 @@ internal class DanmakuPlan private constructor(
                 val duration = if (fixed) (4000.0/style.speed.coerceIn(.75f,1.5f)).roundToLong()
                     else (8200.0*(width/1280.0).coerceIn(.72,1.35) /
                         (style.speed*(1+w/(width*2.5)).coerceIn(1.0,1.28))).roundToLong()
-                for (k in tails.indices) {
-                    val lane = if (bottom) tails.lastIndex-k else k
-                    val last = tails[lane]
-                    if (last!=null && cue.start<last.end) {
-                        if (last.pinned || fixed || last.cue.mode!=cue.mode) continue
-                        val room = (cue.start-last.cue.start).toDouble()*(width+last.width)/last.duration-last.width
-                        val exit = width-(last.end-cue.start).toDouble()*(width+w)/duration
-                        if (room<gap || exit<gap) continue
-                    }
-                    val line=Line(cue,w,lane,duration)
+                val candidate = Line(cue,w,0,duration)
+                fun place(lane: Int, dur: Long) {
+                    val line=Line(cue,w,lane,dur)
                     tails[lane]=line
                     lines.add(line)
-                    longest=maxOf(longest,duration)
+                    longest=maxOf(longest,dur)
                     active.add(line.end)
+                }
+                val retained = previousLines?.get(cue)
+                if (retained!=null && retained.placement==null && retained.width==w &&
+                    retained.row in 0 until count &&
+                    laneFits(w,retained.duration,cue.start,cue.mode,fixed,tails[retained.row])) {
+                    place(retained.row,retained.duration)
+                    continue
+                }
+                for (k in tails.indices) {
+                    val lane = if (bottom) tails.lastIndex-k else k
+                    if (!laneFits(w,duration,cue.start,cue.mode,fixed,tails[lane])) continue
+                    val lanes = retainedByLane?.get(lane)
+                    if (lanes!=null) {
+                        while (retainedCursors[lane]<lanes.size && lanes[retainedCursors[lane]].cue.start<=cue.start)
+                            retainedCursors[lane]++
+                        val next = lanes.getOrNull(retainedCursors[lane])
+                        if (next!=null && !laneFits(next.width,next.duration,next.cue.start,next.cue.mode,next.pinned,candidate))
+                            continue
+                    }
+                    place(lane,duration)
                     break
                 }
             }

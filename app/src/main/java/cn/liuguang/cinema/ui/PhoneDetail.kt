@@ -99,9 +99,7 @@ import cn.liuguang.cinema.data.*
     val compressed = compact || layout.width.value < 118f + 72f * scale + 56f * tools || scale > 1.35f
     val poster = if (compact) (layout.width * .24f).coerceIn(59.dp,91.dp) else (layout.width * .29f).coerceIn(78.dp,147.dp)
     Box(Modifier.fillMaxWidth().stageEdge().background(lerp(light.skyTop, ink, if (light.light) .35f else .15f))) {
-        val haze = if (android.os.Build.VERSION.SDK_INT >= 31 && LocalGlass.current.enabled)
-            Modifier.blur(36.dp) else Modifier
-        Artwork(film,true,Modifier.matchParentSize().then(haze),edge = true,tmdbSummary = state.tmdb?.summary)
+        Artwork(film,true,Modifier.matchParentSize(),edge = true,tmdbSummary = state.tmdb?.summary)
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(
             light.skyTop.copy(.46f),light.skyTop.copy(.70f),ink.copy(.88f)))))
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to ink.copy(.48f),.56f to Color.Transparent,1f to ink.copy(.82f))))
@@ -112,7 +110,10 @@ import cn.liuguang.cinema.data.*
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 17.dp)) {
                 val shape = RoundedCornerShape(12.dp)
                 Box(Modifier.width(poster).aspectRatio(.695f).shadow(13.dp,shape).border(1.dp,pearl.copy(.22f),shape).clip(shape)) {
-                    Artwork(film,false,Modifier.matchParentSize(),edge = true,tmdbSummary = state.tmdb?.summary)
+                    val sourceWide = LocalSharedRoute.current?.active
+                        ?.takeIf { it.identity == film.identity }?.wide ?: false
+                    Artwork(film,sourceWide,Modifier.matchParentSize().sharedArtwork(film,"detail",sourceWide,target = true),
+                        edge = true,tmdbSummary = state.tmdb?.summary)
                     if (showResume && resume.duration > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(ink.copy(.64f))) {
                         Box(Modifier.fillMaxWidth(resume.progress).fillMaxHeight().background(signal))
                     }
@@ -222,7 +223,8 @@ import cn.liuguang.cinema.data.*
     val people = listOfNotNull(film.director.takeIf { it.isNotBlank() }?.let { "导演  $it" },
         film.actor.takeIf { it.isNotBlank() }?.let { "主演  $it" }).joinToString(if (expanded) "\n" else "   ·   ")
     if (film.description.isBlank() && people.isEmpty()) { DoubanLink(model,film); return }
-    val motion = if (LocalLayout.current.reduce) Modifier else Modifier.animateContentSize(tween(180,easing = glide))
+    val motion = if (LocalLayout.current.reduce) Modifier
+        else Modifier.animateContentSize(spring(dampingRatio = .88f,stiffness = 340f))
     Row(Modifier.fillMaxWidth().focusRing().clip(radius)
         .clickable(role = Role.Button,onClickLabel = if (expanded) "收起简介" else "展开简介") { expanded = !expanded }
         .padding(vertical = 8.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {

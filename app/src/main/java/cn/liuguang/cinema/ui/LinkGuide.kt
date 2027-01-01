@@ -436,6 +436,8 @@ private val LinkPath.prompt get() = when (this) {
     val sites = remember(generation, repositories, revision) { model.catalog.sites().filter(model.catalog::authorized) }
     var pending by remember { mutableStateOf<Invitation?>(null) }
     var forget by remember { mutableStateOf(false) }
+    var unifiedInteraction by remember(peer?.pin) { mutableStateOf<String?>(null) }
+    var unifiedRelay by remember(peer?.pin) { mutableStateOf<String?>(null) }
     var path by rememberSaveable(peer?.pin) { mutableStateOf(peer?.path ?: PathChoice.LAN) }
     var showScope by rememberSaveable { mutableStateOf(false) }
     val guide = rememberPermissionGuide()
@@ -492,6 +494,39 @@ private val LinkPath.prompt get() = when (this) {
         }
         if (showScope) items(sites) { site ->
             Toggle(site.name, site.source.label(), store.flag("share." + site.hash,true)) { model.catalog.share(site,it) }
+        }
+        if (peer != null) item {
+            val interactionTargets = remember(generation, revision) { model.catalog.interactionCandidates() }
+            val relayTargets = remember(generation, revision) { model.catalog.relayCandidates() }
+            val allInteraction = remember(generation, revision) { model.catalog.unifiedActionsShared() }
+            val allRelay = remember(generation, revision) { model.catalog.unifiedRelayShared() }
+            Section("电脑交互与媒体转发")
+            Panel {
+                Toggle("允许电脑交互",
+                    if (interactionTargets.isEmpty()) "暂无可授权的已共享站点，请先在上方允许共享并核对组件。"
+                    else "一次性允许当前电脑操作 ${interactionTargets.size} 个已共享且已授权站点（绑定当前电脑）。关闭将撤销全部电脑交互授权；单站可在片源管理中单独控制。",
+                    allInteraction) { checked ->
+                    if (checked) {
+                        val scope = model.catalog.unifiedInteractionScope()
+                        if (scope == null) model.alert("请先共享站点并核对目录组件授权") else unifiedInteraction = scope
+                    } else {
+                        model.catalog.shareAllActions(null)
+                        model.alert("已关闭全部电脑交互授权")
+                    }
+                }
+                Toggle("允许媒体转发",
+                    if (relayTargets.isEmpty()) "开启联动并共享已授权站点后可统一允许，仅本次会话有效。"
+                    else "一次性允许当前电脑读取 ${relayTargets.size} 个已共享且已授权站点的媒体。仅本次联动会话有效，停止联动、切换账号或重启后失效。",
+                    allRelay) { checked ->
+                    if (checked) {
+                        val scope = model.catalog.unifiedRelayScope()
+                        if (scope == null) model.alert("请先开启联动并共享已授权站点") else unifiedRelay = scope
+                    } else {
+                        model.catalog.shareAllRelay(null)
+                        model.alert("已关闭全部媒体转发")
+                    }
+                }
+            }
         }
         if (peer != null) item {
             TextButton({forget = true}) { Text("解除与此电脑的绑定",color=palette.onSurfaceVariant) }
@@ -551,6 +586,32 @@ private val LinkPath.prompt get() = when (this) {
             }
             model.work { LinkService.connect(context,request) }
             notifyPermission()
+        }
+    }
+    unifiedInteraction?.let { scope ->
+        Confirm("统一允许电脑交互？",
+            "仅对当前绑定的电脑（证书指纹尾号 ${peer?.pin?.takeLast(8).orEmpty()}）生效，一次性开放当前已共享且已授权站点。未共享或未核对的站点不会开放，可在「片源管理」中单独关闭或撤销。",
+            "允许当前电脑交互", { unifiedInteraction = null }) {
+            unifiedInteraction = null
+            model.work {
+                try {
+                    model.catalog.shareAllActions(scope)
+                    model.alert("已允许当前电脑与已共享站点交互")
+                } catch (e: UserProblem) { model.alert(e.forUser()) }
+            }
+        }
+    }
+    unifiedRelay?.let { scope ->
+        Confirm("统一允许媒体转发？",
+            "当播放依赖手机授权或本机代理时，当前电脑可通过局域网或数据线读取已共享且已授权站点的媒体，可能使用手机流量。仅限本次联动会话，停止联动、更换账号或重启应用后立即失效。",
+            "允许本次媒体转发", { unifiedRelay = null }) {
+            unifiedRelay = null
+            model.work {
+                try {
+                    model.catalog.shareAllRelay(scope)
+                    model.alert("已允许本次联动转发已共享站点的媒体")
+                } catch (e: UserProblem) { model.alert(e.forUser()) }
+            }
         }
     }
     if (forget) Confirm("解除绑定","电脑将无法再读取手机目录。下次连接需要重新扫码。","解除绑定",{forget = false}) {

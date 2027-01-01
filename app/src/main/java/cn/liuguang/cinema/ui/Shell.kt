@@ -3,6 +3,8 @@ package cn.liuguang.cinema.ui
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -10,8 +12,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -41,7 +41,6 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -109,12 +108,12 @@ internal fun shellMotion(from: Screen, fromDepth: Int, to: Screen, toDepth: Int,
 internal fun peerDirection(from: Screen,to: Screen): Int =
     if (Screen.primary.indexOf(to) < Screen.primary.indexOf(from)) -1 else 1
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable fun CinemaShell(model: CinemaModel, activity: MainActivity) {
     val layout = LocalLayout.current
     val message by model.store.errors.collectAsState()
     val durationScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val reduced = layout.reduce || durationScale?.scaleFactor == 0f
-    val canvas = LocalCanvas.current
     val notices = remember { SnackbarHostState() }
     val holder = rememberSaveableStateHolder()
     val player = model.screen == Screen.Player
@@ -146,11 +145,11 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
         if (player) {
             stageHeld = true
             browseHeld = true
-            playerPhase.animateTo(1f, tween(playerTransitionMs, easing = pageEase))
+            playerPhase.animateTo(1f, tween(if (layout.tv) 126 else playerTransitionMs, easing = pageEase))
             browseHeld = false
         } else {
             browseHeld = true
-            if (playerPhase.value > 0f) playerPhase.animateTo(0f, tween(playerTransitionMs, easing = returnEase))
+            if (playerPhase.value > 0f) playerPhase.animateTo(0f, tween(if (layout.tv) 104 else playerTransitionMs, easing = returnEase))
             else playerPhase.snapTo(0f)
             stageHeld = false
         }
@@ -206,45 +205,51 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
     val tvFocus = remember(theatre) { if(theatre) TvFocus() else null }
     val dock = atRoot && !theatre && !player
     val menus = remember(model) { MenuNavigation { model.screen } }
+    val sharedRoute = remember(model) { SharedRoute() }
+    LaunchedEffect(model.screen,model.detail?.film?.identity) {
+        if (model.screen != Screen.Detail) {
+            sharedRoute.open = false
+            delay(700)
+            if (model.screen != Screen.Detail) sharedRoute.active = null
+        } else if (sharedRoute.active?.identity != model.detail?.film?.identity) {
+            sharedRoute.open = false
+        }
+    }
     val path = model.stack.toList()
     val root = path.first()
+    val sharedEnabled = !layout.tv && !reduced
     val destination = remember(path,reduced) {
         Destination(path.last().takeUnless { path.size == 1 },path.size,menus.resolve(path,reduced))
     }
     val seek = remember { SeekableTransitionState(destination) }
     val navigation = rememberTransition(seek,label="页面")
-    val shellNow = shellMotion(
-        navigation.currentState.page ?: root, navigation.currentState.depth,
-        navigation.targetState.page ?: root, navigation.targetState.depth, reduced)
-    val activeOrigin = navigation.targetState.origin ?: navigation.currentState.origin
-    val recedeStyle = activeOrigin?.style
-    // Bound to the exact same SeekableTransitionState as pageTravel so predictive back
-    // un-blurs and rises the background 1-to-1 with the user's finger.
-    val recede = navigation.animateFloat(transitionSpec = {
-        pageTiming(targetState.depth > 1, layout.tv, false, activeOrigin != null, recedeStyle)
-    }, label = "父页退让") { state ->
-        if (!reduced && !layout.tv && state.depth > 1) 1f else 0f
-    }
+    fun activeOriginStyle(): TransitionStyle? =
+        (navigation.targetState.origin ?: navigation.currentState.origin)?.style
+    val routeDestination = destination
+    // Predictive gestures continue the same pane animation without re-seeking per pointer event.
+    val movingAnim = remember { mutableStateOf<Animatable<Float, AnimationVector1D>?>(null) }
+    var settingsGesture by remember { mutableStateOf(false) }
+    var gestureVelocity = 0f
     val surface = LocalHeaderSurface.current
-    if (player || (destination.page != null && navigation.currentState == destination &&
-            navigation.targetState == destination)) SideEffect { surface?.top = model.screen }
+    SideEffect {
+        if (player || (destination.page != null && navigation.currentState == destination &&
+                navigation.targetState == destination)) surface?.top = model.screen
+    }
     val scope = rememberCoroutineScope()
     var rollback by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(destination,reduced) {
         rollback?.cancel()
+        settingsGesture = false
+        gestureVelocity = 0f
         val motion = shellMotion(seek.currentState.page ?: root,seek.currentState.depth,
             destination.page ?: root,destination.depth,reduced)
         if ((motion == ShellMotion.None && seek.targetState == seek.currentState) || reduced || player ||
             seek.currentState.page == Screen.Player) seek.snapTo(destination)
         else {
-            // The elapsed time of the first composition is not part of the animation.
-            // Preserve progress when reversing or completing a predictive gesture.
-            if (seek.currentState == seek.targetState && seek.currentState != destination) {
-                // Start the reveal on the first composition instead of drawing
-                // the unchanged origin again while the seek clock attaches.
-                seek.seekTo(.020f,destination)
-            }
-            seek.animateTo(destination)
+            // Bookkeeping clock for pane retention only. seekTo keeps currentState (the
+            // outgoing pane) instead of letting animateTo reset it mid-transition.
+            seek.seekTo(seek.fraction.coerceIn(0f,1f),destination)
+            seek.animateTo(destination,sceneSpring)
         }
     }
     androidx.activity.compose.BackHandler(enabled = layout.tv && atRoot && model.screen == Screen.Home && !model.picker && !player) {
@@ -252,39 +257,59 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
         if (now - lastBackAt < 2000L) activity.finish()
         else { lastBackAt = now; model.alert("再按一次返回键退出") }
     }
-    PredictiveBackHandler(!player && (model.stack.size > 1 || model.root != Screen.Home || model.picker)) { progress ->
+    androidx.activity.compose.BackHandler(enabled = model.screen == Screen.Detail && !player) { model.back() }
+    PredictiveBackHandler(predictiveBackEnabled(model.screen, player,
+        model.stack.size > 1 || model.root != Screen.Home || model.picker)) { progress ->
         activity.onInteractionStart?.invoke()
         rollback?.cancel()
         val start = model.stack.toList()
         val picking = model.picker
-        val canSeek = !reduced && model.canPreviewPop() && seek.currentState == destination
+        val canSeek = !reduced && model.canPreviewPop() &&
+            seek.currentState.page == destination.page && seek.currentState.depth == destination.depth
         val preview = if (canSeek) {
             val parent = start.dropLast(1)
             Destination(parent.last().takeUnless { parent.size == 1 },parent.size,menus.preview(parent))
         } else null
         var sought = false
+        var lastProgress = 0f
+        var lastEventAt = 0L
         fun unchanged() = model.stack.toList() == start && model.picker == picking
         fun restore() {
-            if (!sought || !unchanged() || preview != seek.targetState) return
+            if (!sought || !unchanged()) return
             rollback = scope.launch {
-                val from = seek.fraction
-                val initial = withFrameNanos { it }
-                var elapsed = 0f
-                while (elapsed < 1f && unchanged() && seek.targetState == preview) {
-                    elapsed = withFrameNanos { ((it-initial)/140_000_000f).coerceIn(0f,1f) }
-                    seek.seekTo(from*(1f-panelEase.transform(elapsed)),preview)
+                val anim = movingAnim.value
+                if (anim != null) anim.animateTo(1f,sceneSpring,initialVelocity = gestureVelocity)
+                if (unchanged()) {
+                    seek.snapTo(destination)
+                    settingsGesture = false
                 }
-                if (unchanged() && seek.targetState == preview) seek.snapTo(destination)
             }
         }
         try {
             progress.collect { event ->
                 if (preview != null && unchanged()) {
-                    sought = true
-                    seek.seekTo(backTime(event.progress),preview)
+                    if (!sought) {
+                        // One seek binds AnimatedContent's target to preview; subsequent
+                        // finger events only move the single page Animatable, never seek.
+                        sought = true
+                        settingsGesture = true
+                        seek.seekTo(0f,preview)
+                    }
+                    val p = event.progress.coerceIn(0f,1f)
+                    val now = android.os.SystemClock.elapsedRealtimeNanos()
+                    if (lastEventAt > 0L && now > lastEventAt) {
+                        val instant = (lastProgress - p) * 1_000_000_000f / (now - lastEventAt)
+                        gestureVelocity = (.65f * gestureVelocity + .35f * instant).coerceIn(-8f,8f)
+                    }
+                    lastProgress = p
+                    lastEventAt = now
+                    movingAnim.value?.snapTo(1f - p)
                 }
             }
-            if (unchanged()) model.back() else restore()
+            if (unchanged()) {
+                settingsGesture = false
+                model.back()
+            } else restore()
         } catch (cancel: CancellationException) {
             restore()
             throw cancel
@@ -293,7 +318,8 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
     val keepRoot = LocalInteractiveFrames.current && !layout.rail && path.size == 2 && !player
     val showRoot = atRoot || navigation.currentState.depth == 1 || navigation.targetState.depth == 1
     val dockRetained = !theatre && (keepRoot || showRoot)
-    val page = rememberPageLayer(dockRetained && model.ready && !player)
+    // No live page-layer capture or dock blur sampling: the dock uses its static glass material.
+    val page: PageLayer? = null
     // Keep the live layer underneath the dock for the full return, including the last frame.
     val density = LocalDensity.current
     val dockHeight = remember(layout.width,layout.height,density.density,density.fontScale) { mutableStateOf(0.dp) }
@@ -312,26 +338,20 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
     val frame = if (player || theatre) Modifier else safeFrame
     // Prepare the same scene that will be revealed, with the same constraints and
     // saveable state. Reparenting a movable LazyColumn on tap forced a second pass.
-    var prepared by remember(model) { mutableStateOf(false) }
     val capacity = if (LocalInteractiveFrames.current && !layout.rail && !reduced && !layout.tv &&
         model.ready && !player) phoneCapacity() else 0
     val canPrepare = capacity > 0
-    // Keep the parent placed across a single push. A draw gate omits covered
-    // content without detaching its lazy lists or re-placing the dock on pop.
-    // A hardware backing is useful only with enough headroom, at a bounded size.
-    val backing = if (capacity < 5) Modifier else {
-        val beneath = navigation.currentState.depth != 1 || navigation.targetState.depth != 1
-        Modifier.graphicsLayer {
-            compositingStrategy = if (beneath && size.width*size.height <= 5_000_000f)
-                CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    val settingsHost = canPrepare && capacity >= 3 && root == Screen.Mine
+    var preparedSettings by remember(model) { mutableStateOf(false) }
+    LaunchedEffect(settingsHost,atRoot,model.picker) {
+        if (!settingsHost) {
+            preparedSettings = false
+        } else if (atRoot && !model.picker && !preparedSettings) {
+            delay(260)
+            activity.awaitUiIdle()
+            if (settingsHost && model.atRoot && !model.picker) preparedSettings = true
         }
     }
-    // Android releases the RenderNode backing if it isn't drawn for a frame.
-    // For the stationary Mine menu retain it across the first push, including
-    // the fully covered interval. Never keep a playing or scrolling feed live.
-    val keepMenuBacking = capacity >= 5 && keepRoot && root == Screen.Mine &&
-        with(density) { layout.width.toPx() * layout.height.toPx() <= 5_000_000f }
-    val preparing = canPrepare && root == Screen.Mine && atRoot && !model.picker
     LaunchedEffect(canPrepare,model) {
         if (canPrepare) {
             delay(330)
@@ -341,20 +361,7 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
             }
         }
     }
-    // Reuse the measured settings list on the return to Mine. Tearing it
-    // down after a pop and building it again on an idle timer races the next
-    // tap. Keep one list only, never during player, low-memory or TV sessions.
-    LaunchedEffect(canPrepare,root,preparing,navigation.currentState.page,navigation.targetState.page) {
-        if (!canPrepare || root != Screen.Mine) {
-            prepared = false
-        } else if (navigation.currentState.page == Screen.Settings || navigation.targetState.page == Screen.Settings) {
-            prepared = true
-        } else if (preparing && !prepared) {
-            delay(365)
-            activity.awaitUiIdle()
-            if (model.screen == Screen.Mine && !model.picker) prepared = true
-        }
-    }
+    val bleedColor = palette.background
     val scene = @Composable { screen: Screen, isRoot: Boolean ->
         holder.SaveableStateProvider(screen.name) {
             val hasDock = !theatre && isRoot
@@ -363,7 +370,7 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
             val bottom = if (!layout.rail && !isRoot) Modifier.windowInsetsPadding(phoneBottom) else Modifier
             val tvContent = if (theatre && screen != Screen.Home && screen != Screen.Detail) safeFrame else Modifier
             val bleed = if (!isRoot && !(theatre && screen == Screen.Detail)) Modifier.drawBehind {
-                drawRect(canvas)
+                drawRect(bleedColor)
             } else Modifier
             Box(Modifier.fillMaxSize()
                 .padding(bottom = if (hasDock) dockSpace else 0.dp)
@@ -400,45 +407,35 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
         else if (!player || browseHeld) Row(Modifier.fillMaxSize().graphicsLayer {
             val phase = playerTransitionAlpha(playerPhase.value)
             alpha = 1f - phase
-            val s = 1f - .012f * phase
+            val s = if (layout.tv) 1f else 1f - .012f * phase
             scaleX = s
             scaleY = s
         }) {
             Column(Modifier.weight(1f).then(if(tvRoot && !tvHome) Modifier.padding(top=layout.tvBarHeight) else Modifier)) {
                 Box(Modifier.weight(1f)) {
-                    Box(Modifier.fillMaxSize().onPlaced { menus.container = it }) {
+                    SharedSceneContainer(sharedEnabled,sharedRoute,Modifier.fillMaxSize().onPlaced { menus.container = it }) {
                         // The tab strip stays under the child scene. Retain only the immediate
                         // menu on capable devices. Covered pages never receive input.
                         if (showRoot || keepRoot) {
-                            CompositionLocalProvider(LocalTvFocus provides tvFocus,LocalDockHeight provides dockHeight,
-                                LocalMenuNavigation provides if (reduced) null else menus) {
-                                Box(Modifier.fillMaxSize().graphicsLayer {
-                                    val amount = if (reduced || layout.tv || shellNow == ShellMotion.Peer) 0f
-                                        else recede.value.coerceIn(0f, 1f)
-                                    val s = parentRecedeScale(amount, recedeStyle)
-                                    scaleX = s
-                                    scaleY = s
-                                    val blurPx = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
-                                        (showRoot || keepMenuBacking) && amount > .005f) {
-                                        parentRecedeBlurDp(amount, recedeStyle).dp.toPx()
-                                    } else 0f
-                                    renderEffect = if (blurPx >= .5f) BlurEffect(blurPx, blurPx, TileMode.Clamp) else null
-                                }.drawWithContent {
-                                    drawContent()
-                                    val amount = if (reduced || layout.tv || shellNow == ShellMotion.Peer) 0f
-                                        else recede.value.coerceIn(0f, 1f)
-                                    if (amount > 0f) drawRect(Color.Black, alpha = parentRecedeShade(amount, recedeStyle))
+                            Column(Modifier.fillMaxSize()) {
+                                val rootSharedVisible = atRoot || navigation.targetState.depth == 1
+                                AnimatedVisibility(rootSharedVisible,
+                                    enter = fadeIn(tween(360,easing = pageEase)),
+                                    exit = fadeOut(tween(420,easing = returnEase))) {
+                                CompositionLocalProvider(LocalRootVisibility provides this) {
+                                CompositionLocalProvider(LocalTvFocus provides tvFocus,LocalDockHeight provides dockHeight,
+                                    LocalMenuNavigation provides if (reduced || layout.tv) null else menus) {
+                                Box(Modifier.fillMaxSize().drawWithContent {
+                                    if (showRoot) drawContent()
                                 }) {
-                                    Box(Modifier.fillMaxSize().drawWithContent {
-                                        if (showRoot || keepMenuBacking) drawContent()
-                                    }.then(backing).pageInput(atRoot)) {
+                                    Box(Modifier.fillMaxSize().pageInput(atRoot)) {
                                         val strip = remember { PageStrip(root) }
                                         if (atRoot && navigation.currentState.depth == 1 && navigation.targetState.depth == 1) {
                                             LaunchedEffect(strip,surface) {
                                                 snapshotFlow { strip.slide.foremost() }.collect { surface?.top = it }
                                             }
                                         }
-                                        JoinedPages(root,Screen.primary,Modifier.fillMaxSize().pageLayer(page),
+                                        JoinedPages(root,Screen.primary,Modifier.fillMaxSize(),
                                             enabled=atRoot,strip=strip,
                                             retained=rememberPhoneTabs(model,strip,atRoot && !model.picker),
                                             reduced=reduced,onSwipe={ next ->
@@ -449,39 +446,45 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                                         }) { PhoneDock(model,page,strip) }
                                     }
                                 }
+                                }
+                                }
+                            }
                             }
                         }
-                        val fixedSettings = canPrepare && root == Screen.Mine
                         val openingSettings = navigation.targetState.let { it.page == Screen.Settings && it.depth == 2 }
                         val closingSettings = navigation.currentState.let { it.page == Screen.Settings && it.depth == 2 }
                         val showSettings = openingSettings || closingSettings
-                        // A prepared settings list belongs to the Mine root, not to
-                        // an unrelated shortcut. Dropping it on a push and measuring
-                        // it again on the first back frame stalled every other menu.
-                        val retainSettings = prepared && path.size <= 2 &&
+                        LaunchedEffect(settingsHost,showSettings) {
+                            if (settingsHost && showSettings) preparedSettings = true
+                        }
+                        val retainSettings = preparedSettings && path.size <= 2 &&
                             navigation.targetState.depth <= 2 && navigation.currentState.depth <= 2
-                        if (fixedSettings && (showSettings || retainSettings ||
-                                destination.page == Screen.Settings && destination.depth == 2)) {
-                            // Own the same seekable clock as other child pages. A deeper
-                            // child always travels above this stationary menu surface.
+                        if (settingsHost && (showSettings || retainSettings || destination.page == Screen.Settings)) {
                             val origin = when {
                                 openingSettings -> navigation.targetState.origin
                                 closingSettings -> navigation.currentState.origin
                                 else -> destination.origin
                             }?.takeIf { it.parent == root }
-                            val progress = navigation.animateFloat(transitionSpec = {
-                                pageTiming(targetState.depth > 1,false,false,origin != null)
-                            },label="设置行程") {
-                                if (it.depth > 2 || it.depth == 2 && it.page == Screen.Settings) 1f else 0f
+                            val openAnim = remember { Animatable(if (openingSettings) 1f else 0f) }
+                            LaunchedEffect(openingSettings,showSettings,reduced,settingsGesture) {
+                                if (settingsGesture) return@LaunchedEffect
+                                val target = if (openingSettings) 1f else 0f
+                                if (!showSettings || reduced) openAnim.snapTo(target)
+                                else openAnim.animateTo(target,sceneSpring,initialVelocity = gestureVelocity)
                             }
-                            val active = openingSettings && model.screen == Screen.Settings
-                            val pageMotion = Modifier.pageTravelLayer(progress,false,1,origin,Screen.Settings,root,showSettings)
+                            DisposableEffect(showSettings,openAnim) {
+                                if (showSettings) movingAnim.value = openAnim
+                                onDispose { if (movingAnim.value === openAnim) movingAnim.value = null }
+                            }
+                            val pageMotion = Modifier.pageTravelLayer(
+                                openAnim.asState(),false,1,origin,Screen.Settings,root,showSettings
+                            )
                             CompositionLocalProvider(LocalTvFocus provides tvFocus,
-                                LocalMenuNavigation provides if (reduced) null else menus) {
+                                LocalMenuNavigation provides if (reduced || layout.tv) null else menus) {
                                 Box(Modifier.fillMaxSize().layout { child,limits ->
                                     val measured = child.measure(limits)
                                     layout(measured.width,measured.height) { if (showSettings) measured.place(0,0) }
-                                }.then(pageMotion).pageInput(active)) {
+                                }.then(pageMotion).pageInput(openingSettings && model.screen == Screen.Settings)) {
                                     scene(Screen.Settings,false)
                                 }
                             }
@@ -496,14 +499,16 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                                 // uses the visibility transition clock in pageTravel, including reversals.
                                 val hold = if (motion == ShellMotion.None) ExitTransition.None
                                     else ExitTransition.KeepUntilTransitionsFinished
-                                (EnterTransition.None togetherWith hold).apply {
+                                (fadeIn(tween(340,easing = pageEase)) togetherWith
+                                    fadeOut(tween(260,easing = returnEase))).apply {
                                     targetContentZIndex = targetState.depth.toFloat()
                                 }.using(null)
                             }
                         ) { destination ->
                             val screen = destination.page ?: return@AnimatedContent
-                            if (fixedSettings && screen == Screen.Settings && destination.depth == 2)
+                            if (settingsHost && screen == Screen.Settings && destination.depth == 2)
                                 return@AnimatedContent
+                            // Every child page uses the same pane clock in AnimatedContent.
                             // Keep the page beneath a freshly opened player visible while the
                             // stage fades in. The player route itself has no scene content.
                             val shown = if (screen == Screen.Player && player && browseHeld)
@@ -515,16 +520,32 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                             val from = previous.page ?: root
                             val to = target.page ?: root
                             val motion = shellMotion(from,previous.depth,to,target.depth,reduced)
-                            val moving = motion.moves(active) && (active || previous == destination)
+                            val artworkRoute = sharedEnabled && shown == Screen.Detail && sharedRoute.active != null
+                            val moving = motion.moves(active) && !artworkRoute
                             val parent = if (motion == ShellMotion.Backward) to else from
-                            val origin = destination.origin?.takeIf { it.parent == parent && motion != ShellMotion.Peer }
-                            // Keep the same layer node through the settled frame. Reattaching
-                            // it on Back forces the complete page display list to be recorded again.
-                            val reveal = Modifier.pageTravel(this,motion,peerDirection(from,to),origin,shown,parent,moving)
-                            CompositionLocalProvider(LocalTvFocus provides tvFocus,
-                                LocalMenuNavigation provides if (reduced) null else menus) {
-                                Box(Modifier.fillMaxSize().then(reveal).pageInput(active && shown == model.screen)) {
-                                    scene(shown,shown == root)
+                            val origin = destination.origin?.takeIf {
+                                !artworkRoute && it.parent == parent && motion != ShellMotion.Peer
+                            }
+                            // Per-pane Animatable openness continues from current value and
+                            // velocity on retarget, and stays readable only in draw blocks.
+                            val routeOpen = if (routeDestination.page == destination.page) 1f else 0f
+                            val openAnim = remember { Animatable(if (moving) 1f - routeOpen else 1f) }
+                            LaunchedEffect(routeOpen, moving, reduced) {
+                                if (!moving || reduced) openAnim.snapTo(1f)
+                                else openAnim.animateTo(routeOpen,sceneSpring,initialVelocity = gestureVelocity)
+                            }
+                            DisposableEffect(moving,openAnim) {
+                                if (moving) movingAnim.value = openAnim
+                                onDispose { if (movingAnim.value === openAnim) movingAnim.value = null }
+                            }
+                            val travelProgress = if (moving) openAnim.asState() else null
+                            val reveal = Modifier.pageTravel(this,motion,peerDirection(from,to),origin,shown,parent,moving,travelProgress)
+                            CompositionLocalProvider(LocalPageVisibility provides this) {
+                                CompositionLocalProvider(LocalTvFocus provides tvFocus,
+                                    LocalMenuNavigation provides if (reduced || layout.tv) null else menus) {
+                                    Box(Modifier.fillMaxSize().then(reveal).pageInput(active && shown == model.screen)) {
+                                        scene(shown,shown == root)
+                                    }
                                 }
                             }
                         }
@@ -547,7 +568,7 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                 val phase = playerTransitionAlpha(playerPhase.value)
                 val mini = inline && !player
                 alpha = if (mini) 1f else phase
-                val s = if (mini) miniScale else playerTransitionScale(phase)
+                val s = if (layout.tv) 1f else if (mini) miniScale else playerTransitionScale(phase)
                 scaleX = s
                 scaleY = s
             }) {
@@ -611,6 +632,27 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
             }
         }
         if (model.ready && !activity.inPip) SiteAccountDialogs(model)
+        val storageSite by model.catalog.allFilesRequests.collectAsState()
+        val dismissedStorage = remember { mutableStateMapOf<String, Boolean>() }
+        if (model.ready && !activity.inPip && !model.store.flag("private") &&
+            storageSite != null && dismissedStorage[storageSite!!.hash] != true &&
+            !cn.liuguang.cinema.platform.SystemIntegration.hasAllFilesAccess(activity)) {
+            val targetSite = storageSite!!
+            key(targetSite.hash) {
+                AllFilesPermissionPrompt(
+                    siteName = targetSite.name,
+                    onDismiss = {
+                        dismissedStorage[targetSite.hash] = true
+                        model.catalog.allFilesRequests.value = null
+                    },
+                    onGranted = {
+                        model.catalog.allFilesRequests.value = null
+                        model.alert("已授予访问所有文件权限，正在刷新站点")
+                        model.refreshSiteAfterPermission(targetSite)
+                    }
+                )
+            }
+        }
         if (model.ready && !activity.inPip && !player) model.updateDialogOffer?.let { offer ->
             key(offer.tag) { UpdateOfferDialog(model, offer) }
         }

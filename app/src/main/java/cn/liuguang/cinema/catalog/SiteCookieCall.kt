@@ -82,6 +82,7 @@ internal object SiteCookiePolicy {
         }
         if (login == LoginSite.BAIDU && host == "pan.baidu.com" && get) {
             if (path == "/rest/2.0/xpan/nas" && url.queryParameter("method") == "uinfo") return Target(endpoint+"?method=uinfo")
+            if (path == "/api/quota") return Target(endpoint)
             if (player && path == "/api/filemetas" && file.matches(Regex("[1-9][0-9]{0,23}")) &&
                 url.queryParameter("fsids") == "[$file]") return Target(urlParams(endpoint,"fsids" to "[$file]",
                     "dlink" to 1,"web" to 1,"app_id" to 250528,"channel" to "chunlei"),playback=true)
@@ -117,7 +118,7 @@ internal object SiteCookiePolicy {
     private val publicFields = setOf("code","data","result","page","pagesize","numResults","numPages",
         "result_type","type","aid","bvid","author","title","description","pic","cover","duration",
         "pubdate","play","video_review","season_id","media_id","season_type","styles","index_show")
-    private val media = setOf("list","video_list","video_info","download_url","url","dlink","fid","fs_id","resolution",
+    private val media = setOf("list","info","video_list","video_info","download_url","url","dlink","fid","fs_id","resolution",
         "width","height","bitrate","format","dash","durl","video","audio","baseUrl","base_url","id","codecs",
         "quality","accept_quality","accept_description","duration","frameRate","frame_rate","bandwidth","mimeType","mime_type")
 

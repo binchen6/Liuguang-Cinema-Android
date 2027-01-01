@@ -49,25 +49,11 @@ internal suspend fun MainActivity.awaitUiIdle(quietMs: Long = 260) {
     if (capacity == 0) return emptySet()
     var cached by remember(strip) { mutableStateOf(emptyList<Screen>()) }
     val root = model.root
-    val moving = strip.dragging != null || strip.slide.panes.size > 1
-    LaunchedEffect(root,active,moving) {
+    LaunchedEffect(root, active) {
         if (!active) return@LaunchedEffect
-        cached = (listOf(root)+cached).distinct().take(capacity)
-        if (moving || capacity < 5) return@LaunchedEffect
-        // Stagger first-use cost outside the tap/drag and launch frames. Remote
-        // channels, live playlists and the user's library are opened on demand.
-        delay(480)
-        for (page in listOf(Screen.Mine,Screen.Live,Screen.Library,Screen.Channel)) {
-            if (page in cached) continue
-            if (page == Screen.Library && (model.store.string("history").length > 2 ||
-                    model.store.string("favorites").length > 2 || model.libraryTab != 0)) continue
-            if (page == Screen.Channel && (model.store.string("boards").isBlank() ||
-                    model.store.string("widgets").length > 2)) continue
-            activity.awaitUiIdle()
-            if (strip.dragging != null || strip.slide.panes.size > 1 || model.screen != root) break
-            cached = (cached+page).take(capacity)
-            delay(190)
-        }
+        // Retain only the current and previous visited tabs. Speculatively precomposing
+        // Live, Library and Channel kept heavy lists and flows alive in the background.
+        cached = (listOf(root) + cached).distinct().take(2)
     }
     return cached.toSet()
 }

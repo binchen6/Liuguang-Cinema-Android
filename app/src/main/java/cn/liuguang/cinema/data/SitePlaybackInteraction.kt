@@ -76,7 +76,16 @@ internal fun catalogPresentation(raw: String): String? {
     val json = runCatching { CatalogContainers.expand(JSONObject(RepositoryInput.normalizeJson(raw.trim()))) }
         .getOrNull() ?: return null
     if (json.hasContent()) return null
-    if (presentationKeys.any(json::has) || json.text("type").lowercase() in presentationTypes ||
+    val type = json.text("type").lowercase()
+    // A bare type=msg is also used by SDK status toasts. Only actionable controls,
+    // an explicit command or a genuine sign-in request count as playback UI.
+    if (type == "msg" && listOf("actionId","action","poll","qrcode","qr","imageUrl","qrUrl","qrcodeUrl","qrcodeContent")
+            .none(json::has)) {
+        val notice = loginNotice(json)?.text("msg") ?: return null
+        if (requestWords.none(notice::contains) || listOf("成功","已登录","已完成").any(notice::contains)) return null
+        return notice.toString()
+    }
+    if (presentationKeys.any(json::has) || type in presentationTypes ||
         json.has("actionId") && json.has("msg")) return raw
     if (raw.length <= 65536 && (json.optJSONObject("data") != null || json.optJSONObject("result") != null))
         return nestedPresentation(json)

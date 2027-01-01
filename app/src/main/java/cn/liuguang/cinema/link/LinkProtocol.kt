@@ -1,6 +1,10 @@
 package cn.liuguang.cinema.link
 
 import cn.liuguang.cinema.data.*
+import cn.liuguang.cinema.catalog.DirectoryFault
+import cn.liuguang.cinema.catalog.DirectoryGap
+import cn.liuguang.cinema.catalog.DirectoryGapProblem
+import cn.liuguang.cinema.catalog.DirectoryReadProblem
 import cn.liuguang.cinema.catalog.settingsDirectory
 import org.json.JSONArray
 import org.json.JSONObject
@@ -161,6 +165,73 @@ internal class PendingPairing(private val code: String) {
     private var probeKey = false
     fun codeForChallenge(): String? = if (probeKey) null else code
     fun sent() { probeKey = !probeKey }
+}
+
+private val LinkSafeUserCodes = setOf(
+    "expired", "media", "interaction-permission", "confirmation", "phone", "large",
+    "unsupported", "permission", "timeout", "network", "interaction"
+)
+
+internal fun directoryFaultCode(fault: DirectoryFault): String = when (fault) {
+    DirectoryFault.PIPE_EMPTY -> "dir-pipe-empty"
+    DirectoryFault.PROCESS -> "dir-process"
+    DirectoryFault.INIT_INTERRUPTED -> "dir-init-interrupted"
+    DirectoryFault.TRANSPORT -> "dir-transport"
+    DirectoryFault.STARTING -> "dir-starting"
+    DirectoryFault.UPDATE -> "dir-update"
+    DirectoryFault.VERIFICATION -> "dir-verification"
+    DirectoryFault.PROVIDER_DEPENDENCY -> "dir-provider-dependency"
+    DirectoryFault.ARCHIVE -> "dir-archive"
+    DirectoryFault.NATIVE -> "dir-native"
+    DirectoryFault.NATIVE_ABI -> "dir-native-abi"
+    DirectoryFault.NATIVE_CONFLICT -> "dir-native-conflict"
+    DirectoryFault.NATIVE_VERSION -> "dir-native-version"
+    DirectoryFault.NATIVE_MISSING -> "dir-native-missing"
+    DirectoryFault.NATIVE_DEPENDENCY -> "dir-native-dependency"
+    DirectoryFault.NATIVE_JNI -> "dir-native-jni"
+    DirectoryFault.NATIVE_NAMESPACE -> "dir-native-namespace"
+    DirectoryFault.NATIVE_FORMAT -> "dir-native-format"
+    DirectoryFault.STORAGE -> "dir-storage"
+    DirectoryFault.PERMISSION -> "dir-permission"
+    DirectoryFault.MISSING -> "dir-missing"
+    DirectoryFault.DEPENDENCY -> "dir-dependency"
+    DirectoryFault.CONTRACT -> "dir-contract"
+    DirectoryFault.NETWORK -> "dir-network"
+    DirectoryFault.INIT -> "dir-init"
+    DirectoryFault.PARAMETER -> "dir-parameter"
+    DirectoryFault.QUERY -> "dir-query"
+    DirectoryFault.WINDOW -> "dir-window"
+}
+
+internal fun directoryGapCode(gap: DirectoryGap): String = when (gap) {
+    DirectoryGap.MISSING_SEARCH -> "missing-search"
+    DirectoryGap.EMPTY_SEARCH -> "empty-search"
+    DirectoryGap.MISSING_PLAYER -> "missing-player"
+    DirectoryGap.PROXY_ONLY -> "proxy-only"
+    DirectoryGap.EMPTY_PLAYER -> "empty-player"
+    DirectoryGap.GUARDED_PLAYER -> "guarded-player"
+}
+
+// Only fixed ASCII codes cross the wire. Details, paths, credentials and free text stay on the phone.
+internal fun linkErrorCode(ex: Throwable): String = when (ex) {
+    is DirectoryReadProblem -> directoryFaultCode(ex.fault)
+    is DirectoryGapProblem -> directoryGapCode(ex.gap)
+    is BiliPermissionProblem -> if (ex.expired) "bili-expired" else "bili-denied"
+    is UserProblem -> ex.message?.let { message ->
+        if (message in LinkSafeUserCodes) message else when (message) {
+            "站点未授权共享", "站点未授权" -> "not-shared"
+            "此目录组件尚未授权", "目录组件已改变，请重新核对", "站点组件尚未授权，请刷新仓库后重新核对",
+            "启用仓库组件后可读取本站和共用该组件的其他站点。" -> "untrusted"
+            "站点或账号已变化", "片源或授权已变化，请重新选择站点", "片源或授权已变化，请重新选择",
+            "账号或站点已变化，请重新选择", "片源已更新，请重新选择", "仓库已更新，请重新核对" -> "changed"
+            "本站不提供搜索", "本站没有可读的原生目录，请切换站点" -> "unsupported"
+            else -> "site-read-failed"
+        }
+    } ?: "site-read-failed"
+    is SecurityException -> "permission"
+    is SocketTimeoutException -> "timeout"
+    is IOException -> "network"
+    else -> "read-failed"
 }
 
 /** Transport is bound to a single catalog revision. The service closes it on repository or trust changes. */
@@ -403,10 +474,10 @@ internal class LinkClient(
                                 else if (notice != null && frame.opt("op") != "detail") result.put("data",notice)
                                 else result.put("error", "interaction")
                             }
-                            catch (ex: UserProblem) { result.put("error",ex.message.takeIf { it in setOf("expired","media","interaction-permission","confirmation","phone","large") } ?: "unsupported") }
+                            catch (ex: UserProblem) { result.put("error",linkErrorCode(ex)) }
                             catch (_: SocketTimeoutException) { result.put("error","timeout") }
-                            catch (_: IOException) { result.put("error","network") }
-                            catch (_: Exception) { result.put("error", "unsupported") }
+                            catch (ex: IOException) { result.put("error",linkErrorCode(ex)) }
+                            catch (ex: Exception) { result.put("error",linkErrorCode(ex)) }
                             ensureActive()
                             try {
                                 result.optJSONObject("data")?.let { data ->

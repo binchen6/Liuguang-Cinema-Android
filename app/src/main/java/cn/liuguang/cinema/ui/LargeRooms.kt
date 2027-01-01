@@ -83,10 +83,13 @@ private val sections = SettingsDirectory.groups
     val room = LocalTvFocus.current
     val resume = remember { FocusRequester() }
     val destination = remember(model.screen) { room?.roomTarget }
-    val paired = (layout.width-layout.safeTv*2)/LocalDensity.current.fontScale < 782.dp
+    val paired = (layout.width-layout.safeTv*2)/(LocalDensity.current.fontScale/TV_DEFAULT_FONT_BOOST).coerceAtLeast(.85f) < 782.dp
     val list = rememberLazyListState()
     val columns = if (paired) 2 else 4
     val groups = sections.map { (title,pages) -> title to pages.mapNotNull { data[it] } }
+    val allCards = remember(groups) { groups.flatMap { it.second } }
+    val cardRequesters = remember(allCards) { allCards.associate { it.page to FocusRequester() } }
+    val roomScope = rememberCoroutineScope()
     val searchButton = remember { FocusRequester() }
     var returnToSearch by remember { mutableStateOf(false) }
     fun closeSearch() { term=""; search=false; returnToSearch=true }
@@ -158,17 +161,27 @@ private val sections = SettingsDirectory.groups
                     }
                 }
                 val perRow = items.size.coerceIn(1,columns)
+                val lastNonEmptyGroup = groups.indexOfLast { it.second.isNotEmpty() }
                 items.chunked(perRow).forEachIndexed { block,group ->
+                    val isLastRow = g == lastNonEmptyGroup && block == (items.size - 1) / perRow
                     item("$title$block") {
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max).padding(horizontal=5.dp),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                            group.forEach { option ->
+                            group.forEachIndexed { colIndex, option ->
                                 var hot by remember { mutableStateOf(false) }
                                 val tint = colors[g % colors.size]
                                 val fill = if(hot) palette.onSurface else palette.surface.copy(.63f)
                                 val text = if(hot) palette.surface else palette.onSurface
-                                val tile = Modifier.weight(1f).fillMaxHeight().heightIn(min=if(paired) 92.dp else 121.dp)
+                                val tile = Modifier.weight(1f).fillMaxHeight().heightIn(min=if(paired) 108.dp else 142.dp)
+                                    .focusRequester(cardRequesters.getValue(option.page))
                                     .then(if (room!=null && !search && g==0 && block==0 && group.first()==option) Modifier.focusRequester(room.roomFirst) else Modifier)
                                     .then(if(destination==option.page) Modifier.focusRequester(resume) else Modifier)
+                                    .tvWrapKeys(colIndex, group.size, horizontal = true) { targetCol ->
+                                        runCatching { cardRequesters[group[targetCol].page]?.requestFocus() }
+                                    }
+                                    .tvWrapKeys(if (isLastRow) 1 else 0, 2, horizontal = false, wrapStart = false, wrapEnd = isLastRow) { _ ->
+                                        val firstPage = allCards.firstOrNull()?.page
+                                        if (firstPage != null) roomScope.tvFocusLazyIndex(list, 0, mapOf(0 to cardRequesters.getValue(firstPage)))
+                                    }
                                     .focusProperties {
                                         if (g==0 && block==0 && !search && list.firstVisibleItemIndex==0) up=searchButton
                                     }
@@ -176,8 +189,8 @@ private val sections = SettingsDirectory.groups
                                     .focusRing(radius,Optic.Card).clip(radius).background(fill)
                                     .background(Brush.linearGradient(listOf(tint.copy(if(hot) .25f else .11f),Color.Transparent)))
                                     .menuAction { room?.roomTarget=option.page; option.open(model) }
-                                    .padding(horizontal=15.dp,vertical=13.dp)
-                                val icon = @Composable { Icon(option.icon,null,Modifier.size(28.dp),tint=if(hot) text else palette.secondary) }
+                                    .padding(horizontal=16.dp,vertical=14.dp)
+                                val icon = @Composable { Icon(option.icon,null,Modifier.size(32.dp),tint=if(hot) text else palette.secondary) }
                                 val label = @Composable {
                                     Text(option.page.title,color=text,style=typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
                                     Text(option.note,color=text.copy(.82f),style=typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)

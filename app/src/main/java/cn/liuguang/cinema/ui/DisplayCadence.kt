@@ -38,7 +38,10 @@ internal fun fastDisplayRate(rates: List<Float>, adaptive: Boolean, previous: Fl
         val view = window.decorView
         val display = view.display
         val params = window.attributes
-        val rate = if (vote && display != null) {
+        // On Android 15+ Compose preferredFrameRate(High) on the root already votes through
+        // View.setRequestedFrameRate without window-attribute relayout or a 900 ms release
+        // flip that switched refresh modes mid-transition. Legacy path is for older OS only.
+        val rate = if (vote && Build.VERSION.SDK_INT < 35 && display != null) {
             val current = display.mode
             val rates = display.supportedModes.filter {
                 it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight

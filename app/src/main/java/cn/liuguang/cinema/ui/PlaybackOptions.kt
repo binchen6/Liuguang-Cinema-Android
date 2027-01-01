@@ -112,8 +112,8 @@ internal object QualityMenu {
     var last by remember { mutableStateOf<Pair<Drawer,Int>?>(null) }
     val panelRoute = menu?.let { it to state.drawerDepth } ?: last
     SideEffect { if (menu != null) last = panelRoute }
-    val enterMs = when { layout.reduce -> 0; layout.tv -> 128; else -> 250 }
-    val exitMs = when { layout.reduce -> 0; layout.tv -> 104; else -> 155 }
+    val enterMs = when { layout.reduce -> 0; layout.tv -> 112; else -> 210 }
+    val exitMs = when { layout.reduce -> 0; layout.tv -> 96; else -> 160 }
     val shift = with(LocalDensity.current) { 18.dp.roundToPx() }
     // Keep the remote target legible on the first frame. Avoid compositing a
     // full-screen alpha layer over the decoder surface on large displays.
@@ -123,8 +123,8 @@ internal object QualityMenu {
             contentAlignment = if (wide) Alignment.CenterEnd else Alignment.BottomCenter) {
             Box(Modifier.matchParentSize()
                 .then(if (layout.reduce || layout.tv) Modifier else Modifier.animateEnterExit(
-                    enter = fadeIn(tween(enterMs, easing = pageEase)),
-                    exit = fadeOut(tween(exitMs, easing = returnEase))
+                    enter = fadeIn(overlayAnimation(layout.reduce, layout.tv, true)),
+                    exit = fadeOut(overlayAnimation(layout.reduce, layout.tv, false))
                 ))
                 .background(Color.Black.copy(.42f))
                 .focusProperties { canFocus = false }
@@ -152,22 +152,24 @@ internal object QualityMenu {
                 progress.floatValue = (progress.floatValue+movement).coerceIn(0f,threshold*3f)
             }
             val panelEnter = if (layout.reduce) EnterTransition.None else {
-                val slide = slideIn(tween(enterMs, easing = pageEase)) {
+                val slide = slideIn(if (layout.tv) tween(enterMs,easing = pageEase)
+                    else spring(dampingRatio = .88f,stiffness = 340f)) {
                     if (layout.tv) androidx.compose.ui.unit.IntOffset(shift, 0)
                     else if (wide) androidx.compose.ui.unit.IntOffset(it.width / 2, 0)
                     else androidx.compose.ui.unit.IntOffset(0, it.height / 3)
                 }
-                val scale = scaleIn(tween(enterMs, easing = pageEase), initialScale = .94f)
-                if (layout.tv) slide + scale else slide + fadeIn(tween(enterMs, easing = pageEase)) + scale
+                if (layout.tv) slide + fadeIn(overlayAnimation(false, true, true))
+                else slide + fadeIn(sceneSpring) + scaleIn(sceneSpring, initialScale = .985f)
             }
             val panelExit = if (layout.reduce) ExitTransition.None else {
-                val slide = slideOut(tween(exitMs, easing = returnEase)) {
+                val slide = slideOut(if (layout.tv) tween(exitMs,easing = returnEase)
+                    else spring(dampingRatio = .88f,stiffness = 340f)) {
                     if (layout.tv) androidx.compose.ui.unit.IntOffset(shift, 0)
                     else if (wide) androidx.compose.ui.unit.IntOffset(it.width / 2, 0)
                     else androidx.compose.ui.unit.IntOffset(0, it.height / 3)
                 }
-                val scale = scaleOut(tween(exitMs, easing = returnEase), targetScale = .94f)
-                if (layout.tv) slide + scale else slide + fadeOut(tween(exitMs, easing = returnEase)) + scale
+                if (layout.tv) slide + fadeOut(overlayAnimation(false, true, false))
+                else slide + fadeOut(sceneSpring) + scaleOut(sceneSpring, targetScale = .985f)
             }
             if (visible != null) Surface(panel.animateEnterExit(
                 enter = panelEnter,
@@ -225,19 +227,19 @@ internal object QualityMenu {
                     }
                     if (layout.tv) key(visible) { PlaybackOptions(model,item,state,visible,launch) }
                     else AnimatedContent(requireNotNull(panelRoute),contentKey = { it.first },transitionSpec = {
-                        val ms = if (layout.reduce) 0 else 215
                         val moveBack = initialState.second > targetState.second
+                        val spec = overlayAnimation(layout.reduce, layout.tv, !moveBack)
+                        val slideSpec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset> =
+                            if (layout.tv) tween(if (moveBack) 96 else 112)
+                            else spring(dampingRatio = .88f,stiffness = 340f)
                         val effect = when {
                             layout.reduce -> EnterTransition.None togetherWith ExitTransition.None
                             moveBack -> EnterTransition.None togetherWith (
-                                slideOutHorizontally(tween(ms, easing = returnEase)) { it } +
-                                    fadeOut(tween(ms, easing = returnEase)))
-                            else -> (slideInHorizontally(tween(ms, easing = pageEase)) { it } +
-                                fadeIn(tween(ms, easing = pageEase))) togetherWith
+                                slideOutHorizontally(slideSpec) { it } + fadeOut(spec))
+                            else -> (slideInHorizontally(slideSpec) { it } + fadeIn(spec)) togetherWith
                                 ExitTransition.KeepUntilTransitionsFinished
                         }
-                        effect.apply { targetContentZIndex = targetState.second.toFloat() } using
-                            SizeTransform(clip = true) { _,_ -> tween(ms, easing = pageEase) }
+                        effect.apply { targetContentZIndex = targetState.second.toFloat() }
                     },label = "播放面板切换") { (page,_) ->
                         Box(Modifier.fillMaxWidth().background(palette.surface.copy(alpha = 1f))) {
                             PlaybackOptions(model,item,state,page,launch)
@@ -283,6 +285,8 @@ internal object QualityMenu {
     val scope = rememberCoroutineScope()
     val narrow = layout.width < 300.dp || LocalFold.current != null
     val focus = remember(menu) { FocusRequester() }
+    val timingFocus = remember { FocusRequester() }
+    var timingFocused by remember { mutableStateOf(false) }
     var loading by remember(item) { mutableStateOf(false) }
     val connected by service.captions.active.collectAsState()
     var liveConsent by remember(item) { mutableStateOf(false) }
@@ -310,8 +314,16 @@ internal object QualityMenu {
     if (layout.tv && menu == Drawer.Episodes) { TvEpisodeChoices(state,item); return }
     LaunchedEffect(menu) {
         if (layout.tv && menu != Drawer.More && menu != Drawer.Speed && menu != Drawer.Video &&
-            (menu != Drawer.Text || item.audio) && state.drawer == menu)
+            menu != Drawer.Timing && (menu != Drawer.Text || item.audio) && state.drawer == menu)
             runCatching { focus.requestFocus() }
+    }
+    LaunchedEffect(menu,layout.tv) {
+        if (!layout.tv || menu != Drawer.Timing || state.drawer != Drawer.Timing) return@LaunchedEffect
+        repeat(10) {
+            if (timingFocused) return@LaunchedEffect
+            withFrameNanos { }
+            if (!timingFocused) runCatching { timingFocus.requestFocus() }
+        }
     }
     val videoChoices = if (menu == Drawer.Tracks) remember(item.streams) {
         QualityMenu.rows(item.streams,video=true)
@@ -319,7 +331,7 @@ internal object QualityMenu {
     val audioChoices = if (menu == Drawer.Tracks) remember(item.audioStreams) {
         QualityMenu.rows(item.audioStreams,video=false)
     } else emptyList()
-    FeedList(Modifier.fillMaxWidth(),viewport=Modifier.testTag("playback-options").focusRequester(focus),
+    FeedList(Modifier.fillMaxWidth(),viewport=Modifier.testTag("playback-options").focusGroup().focusRequester(focus),
         enabled=state.drawer==menu,tvBack=false,contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         when (menu) {
@@ -350,13 +362,29 @@ internal object QualityMenu {
             Drawer.Sources -> item { PlayerSources(state,item) }
             Drawer.External -> item { ExternalPlayers(state,item) }
             Drawer.Schedule -> item { ScheduleControls(state,item) }
-            Drawer.Timing -> item { TimingControls(state,item) }
+            Drawer.Timing -> item {
+                Box(Modifier.fillMaxWidth().focusGroup().focusRequester(timingFocus)
+                    .onFocusChanged { timingFocused = it.hasFocus }) {
+                    TimingControls(state,item)
+                }
+            }
             Drawer.Clip -> item { key(item.historyKey) { ClipEditor(state,item) } }
             Drawer.Haptic -> item {
                 Column(Modifier.fillMaxWidth(),verticalArrangement = Arrangement.spacedBy(14.dp)) { HapticOptions(state,launch) }
             }
             Drawer.More -> {
                 item("shortcuts") { PlaybackShortcuts(state,item) }
+                if (!item.live && !item.audio && !service.rollingWindow) item("timing_entry") {
+                    Entry("片头片尾",service.viewing.timing.summary,Icons.Outlined.Timelapse) { state.drawer = Drawer.Timing }
+                }
+                if (Mp3VideoOverride.isMusicExtensionCandidate(item)) item("mp3_mp4_more") {
+                    Toggle("音乐后缀按视频解析（同剧集生效）",
+                        "非音乐剧集会自动无损识别 MP4/MKV/TS 等伪装视频；必要或不确认时可在此手动切换或恢复。",
+                        item.forceMp4) { enabled ->
+                        service.setMp3AsMp4(enabled)
+                        state.dismissDrawer()
+                    }
+                }
                 if (!item.audio && item.cast==null && model.store.flag("player.inline",true)) item {
                     Entry("应用内小窗","边看边浏览，随时返回播放页",Icons.Outlined.PictureInPicture) {
                         state.dismissDrawer()
@@ -374,6 +402,14 @@ internal object QualityMenu {
             }
             Drawer.Video -> {
                 item { PlaybackSwitches(model,state,item) }
+                if (Mp3VideoOverride.isMusicExtensionCandidate(item)) item("mp3_mp4_video") {
+                    Toggle("音乐后缀按视频解析（同剧集生效）",
+                        "非音乐剧集会自动无损识别 MP4/MKV/TS 等伪装视频；必要或不确认时可在此手动切换或恢复。",
+                        item.forceMp4) { enabled ->
+                        service.setMp3AsMp4(enabled)
+                        state.dismissDrawer()
+                    }
+                }
                 if (!item.audio) item { PictureSwitches(model,state,item) }
                 if (!item.audio) item {
                     Section("画面比例")

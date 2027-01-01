@@ -127,9 +127,7 @@ class TelevisionDeviceTest {
     private fun enterSearch() {
         key(KEYCODE_BACK)
         focus("点播")
-        repeat(6) { key(KEYCODE_DPAD_RIGHT) }
-        focus("扫码推送")
-        key(KEYCODE_DPAD_RIGHT)
+        key(KEYCODE_DPAD_LEFT)
         focus("搜索")
         key(KEYCODE_DPAD_CENTER)
         wait { model.screen==Screen.Search }

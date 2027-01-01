@@ -104,6 +104,7 @@ internal class DirectoryTransport {
         private val guarded = mutableMapOf<Call,Call>()
         val active get() = route != null
         val base get() = route?.base ?: throw Expired()
+        internal val isNative: Boolean get() = route?.nativeArchivePassthrough == true
         fun portableRequest(request: Request): Boolean {
             val current = route ?: return false
             if (current.nativeArchivePassthrough && owner != null) {
@@ -176,8 +177,81 @@ internal class DirectoryTransport {
         private const val RETRY = "目录网络会话已结束，请重新发起请求"
         private val local = ThreadLocal<Scope>()
         private val initializing = ThreadLocal<Pair<Scope,OkHttpClient>>()
-        // A weak marker only. It cannot hand out a client, session or Binder.
+        // Weak marker only. It cannot hand out a client, session or Binder.
         private val managed = WeakHashMap<Dispatcher,Unit>()
+        private val nativeFallbacks = WeakHashMap<ClassLoader, OkHttpClient>()
+        private val fallbackLock = Any()
+
+        /** Registers an unauthenticated, marker-blocking fallback client for non-isolated,
+         * non-private spider daemon threads (e.g. background .so/JAR downloaders). */
+        fun registerNativeFallback(loader: ClassLoader, base: OkHttpClient) {
+            val dispatcher = Dispatcher(base.dispatcher.executorService).apply {
+                maxRequests = 16
+                maxRequestsPerHost = 8
+            }
+            val safeClient = base.newBuilder()
+                .dispatcher(dispatcher)
+                .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(75, java.util.concurrent.TimeUnit.SECONDS)
+                .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    if (req.url.toString().hasSiteMarker() || req.headers.any { it.second.hasSiteMarker() })
+                        throw ExpiredCall()
+                    chain.proceed(req)
+                }.build()
+            synchronized(fallbackLock) {
+                managed[dispatcher] = Unit
+                nativeFallbacks[loader] = safeClient
+            }
+        }
+
+        fun clearNativeFallback(loader: ClassLoader?) {
+            if (loader == null) return
+            val removed = synchronized(fallbackLock) { nativeFallbacks.remove(loader) }
+            removed?.dispatcher?.cancelAll()
+        }
+
+        private fun findNativeFallback(): OkHttpClient? {
+            synchronized(fallbackLock) {
+                if (nativeFallbacks.isEmpty()) return null
+                val candidates = listOfNotNull(
+                    Thread.currentThread().contextClassLoader,
+                    runCatching { com.github.catvod.Init.context()?.classLoader }.getOrNull()
+                )
+                for (candidate in candidates) {
+                    nativeFallbacks[candidate]?.let { return it }
+                    var cur: ClassLoader? = candidate
+                    var guard = 0
+                    while (cur != null && guard++ < 12) {
+                        nativeFallbacks[cur]?.let { return it }
+                        cur = cur.parent
+                    }
+                }
+            }
+            return null
+        }
+
+        @JvmStatic fun downloadClient(): OkHttpClient {
+            val scope = current()
+            if (scope != null) {
+                if (!scope.isNative) return scope.client
+                return scope.base.newBuilder()
+                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+                    .callTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+                    .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                    .addInterceptor { chain ->
+                        val req = chain.request()
+                        if (req.url.toString().hasSiteMarker() || req.headers.any { it.second.hasSiteMarker() })
+                            throw ExpiredCall()
+                        chain.proceed(req)
+                    }
+                    .build()
+            }
+            return findNativeFallback() ?: throw Expired()
+        }
         private val DIRECT = Interceptor { it.proceed(it.request()) }
         private val ordinary = setOf("accept","accept-language","accept-encoding","content-type","content-length",
             "range","user-agent","cache-control","connection")
@@ -242,7 +316,7 @@ internal class DirectoryTransport {
         }
 
         @JvmStatic fun client(): OkHttpClient {
-            val scope = current() ?: throw Expired()
+            val scope = current() ?: return findNativeFallback() ?: throw Expired()
             return initializing.get()?.takeIf { it.first === scope }?.second ?: scope.client
         }
 
@@ -263,7 +337,7 @@ internal class DirectoryTransport {
             return true
         }
 
-        fun current(): Scope? = local.get()?.takeIf { it.active }
+        @JvmStatic fun current(): Scope? = local.get()?.takeIf { it.active }
 
         @JvmStatic fun bind(task: Runnable): Runnable {
             val scope = local.get()

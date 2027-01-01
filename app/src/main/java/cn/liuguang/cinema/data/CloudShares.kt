@@ -100,6 +100,48 @@ internal object DriveCopies {
     fun forget(store: Vault, key: String, id: String) = synchronized(store) {
         if (store.json(KEY).optString(key) == id) store.update(KEY) { it.remove(key) }
     }
+
+    internal fun recordedIds(rows: JSONObject): Set<String> {
+        val out = LinkedHashSet<String>()
+        val keys = rows.keys()
+        while (keys.hasNext()) {
+            val value = rows.opt(keys.next()) as? String
+            if (!value.isNullOrEmpty() && value != "0" && value.matches(cloudId)) out.add(value)
+        }
+        return out
+    }
+
+    internal fun keysFor(rows: JSONObject, id: String): List<String> {
+        if (!id.matches(cloudId) || id == "0") return emptyList()
+        val out = ArrayList<String>()
+        val keys = rows.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (rows.opt(key) as? String == id) out.add(key)
+        }
+        return out
+    }
+
+    fun ids(store: Vault): Set<String> {
+        if (store.flag("private")) return emptySet()
+        return recordedIds(store.json(KEY))
+    }
+
+    fun forgetFile(store: Vault, id: String): Int = synchronized(store) {
+        if (store.flag("private") || !id.matches(cloudId) || id == "0") return@synchronized 0
+        val keys = keysFor(store.json(KEY), id)
+        if (keys.isEmpty()) return@synchronized 0
+        var removed = 0
+        store.update(KEY) { rows ->
+            keys.forEach { key ->
+                if (rows.opt(key) as? String == id) {
+                    rows.remove(key)
+                    removed++
+                }
+            }
+        }
+        removed
+    }
 }
 
 internal class SharedItem(val file: RemoteFile, val token: String = "", val path: String = "", val parent: String = "0")

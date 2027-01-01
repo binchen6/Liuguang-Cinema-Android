@@ -11,9 +11,13 @@ import android.view.Surface
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -21,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import cn.liuguang.cinema.data.objects
 import org.json.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.*
 
 /** Positions and elliptical radii use the desktop view-relative coordinates.
@@ -92,9 +98,12 @@ internal class Daylight(source: JSONObject, val name: String) {
         else -> listOf(Color(0x248bbeff),Color(0x113ecec5))
     }
     val landing = when(name) { "summerLight" -> "solstice"; "summerNight" -> "aurora"; else -> "theatre" }
+    private val brushCache = HashMap<Size, List<Brush>>()
+
     fun brushes(size: Size): List<Brush> {
+        synchronized(brushCache) { brushCache[size]?.let { return it } }
         fun Offset.at() = Offset(x*size.width,y*size.height)
-        return listOf(Brush.linearGradient(*sky,start = start.at(),end = end.at()),
+        val built = listOf(Brush.linearGradient(*sky,start = start.at(),end = end.at()),
             Brush.linearGradient(0f to key,.42f to mid,.86f to mid.copy(0f),end = Offset(size.width*.88f,size.height))) +
             glows.map { g ->
                 val origin = ((g.center + g.origin) * .5f).at()
@@ -103,6 +112,60 @@ internal class Daylight(source: JSONObject, val name: String) {
                 shader.setLocalMatrix(Matrix().apply { setScale(r.x,r.y); postTranslate(origin.x,origin.y) })
                 ShaderBrush(shader)
             }
+        synchronized(brushCache) { return brushCache.getOrPut(size) { built } }
+    }
+
+    companion object {
+        private val instances = HashMap<String, Daylight>()
+        private val ambientCache = object : LinkedHashMap<String, ImageBitmap>(8, .75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>) = size > 4
+        }
+        @Synchronized fun forTheme(source: JSONObject, name: String): Daylight =
+            instances.getOrPut(name) { Daylight(source, name) }
+    }
+
+    fun cachedAmbientBitmap(width: Int, height: Int): ImageBitmap {
+        val key = "$name:$width:$height"
+        synchronized(ambientCache) { ambientCache[key]?.let { return it } }
+        val bitmap = ambientBitmap(width, height)
+        synchronized(ambientCache) { ambientCache[key] = bitmap }
+        return bitmap
+    }
+
+    /** Bake the multi-layer ambient canvas once at quarter resolution. Drawing it costs
+     * a single bilinear texture blit instead of five full-screen shader fills per frame. */
+    fun ambientBitmap(width: Int, height: Int): ImageBitmap {
+        val w = (width / 4).coerceAtLeast(1)
+        val h = (height / 4).coerceAtLeast(1)
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        c.scale(w.toFloat() / width.toFloat(), h.toFloat() / height.toFloat())
+        val paint = android.graphics.Paint(android.graphics.Paint.DITHER_FLAG)
+        val fw = width.toFloat()
+        val fh = height.toFloat()
+        val sx = start.x * fw
+        val sy = start.y * fh
+        val ex = end.x * fw
+        val ey = end.y * fh
+        paint.shader = android.graphics.LinearGradient(sx, sy, ex, ey,
+            sky.map { it.second.toArgb() }.toIntArray(), sky.map { it.first }.toFloatArray(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, fw, fh, paint)
+        paint.shader = android.graphics.LinearGradient(0f, 0f, fw * .88f, fh,
+            intArrayOf(key.toArgb(), mid.toArgb(), mid.copy(0f).toArgb()),
+            floatArrayOf(0f, .42f, .86f), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, fw, fh, paint)
+        for (g in glows) {
+            val ox = ((g.center.x + g.origin.x) * .5f) * fw
+            val oy = ((g.center.y + g.origin.y) * .5f) * fh
+            val rx = g.radius.x * fw
+            val ry = g.radius.y * fh
+            val rg = android.graphics.RadialGradient(0f, 0f, 1f, g.colors, g.stops, Shader.TileMode.CLAMP)
+            rg.setLocalMatrix(Matrix().apply { setScale(rx, ry); postTranslate(ox, oy) })
+            paint.shader = rg
+            c.drawRect(0f, 0f, fw, fh, paint)
+        }
+        paint.shader = null
+        return bmp.asImageBitmap()
     }
 }
 
@@ -175,20 +238,19 @@ internal class TiltFilter(private val damping: Float = 8f) {
     val tilt = LocalTilt.current
     val spec = LocalOpticsSpec.current
     val fold = LocalFoldOptics.current
-    Box(Modifier.matchParentSize().drawWithCache {
-        val sky = if (size.minDimension > 0) light.brushes(size) else emptyList()
-        val tvAmbient = if (spec.formFactor == OpticsFormFactor.Tv && size.minDimension > 0) {
-            Brush.radialGradient(
-                0f to light.incident[0].copy(alpha = light.incident[0].alpha * .78f),
-                .52f to light.incident[1].copy(alpha = light.incident[1].alpha * .65f),
-                1f to Color.Transparent,
-                center = Offset(size.width * .32f, size.height * .12f),
-                radius = size.maxDimension * .72f
-            )
-        } else null
+    var canvasPx by remember { mutableStateOf(IntSize.Zero) }
+    val ambient by produceState<ImageBitmap?>(null, light, canvasPx.width, canvasPx.height) {
+        if (canvasPx.width > 0 && canvasPx.height > 0 && spec.formFactor != OpticsFormFactor.Tv) {
+            value = withContext(Dispatchers.Default) { light.cachedAmbientBitmap(canvasPx.width, canvasPx.height) }
+        }
+    }
+    Box(Modifier.matchParentSize().onSizeChanged { if (it.width > 0 && it.height > 0) canvasPx = it }
+        .drawWithCache {
         onDrawBehind {
-            sky.forEach { drawRect(it) }
-            if (tvAmbient != null) drawRect(tvAmbient)
+            val img = ambient
+            if (spec.formFactor == OpticsFormFactor.Tv) drawRect(light.canvasBottom)
+            else if (img != null) drawImage(img, dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)))
+            else drawRect(light.canvasBottom)
             if (fold.present && size.minDimension > 0f) {
                 val creasePx = fold.creaseCenterDp.toPx()
                 val band = (if (fold.halfOpened) 46.dp else 28.dp).toPx()

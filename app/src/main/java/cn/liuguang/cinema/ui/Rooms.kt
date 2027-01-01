@@ -38,8 +38,9 @@ import java.time.format.DateTimeFormatter
     mark: @Composable RowScope.(PageLayer?) -> Unit = { RoomBrand() }, tools: @Composable RowScope.() -> Unit = {}, footer: (@Composable () -> Unit)? = null) {
     val landscape = LocalLayout.current.height < 540.dp || LocalLayout.current.small && !compact
     Box(Modifier.fillMaxWidth().stageEdge().background(ink)) {
-        val backdrop = rememberPageLayer(asset == "television")
-        Backdrop(asset,Modifier.matchParentSize().pageLayer(backdrop),Alignment.CenterEnd)
+        // Static room cover: avoid recording a full layer and blurring it every frame.
+        val backdrop: PageLayer? = null
+        Backdrop(asset,Modifier.matchParentSize(),Alignment.CenterEnd)
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
             0f to ink.copy(.86f), .38f to ink.copy(.65f), .80f to ink.copy(.08f),1f to Color.Transparent)))
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(ink.copy(.48f),Color.Transparent,ink.copy(.55f)))))

@@ -31,6 +31,9 @@ import kotlinx.coroutines.withContext
     var confirmBatch by remember { mutableStateOf<List<String>?>(null) }
     var interaction by remember { mutableStateOf<Pair<Site,String>?>(null) }
     var relay by remember { mutableStateOf<Pair<Site,String>?>(null) }
+    var unifiedInteraction by remember { mutableStateOf<String?>(null) }
+    var unifiedRelay by remember { mutableStateOf<String?>(null) }
+    val storeRevision by model.store.revision.collectAsState()
     var editing by remember { mutableStateOf<Repository?>(null) }
     var metered by remember { mutableStateOf(model.store.flag("repo.metered")) }
     var remove by remember { mutableStateOf<Repository?>(null) }
@@ -210,7 +213,65 @@ import kotlinx.coroutines.withContext
                     model.store.put("repo.metered",it)
                 }
             }
+            item {
+                val interactionTargets = remember(generation, storeRevision) { model.catalog.interactionCandidates() }
+                val relayTargets = remember(generation, storeRevision) { model.catalog.relayCandidates() }
+                val allInteraction = remember(generation, storeRevision) { model.catalog.unifiedActionsShared() }
+                val allRelay = remember(generation, storeRevision) { model.catalog.unifiedRelayShared() }
+                Panel {
+                    Toggle("允许电脑交互",
+                        if (interactionTargets.isEmpty()) "统一授权暂不可用：请先配对电脑、允许共享站点并核对组件。单站仍可用下方按钮。"
+                        else "统一允许当前电脑操作 ${interactionTargets.size} 个已共享且已授权站点。绑定当前电脑；下方单站按钮可单独开启或关闭。",
+                        allInteraction) { checked ->
+                        if (checked) {
+                            val scope = model.catalog.unifiedInteractionScope()
+                            if (scope == null) model.alert("请先配对电脑、共享站点并核对组件") else unifiedInteraction = scope
+                        } else {
+                            model.catalog.shareAllActions(null)
+                            model.alert("已关闭全部电脑交互授权")
+                        }
+                    }
+                    Toggle("允许媒体转发",
+                        if (relayTargets.isEmpty()) "统一媒体转发暂不可用：请开启联动、共享站点并核对组件。仅会话级有效。"
+                        else "统一允许当前电脑读取 ${relayTargets.size} 个已共享且已授权站点的媒体。仅本次联动会话有效，停止联动或账号变化即撤销。",
+                        allRelay) { checked ->
+                        if (checked) {
+                            val scope = model.catalog.unifiedRelayScope()
+                            if (scope == null) model.alert("请先开启联动、共享站点并核对组件") else unifiedRelay = scope
+                        } else {
+                            model.catalog.shareAllRelay(null)
+                            model.alert("已关闭全部媒体转发")
+                        }
+                    }
+                }
+            }
             item { Entry("站点解析深度联动", "辅助电脑读取相同仓库中的站点", Icons.Outlined.Computer) { model.go(Screen.Link) } }
+        }
+    }
+    unifiedRelay?.let { scope ->
+        Confirm("统一允许电脑媒体转发？",
+            "一次性允许当前绑定的电脑读取所有已共享且已授权站点的媒体，可能使用手机流量。账号凭据和本地文件不会传给电脑。仅限本次联动会话，停止联动、切换账号或重启应用后失效。",
+            "允许本次统一转发", { unifiedRelay = null }) {
+            unifiedRelay = null
+            model.work {
+                try {
+                    model.catalog.shareAllRelay(scope)
+                    model.alert("已允许本次联动转发已共享站点的媒体")
+                } catch (e: UserProblem) { model.alert(e.forUser()) }
+            }
+        }
+    }
+    unifiedInteraction?.let { scope ->
+        Confirm("统一允许电脑交互？",
+            "一次性允许当前绑定的电脑操作所有已共享且已授权站点，可查看菜单、表单和二维码并执行确认的仓库操作。绑定当前电脑，可随时统一关闭或在单站上撤销。",
+            "允许当前电脑交互", { unifiedInteraction = null }) {
+            unifiedInteraction = null
+            model.work {
+                try {
+                    model.catalog.shareAllActions(scope)
+                    model.alert("已允许当前电脑与已共享站点交互")
+                } catch (e: UserProblem) { model.alert(e.forUser()) }
+            }
         }
     }
     relay?.let { (site,scope) ->

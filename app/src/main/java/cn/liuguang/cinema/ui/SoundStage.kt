@@ -172,6 +172,21 @@ import kotlinx.coroutines.delay
             button(if (state.muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                 if (state.muted) "取消静音" else "静音") { state.mute() }
         }
+        if (Mp3VideoOverride.needsManualPrompt(state.model.store, item, service.failure.isNotEmpty())) {
+            Spacer(Modifier.height(8.dp))
+            TextButton({ service.setMp3AsMp4(!item.forceMp4) }, Modifier.align(Alignment.CenterHorizontally)) {
+                Icon(Icons.Outlined.Movie, null, Modifier.size(18.dp), tint = light.tint)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    when {
+                        service.failure.isNotEmpty() -> "重新尝试按视频解析"
+                        item.forceMp4 -> "恢复按音频播放（本剧集生效）"
+                        else -> "按视频容器播放（本剧集生效）"
+                    },
+                    color = light.tint
+                )
+            }
+        }
     }
 }
 

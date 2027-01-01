@@ -41,8 +41,7 @@ private val themes = daytime + nighttime
     val longest = remember(text,label,density) {
         with(density) { themes.maxOf { text.measure(it.second,label,softWrap=false).size.width }.toDp() }
     }
-    Column(Modifier.fillMaxWidth().animateContentSize(tween(if (reduce) 0 else 185,easing=panelEase)),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min=48.dp).focusRing(radius).clip(radius)
             .testTag("theme-system").toggleable(follows,role=Role.Switch) { change(if (it) "system" else current) },
             verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -84,13 +83,11 @@ private val themes = daytime + nighttime
             choices.chunked(cols).forEach { row ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEach { (key,name) ->
-                        val day = remember(colors,key) { Daylight(colors.getJSONObject(key),key) }
+                        val day = remember(colors,key) { Daylight.forTheme(colors.getJSONObject(key),key) }
                         val ink = remember(colors,key) {
                             Color(colors.getJSONObject(key).getJSONObject("colors").getString("PrimaryText").toColorInt())
                         }
                         val active = selected == key
-                        val travel by animateFloatAsState(if (active) 1f else 0f,
-                            tween(if (LocalLayout.current.reduce) 0 else 250, easing = glide),label = "主题预览")
                         Column(Modifier.weight(1f).focusRing(radius).clip(radius)
                             .testTag("theme-$key").selectable(active,role = Role.RadioButton) { change(key) }
                             .border(if (active) 2.dp else 1.dp, if (active) palette.secondary else palette.outlineVariant, radius)
@@ -100,9 +97,7 @@ private val themes = daytime + nighttime
                             }) {
                             Box(Modifier.fillMaxWidth().height(if (cols == 4) 74.dp else 66.dp)
                                 .padding(start = 5.dp,end = 5.dp,top = 5.dp).clip(controlRadius).background(day.skyTop)) {
-                                Backdrop(day.landing, Modifier.matchParentSize().graphicsLayer {
-                                    scaleX = 1f + .065f*travel; scaleY = scaleX
-                                }, Alignment.CenterEnd)
+                                Backdrop(day.landing, Modifier.matchParentSize(), Alignment.CenterEnd)
                                 Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(.46f), Color.Transparent))))
                                 if (badgeOnPreview && active) Icon(Icons.Outlined.CheckCircle,null,
                                     Modifier.align(Alignment.TopEnd).padding(5.dp).background(Color.Black.copy(.68f),glassPill)

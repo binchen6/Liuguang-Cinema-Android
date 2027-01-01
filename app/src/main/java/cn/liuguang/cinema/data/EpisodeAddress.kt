@@ -130,10 +130,17 @@ internal object EpisodeAddress {
 
     private fun interaction(site: Site, request: Playback, row: JSONObject) {
         val imageKeys = listOf("imageUrl", "image", "img", "pic", "qrcodeUrl", "qrUrl")
-        fun presentation(doc: JSONObject): Boolean =
-            listOf("imageUrl", "qrcodeUrl", "qrUrl", "qrcode", "qr", "qrcodeContent").any { doc.text(it).isNotBlank() } ||
-                doc.text("type").lowercase() in setOf("qrcode", "qr", "image", "img", "input", "edit", "menu", "select", "msg", "dialog") ||
+        fun presentation(doc: JSONObject): Boolean {
+            val type = doc.text("type").lowercase()
+            if (type == "msg" && listOf("actionId", "action", "poll").none(doc::has)) {
+                val notice = loginNotice(doc)?.text("msg") ?: return false
+                return listOf("请先", "请登录", "需登录", "需要登录", "未登录", "扫码", "配置", "已过期", "已失效", "请授权")
+                    .any(notice::contains) && !listOf("成功", "已登录", "已完成").any(notice::contains)
+            }
+            return listOf("imageUrl", "qrcodeUrl", "qrUrl", "qrcode", "qr", "qrcodeContent").any { doc.text(it).isNotBlank() } ||
+                type in setOf("qrcode", "qr", "image", "img", "input", "edit", "menu", "select", "dialog") ||
                 doc.text("actionId").isNotBlank() && listOf("msg", "option", "options", "fields").any(doc::has)
+        }
         fun raise(payload: String, dispatch: Boolean): Nothing {
             if (site.fromPeer) throw UserProblem("联动站点需要在来源设备完成授权")
             if (payload.length !in 1..65536) throw UserProblem("站点交互内容无效")
@@ -249,6 +256,7 @@ internal object EpisodeAddress {
         val value = text.trim().trimStart('\uFEFF')
         if (value.length > 512 * 1024) throw UserProblem("站点播放响应过大")
         val doc = when {
+            value.startsWith("//") -> JSONObject().put("url", "https:$value")
             value.web() || isDirectStreamProtocol(value) || value.startsWith("proxy://", true) || value.startsWith("push://", true) ->
                 JSONObject().put("url", value)
             value.startsWith("{") -> JSONObject(RepositoryInput.normalizeJson(value))

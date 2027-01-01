@@ -43,7 +43,7 @@ internal class DriveFileAddress private constructor(
             if (!DrivePlayerReply.matches(doc,file)) invalid()
             if (!DrivePlayerReply.successful(doc) ||
                 doc.text(if (baidu) "errno" else "code") != "0") refused(doc)
-            val raw = doc.opt(if (baidu) "list" else "data")
+            val raw = if (baidu) doc.optJSONArray("info") ?: doc.optJSONArray("list") else doc.opt("data")
             val data = when (raw) {
                 is JSONArray -> when (raw.length()) {
                     0 -> return null

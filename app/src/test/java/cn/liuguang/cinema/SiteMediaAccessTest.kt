@@ -155,6 +155,23 @@ class SiteMediaAccessTest {
         val meta = """{"errno":0,"list":[{"fs_id":123,"dlink":"$baidu"}]}"""
         val share = """{"provider":"baidu","surl":"1${"x".repeat(22)}","fs_id":123}"""
         assertEquals(baidu,extract(meta,share).parseUrl)
+        val wire = """{"errno":0,"info":[{"fs_id":123,"dlink":"$baidu"}]}"""
+        assertEquals(baidu,extract(wire,share).parseUrl)
+        val baiduTarget = requireNotNull(SiteCookiePolicy.target(LoginSite.BAIDU,"GET",
+            "https://pan.baidu.com/api/filemetas?fsids=%5B123%5D",null,true,"123"))
+        val rawResult = WebResult(wire.toByteArray(),okhttp3.Headers.Builder().build(),baiduTarget.url,200)
+        val cleaned = SiteCookiePolicy.clean(rawResult,baiduTarget,"BDUSS=synthetic-value")
+        assertEquals(1,SiteCookiePolicy.mediaAddresses(LoginSite.BAIDU,baiduTarget,"123",rawResult).size)
+        assertEquals(SiteCookiePolicy.mediaAddresses(LoginSite.BAIDU,baiduTarget,"123",rawResult),
+            SiteCookiePolicy.mediaAddresses(LoginSite.BAIDU,baiduTarget,"123",cleaned))
+        assertEquals(baidu,extract(cleaned.text(),share).parseUrl)
+        for (bad in listOf(wire.replace("123","124"),wire.replace("0,","-1,"),
+            wire.replace("}]","},{}]"),wire.replace("info","list2"),wire.replace("errno\":0","errno\":132"))) {
+            val r = WebResult(bad.toByteArray(),okhttp3.Headers.Builder().build(),baiduTarget.url,200)
+            val c = SiteCookiePolicy.clean(r,baiduTarget,"BDUSS=synthetic-value")
+            assertTrue(SiteCookiePolicy.mediaAddresses(LoginSite.BAIDU,baiduTarget,"123",r).isEmpty() ||
+                SiteCookiePolicy.mediaAddresses(LoginSite.BAIDU,baiduTarget,"123",c).isEmpty())
+        }
         assertTrue(extract(meta,share.replace("x".repeat(22),"test")).choices.isEmpty())
         val ali = "https://media.alipan.com/one.m3u8"
         assertEquals(ali,extract("""{"video_preview_play_info":{"live_transcoding_task_list":[

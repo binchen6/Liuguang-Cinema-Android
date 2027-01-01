@@ -22,7 +22,7 @@ public abstract class Spider implements AutoCloseable {
     public Context getContext() { return context; }
     public void setContext(Context value) { context = value; }
     public android.app.Activity getActivity() {
-        return cn.liuguang.cinema.catalog.DirectoryWindow.currentActivity();
+        return com.github.catvod.Init.getActivity();
     }
     public static void installDirectoryTransport(OkHttpClient value) { DirectoryTransport.install(value); }
     public static OkHttpClient client() { return DirectoryTransport.client(); }

@@ -8,7 +8,8 @@ import org.xml.sax.Attributes
 import org.xml.sax.helpers.DefaultHandler
 
 /** Per-episode memory window over optional, session-scoped disk entries. Reads only the current
- * segment and one neighbour ahead. A seek cancels outstanding work via collectLatest. */
+ * segment and one neighbour ahead, retaining recently cached cues that may still be on screen.
+ * A seek cancels outstanding work via collectLatest. */
 internal class CommentWindow(private val api: CommentCatalog, val match: CommentMatch,
                             private val words: String, private val rules: String,
                             private val automatic: Boolean = false) {
@@ -20,13 +21,19 @@ internal class CommentWindow(private val api: CommentCatalog, val match: Comment
         retry = false
         cache[0]=cues
         shown=0
+        lastDelivered=cues
     }
     private val cache = linkedMapOf<Int,List<TimedText.Cue>>()
     private var index: List<Pair<Long,String>>? = null
     private var shown = -1
     private var prefetched = -1
     private var retry = false
+    private var lastDelivered: List<TimedText.Cue>? = null
     private val segment = Regex("[0-9a-zA-Z_-][0-9a-zA-Z_.-]{0,159}")
+    private companion object {
+        // Covers the longest scrolling flight so short segments never evict still-visible lines.
+        const val ACTIVE_LOOKBACK_MS = 30_000L
+    }
     init {
         require(when (source) {
             CommentSource.Aiyifan, CommentSource.Renren -> id.matches(Regex("[a-zA-Z0-9_-]{1,96}"))
@@ -75,11 +82,23 @@ internal class CommentWindow(private val api: CommentCatalog, val match: Comment
         val rows = withContext(Dispatchers.Default) { parts() }
         val current = rows.indexOfLast { it.first <= position }.coerceAtLeast(0)
         val next = current+1
+        fun trimCache() {
+            while (cache.size > 6) {
+                val outside = cache.keys.filter { it !in (current-1..next) }
+                val victim = (outside.ifEmpty { cache.keys.toList() }).maxBy { kotlin.math.abs(it-current) }
+                cache.remove(victim)
+            }
+        }
         suspend fun render() {
-            val list = (current-1..next).flatMap { cache[it].orEmpty() }
+            val list = cache.entries.asSequence().filter { it.key <= next }.flatMap { (key,value) ->
+                if (key >= current-1) value else value.filter { it.start >= position-ACTIVE_LOOKBACK_MS }
+            }.toList()
             val visible = withContext(Dispatchers.Default) { list.sortedBy { it.start }.distinctBy { Triple(it.start,it.text,it.mode) } }
             currentCoroutineContext().ensureActive()
-            deliver(visible)
+            if (visible != lastDelivered) {
+                deliver(visible)
+                lastDelivered = visible
+            }
             shown = current
         }
         if (cache[current] == null) {
@@ -91,7 +110,7 @@ internal class CommentWindow(private val api: CommentCatalog, val match: Comment
                 if (!segmented) retry = true
                 throw ex
             }
-            while (cache.size > 5) cache.remove(cache.keys.maxBy { kotlin.math.abs(it-current) })
+            trimCache()
         }
         if (shown != current) render()
         val ahead = rows.getOrNull(next)?.first ?: return
@@ -99,7 +118,7 @@ internal class CommentWindow(private val api: CommentCatalog, val match: Comment
             ahead-position > (if (source == CommentSource.Iqiyi) 60000 else 24000)) return
         try {
             cache[next] = withContext(Dispatchers.Default) { fetch(rows[next].second) }
-            while (cache.size > 5) cache.remove(cache.keys.maxBy { kotlin.math.abs(it-current) })
+            trimCache()
             render()
         } catch (ex: CancellationException) { throw ex }
         catch (_: Exception) { prefetched = next }

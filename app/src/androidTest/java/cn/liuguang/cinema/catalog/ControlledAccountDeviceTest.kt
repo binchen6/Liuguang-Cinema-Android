@@ -147,6 +147,7 @@ class ControlledAccountDeviceTest {
         override fun cancelWindow(ticket: String) = Unit
         override fun prepareClient(ticket: String, provider: Int) = false
         override fun leaveClient(ticket: String) = Unit
+        override fun requestStoragePermission() = Unit
         override fun get(address: String, headers: String): ParcelFileDescriptor? = null
         override fun openLive(): ParcelFileDescriptor? = null
         override fun request(method: String, address: String, headers: String, body: ByteArray?): ParcelFileDescriptor? = null

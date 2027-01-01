@@ -71,6 +71,29 @@ data class EpisodeTiming(val intro: Long = 0, val tail: Long = 0, val from: Long
         store.put(DEFAULT,json())
     }
 
+    fun markIntroAt(positionMs: Long) = copy(intro = positionMs.coerceAtLeast(0L), introOn = true)
+
+    fun markOutroAt(positionMs: Long) = copy(from = positionMs.coerceAtLeast(0L),
+        tail = 0L, percentage = 0.0, outroOn = true)
+
+    fun currentMarkIssue(duration: Long, forIntro: Boolean): String {
+        if (duration <= 0L) return "播放时长尚未就绪，请稍后再设置"
+        if (forIntro) return when {
+            introOn && intro in 1L..1000L -> "片头结束须超过 1 秒，0 秒表示停用"
+            introOn && intro > 0L && start(duration) == 0L -> "当前片头结束时间未避开保留剧情或早于片尾"
+            introOn && keepOpening && opening >= intro -> "保留片头前的剧情时长应短于片头"
+            introOn && outroOn && intro > 0L && (from > 0L || tail > 0L || percentage > 0.0) && credits(duration) == 0L ->
+                "片头结束太晚，会覆盖已设置的片尾起点"
+            else -> ""
+        }
+        return when {
+            from <= 0L -> "片尾开始须晚于 0 秒"
+            introOn && intro > 0L && from <= start(duration) -> "片尾开始须晚于片头结束"
+            outroOn && credits(duration) == 0L -> "片尾起点需为结尾留出时间"
+            else -> ""
+        }
+    }
+
     companion object {
         const val MASTER = "playback.skipEnabled"
         const val DEFAULT = "timing.global"
@@ -115,6 +138,38 @@ data class EpisodeTiming(val intro: Long = 0, val tail: Long = 0, val from: Long
             val seconds=parts.fold(0.0) { total,p -> total*60+p.toDouble() }
             return (seconds*1000).roundToLong().takeIf { it in 0..MAX_MS }
         }
+    }
+}
+
+/** Tracks the latest requested episode target across an asynchronous lookup.
+ * Rapid presses step from the pending target instead of the still-playing index. */
+internal class NextEpisodeRequests {
+    data class Request(val targetIndex: Int, val generation: Long)
+
+    private var pending: Request? = null
+    private var generation = 0L
+
+    fun targetIndex(playingIndex: Int, delta: Int, lookupActive: Boolean,
+                    neighbor: (Int, Int) -> Int?): Int? {
+        val base = if (lookupActive) pending?.targetIndex ?: playingIndex else playingIndex
+        return neighbor(base, delta)
+    }
+
+    fun start(targetIndex: Int): Request {
+        val next = Request(targetIndex, ++generation)
+        pending = next
+        return next
+    }
+
+    fun isCurrent(request: Request) = pending == request
+
+    fun finish(request: Request) {
+        if (isCurrent(request)) pending = null
+    }
+
+    fun reset() {
+        generation++
+        pending = null
     }
 }
 

@@ -60,12 +60,48 @@ internal class LocalDirectoryFlights(private val scope: CoroutineScope, parallel
     }
 }
 
+internal object LinkGrantPolicy {
+    fun interactionEligible(site: Site, isCurrentSite: Boolean, privateMode: Boolean,
+                            shared: Boolean, authorized: Boolean): Boolean =
+        !site.fromPeer && (site.requiresDirectory || site.type == 4) &&
+            !privateMode && isCurrentSite && shared && authorized
+
+    fun scope(peerKey: String, peerPin: String, hash: String, componentId: String, component: String): String =
+        listOf(peerKey, peerPin, hash, componentId, component).joinToString("|").sha256()
+
+    fun relayScope(scope: String, siteAccountRevision: Long, biliRevision: Long): String =
+        "$scope|$siteAccountRevision|$biliRevision".sha256()
+
+    fun unifiedToken(entries: Map<String, String?>): String? {
+        if (entries.isEmpty() || entries.values.any { it == null }) return null
+        return entries.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }.sha256()
+    }
+}
+
+/** Process-local media grants. Never written to Vault and cleared on stop or account change. */
+internal class LinkMediaGrantStore {
+    private val grants = mutableMapOf<String, String>()
+    @Synchronized fun shared(hash: String, scope: String?): Boolean {
+        val grant = grants[hash] ?: return false
+        return scope != null && grant == scope
+    }
+    @Synchronized fun put(hash: String, scope: String) { grants[hash] = scope }
+    @Synchronized fun remove(hash: String) { grants.remove(hash) }
+    @Synchronized fun clear(): Boolean {
+        if (grants.isEmpty()) return false
+        grants.clear()
+        return true
+    }
+}
+
 class Catalog(context: Context, private val store: Vault) {
     private val appContext = context.applicationContext ?: context
     init { LocalRepositoryStorage.init(appContext) }
+    internal val allFilesRequests = MutableStateFlow<Site?>(null)
     private val host = DirectoryHost(context, store, ::invalidateComponent,
         repoSitesFor = { site -> repositoryFor(site)?.sites ?: listOf(site) },
-        repoAccountCleared = ::accountChanged)
+        repoAccountCleared = ::accountChanged,
+        onStoragePermissionNeeded = { site -> allFilesRequests.value = site })
     internal val siteAccounts get() = host.accounts
     internal fun siteGrant(site: Site): String? =
         if (find(site.hash) === site && SiteAccounts.eligible(site)) host.trustedDigest(site) else null
@@ -204,18 +240,35 @@ class Catalog(context: Context, private val store: Vault) {
     }
 
     private fun playbackKey(site: Site) = "local.playback.files." + site.hash
+    internal fun repoPlaybackKey(source: String) = "local.playback.repoFiles." + source.sha256()
 
-    /** A preference for the application's share/magnet handler is local
-     * to this exact site and reviewed bytes. It conveys no account grant. */
+    /** A repository-level preference for the application's share/magnet handler.
+     * Local only (not synced), conveys no account grant, survives JAR updates. */
     internal fun hostFilesFirst(site: Site): Boolean {
         if (!SiteAccounts.eligible(site) || store.flag("private")) return false
+        val repoValue = store.string(repoPlaybackKey(site.source))
+        if (repoValue.isNotEmpty()) return repoValue == "1"
         val digest = store.string(playbackKey(site))
         return digest.isNotEmpty() && digest == siteGrant(site)
     }
 
+    internal fun hostFilesFirstForRepo(source: String, sites: List<Site>): Boolean {
+        if (source.isBlank() || store.flag("private")) return false
+        val repoValue = store.string(repoPlaybackKey(source))
+        if (repoValue.isNotEmpty()) return repoValue == "1"
+        return sites.any { SiteAccounts.eligible(it) &&
+            store.string(playbackKey(it)).let { d -> d.isNotEmpty() && d == siteGrant(it) } }
+    }
+
     @Synchronized internal fun hostFilesFirst(site: Site, digest: String, enable: Boolean): Boolean {
         if (digest.isEmpty() || store.flag("private") || siteGrant(site) != digest) return false
-        store.put(playbackKey(site),digest.takeIf { enable })
+        val key = repoPlaybackKey(site.source)
+        store.put(key, if (enable) "1" else "0")
+        val repoSites = repositoryFor(site)?.sites ?: listOf(site)
+        for (candidate in repoSites) {
+            if (store.string(playbackKey(candidate)).isNotEmpty()) store.put(playbackKey(candidate), null)
+        }
+        generation.value++
         return true
     }
 
@@ -223,43 +276,38 @@ class Catalog(context: Context, private val store: Vault) {
 
     // A new peer, component revision or site definition must obtain a fresh local grant.
     internal fun interactionScope(site: Site): String? {
-        if (site.fromPeer || (!site.requiresDirectory && site.type != 4) ||
-            store.flag("private") || find(site.hash) !== site || !store.flag("share." + site.hash,true) ||
-            !authorized(site)) return null
+        if (!LinkGrantPolicy.interactionEligible(site,find(site.hash) === site,store.flag("private"),
+                store.flag("share." + site.hash,true),authorized(site))) return null
         val peer = cn.liuguang.cinema.link.Peer.read(store.json("link.peer")) ?: return null
         val component = if (site.requiresDirectory) host.trustedDigest(site) ?: return null else "api"
-        return listOf(peer.key,peer.pin,site.hash,site.componentId,component).joinToString("|").sha256()
+        return LinkGrantPolicy.scope(peer.key,peer.pin,site.hash,site.componentId,component)
     }
 
     // Unlike directory access, relaying actual bytes is a session-only opt-in.
     // Changes to the bound computer, site configuration, component or account
     // must never transfer a previous decision to a different source.
-    private val mediaGrants = mutableMapOf<String,String>()
+    private val mediaGrants = LinkMediaGrantStore()
     internal fun relayScope(site: Site): String? {
         if (!store.flag("link.enabled")) return null
         val scope = interactionScope(site) ?: return null
         if (site.hostTool() != SiteTool.None) return null
-        return "$scope|${store.siteAccountRevision.value}|${store.biliRevision.value}".sha256()
+        return LinkGrantPolicy.relayScope(scope,store.siteAccountRevision.value,store.biliRevision.value)
     }
 
-    @Synchronized internal fun relayShared(site: Site): Boolean {
-        val grant = mediaGrants[site.hash] ?: return false
-        return grant == relayScope(site)
-    }
+    @Synchronized internal fun relayShared(site: Site): Boolean =
+        mediaGrants.shared(site.hash,relayScope(site))
 
     @Synchronized internal fun shareRelay(site: Site, scope: String?) {
         if (scope == null) mediaGrants.remove(site.hash)
         else {
             if (relayScope(site) != scope) throw UserProblem("电脑、站点或账号已变化，请重新核对")
-            mediaGrants[site.hash] = scope
+            mediaGrants.put(site.hash,scope)
         }
         generation.value++
     }
 
     @Synchronized internal fun stopRelaying() {
-        if (mediaGrants.isEmpty()) return
-        mediaGrants.clear()
-        generation.value++
+        if (mediaGrants.clear()) generation.value++
     }
 
     internal fun actionsShared(site: Site): Boolean {
@@ -271,6 +319,52 @@ class Catalog(context: Context, private val store: Vault) {
         if (scope != null && interactionScope(site) != scope)
             throw UserProblem("电脑、站点或授权已变化，请重新核对")
         store.put(actionKey(site),scope)
+        generation.value++
+    }
+
+    // Unified grants cover only currently shared and authorized sites and bind to the current peer/pin.
+    internal fun interactionCandidates(): List<Site> =
+        sharedSites().filter { interactionScope(it) != null }
+
+    internal fun relayCandidates(): List<Site> =
+        sharedSites().filter { relayScope(it) != null }
+
+    internal fun unifiedInteractionScope(): String? {
+        if (store.flag("private")) return null
+        return LinkGrantPolicy.unifiedToken(interactionCandidates().associate { it.hash to interactionScope(it) })
+    }
+
+    @Synchronized internal fun unifiedRelayScope(): String? =
+        LinkGrantPolicy.unifiedToken(relayCandidates().associate { it.hash to relayScope(it) })
+
+    @Synchronized internal fun unifiedActionsShared(): Boolean {
+        val targets = interactionCandidates()
+        return targets.isNotEmpty() && targets.all { actionsShared(it) }
+    }
+
+    @Synchronized internal fun unifiedRelayShared(): Boolean {
+        val targets = relayCandidates()
+        return targets.isNotEmpty() && targets.all { relayShared(it) }
+    }
+
+    @Synchronized internal fun shareAllActions(scope: String?) {
+        if (scope == null) {
+            for (row in sites()) if (store.string(actionKey(row)).isNotEmpty()) store.put(actionKey(row),null)
+        } else {
+            val targets = interactionCandidates()
+            if (unifiedInteractionScope() != scope) throw UserProblem("电脑、站点或授权已变化，请重新核对")
+            for (site in targets) store.put(actionKey(site),interactionScope(site))
+        }
+        generation.value++
+    }
+
+    @Synchronized internal fun shareAllRelay(scope: String?) {
+        if (scope == null) mediaGrants.clear()
+        else {
+            val targets = relayCandidates()
+            if (unifiedRelayScope() != scope) throw UserProblem("电脑、站点或账号已变化，请重新核对")
+            for (site in targets) relayScope(site)?.let { mediaGrants.put(site.hash,it) }
+        }
         generation.value++
     }
 
@@ -536,12 +630,22 @@ class Catalog(context: Context, private val store: Vault) {
         val removed = sites().filter { it.hash !in keptSites }
         val old = sites().asSequence().filter { it.requiresDirectory }.distinctBy { it.componentId }.toList()
         val keep = next.asSequence().flatMap { it.sites.asSequence() }.filter { it.requiresDirectory }.map { it.componentId }.toHashSet()
+        val keptSources = next.flatMap { repo ->
+            listOf(repo.origin) + repo.sites.map { it.source }
+        }.toHashSet()
+        val removedSources = entries.value.flatMap { repo ->
+            listOf(repo.origin) + repo.sites.map { it.source }
+        }.filter { it.isNotBlank() && it !in keptSources }.distinct()
         store.put("repos", JSONArray(next.map { it.json() }))
         entries.value = next
         removed.forEach {
             synchronized(this@Catalog) { mediaGrants.remove(it.hash) }
             if (store.string(actionKey(it)).isNotEmpty()) store.put(actionKey(it),null)
             if (store.string(playbackKey(it)).isNotEmpty()) store.put(playbackKey(it),null)
+        }
+        removedSources.forEach { source ->
+            val key = repoPlaybackKey(source)
+            if (store.string(key).isNotEmpty()) store.put(key, null)
         }
         old.filterNot { it.componentId in keep }.forEach(host::revoke)
         host.prune(sites())
@@ -940,7 +1044,17 @@ class Catalog(context: Context, private val store: Vault) {
                         category = if (request.op == "category") request.value else "")
                 }
                 val url = buildUrl(site, request)
-                val page = read(url)
+                val page = try {
+                    read(url)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: java.io.IOException) {
+                    if (request.op == "detail") {
+                        delay(120)
+                        ensureActive()
+                        read(url)
+                    } else throw e
+                }
                 when {
                     request.op == "home" && page.categories.isEmpty() && site.categories.isNotEmpty() ->
                         page.copy(categories = site.categories.mapIndexed { i,c -> Category((i+1).toString(),c) })

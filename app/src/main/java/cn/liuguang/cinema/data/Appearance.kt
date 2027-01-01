@@ -19,7 +19,7 @@ internal object Appearance {
 }
 
 internal object TextSizes {
-    val scale = .9f..1.25f
+    val scale = .9f..1.5f
     val subtitles = 14f..30f
     val comments = 14f..36f
     fun read(raw: String,range: ClosedFloatingPointRange<Float>,fallback: Float) =

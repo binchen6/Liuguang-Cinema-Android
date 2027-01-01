@@ -41,6 +41,17 @@ class AppearanceTest {
         assertEquals(-159,style.advanceMs)
         assertEquals(178,style.alpha)
         assertEquals(1f,TextSizes.scale("NaN"),0f)
+        assertEquals(.9f,TextSizes.scale.start,0f)
+        assertEquals(1.5f,TextSizes.scale.endInclusive,0f)
+        assertEquals(.9f,TextSizes.scale("0.9"),0f)
+        assertEquals(1.5f,TextSizes.scale("1.5"),0f)
+        assertEquals(1.25f,TextSizes.scale("1.25"),0f)
+        assertEquals(1f,TextSizes.scale("1.51"),0f)
+        assertEquals(1f,TextSizes.scale("0.89"),0f)
+        assertEquals("1.5",read(mapOf("scale" to "1.5")).choices["scale"])
+        for (bad in listOf("1.5001","1.51","0.89")) {
+            assertThrows(IllegalArgumentException::class.java) { read(mapOf("scale" to bad)) }
+        }
         assertEquals(19f,TextSizes.subtitle("Infinity"),0f)
         for (compact in listOf(false,true)) for (pip in listOf(false,true)) {
             assertTrue(TextSizes.subtitle("24.3",compact,pip) > TextSizes.subtitle("24.2",compact,pip))

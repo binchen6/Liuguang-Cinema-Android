@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onSizeChanged
@@ -188,6 +189,8 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
 @Composable internal fun CategoryStrip(labels: List<String>, selected: Int, modifier: Modifier = Modifier,onSelect: (Int) -> Unit) {
     val layout = LocalLayout.current
     val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val requesters = remember(labels.size) { (labels.indices).associateWith { androidx.compose.ui.focus.FocusRequester() } }
     val indicator = LocalDaylight.current.indicator
     val slide = animateFloatAsState(selected.toFloat(),tween(if (layout.reduce) 0 else 230,easing = glide),label = "分类位置")
     LaunchedEffect(selected,labels) {
@@ -225,7 +228,13 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
     },state,contentPadding = PaddingValues(horizontal = 8.dp)) {
         items(labels.size) { i ->
             val chosen = i == selected
-            Column(Modifier.heightIn(min = 48.dp).widthIn(min = 54.dp,max = 200.dp).focusRing().clip(radius).semantics { this.selected = chosen }
+            Column(Modifier.heightIn(min = if (layout.tv) 54.dp else 48.dp).widthIn(min = 54.dp,max = 200.dp)
+                .then(if (layout.tv) Modifier.focusRequester(requesters.getValue(i))
+                    .tvFocusSelect(enabled = !chosen, selected = chosen, delayMs = 75L) { onSelect(i) }
+                    .tvWrapKeys(i, labels.size, horizontal = true) { target ->
+                        scope.tvFocusLazyIndex(state, target, requesters, onSelect)
+                    } else Modifier)
+                .focusRing().clip(radius).semantics { this.selected = chosen }
                 .pressFeedback().clickable(role = Role.Tab) { onSelect(i) }.padding(horizontal = 10.dp),
                 verticalArrangement = Arrangement.Center,horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(labels[i],color = if (chosen) palette.onSurface else palette.onSurfaceVariant,
@@ -314,6 +323,9 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
     val showMenu = site != null && menu.isNotEmpty()
     val feed = rememberFeed(state)
     if (showFilter) FilterPanel(model,filters) { showFilter = false }
+    val currentRepo = remember(repositories,site?.hash) {
+        if (site == null) null else repositories.firstOrNull { r -> r.sites.any { it.hash == site.hash } }
+    }
     val grid = @Composable {
         LazyVerticalGrid(GridCells.Fixed(columns),Modifier.fillMaxSize().testTag("vod-list").then(feed.input),state,
             contentPadding = PaddingValues(top = if (hasHero) 0.dp else navHeight,
@@ -327,6 +339,9 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
                     if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset.toFloat() else 0f
                 } }
                 if (showMenu) full("categories") { Spacer(Modifier.height(categoryHeight)) }
+                model.repoSync?.takeIf { sync -> sync.running || currentRepo == null || currentRepo.origin == sync.origin }?.let { sync ->
+                    full("repo-sync") { RepoSyncPanel(model, sync, Modifier.padding(horizontal = 16.dp)) }
+                }
                 if (page.filters.isNotEmpty()) full("active-filters") {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         items(page.filters.entries.toList()) { (key,value) ->
@@ -373,7 +388,11 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
                 val column = i%columns
                 val left = (16 - 22 * column.toFloat() / columns).dp
                 val right = (16 - 22 * (columns - 1 - column).toFloat() / columns).dp
-                CatalogPoster(model,film,Modifier.padding(start = left.coerceAtLeast(0.dp),end = right.coerceAtLeast(0.dp)),presentation)
+                CatalogPoster(model,film,Modifier.animateItem(
+                    fadeInSpec = sceneSpring,
+                    placementSpec = spring(dampingRatio = .88f,stiffness = 340f),
+                    fadeOutSpec = sceneSpring
+                ).padding(start = left.coerceAtLeast(0.dp),end = right.coerceAtLeast(0.dp)),presentation)
             }
             if (site != null && !page.loading && page.problem.isBlank() && films.isEmpty()) full("empty") {
                 val filtered = page.filters.isNotEmpty()
@@ -388,47 +407,37 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
                     { model.load(page.category,emptyMap()) },{ model.picker = true })
             }
             if (page.loading && films.isEmpty()) full("starting") {
-                val reduce = layout.reduce
-                val shimmerState = if (reduce || !model.showing(Screen.Home)) null else {
-                    val transition = rememberInfiniteTransition(label = "骨架扫光")
-                    transition.animateFloat(
-                        initialValue = -0.35f,
-                        targetValue = 1.35f,
-                        animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing)),
-                        label = "扫光进度"
-                    )
+                val shimmerState = if (layout.reduce || layout.tv || !LocalGlass.current.dynamic || !model.showing(Screen.Home)) null else {
+                    val transition = rememberInfiniteTransition(label = "真实加载扫光")
+                    transition.animateFloat(-.35f,1.35f,
+                        infiniteRepeatable(tween(1450,easing = LinearOutSlowInEasing)),label = "扫光相位")
                 }
-                val baseFill = palette.surfaceVariant.copy(alpha = 0.62f)
-                val highlight = palette.onSurface.copy(alpha = if (LocalGlass.current.light) 0.08f else 0.12f)
-                fun Modifier.shimmer(shape: Shape): Modifier = this.clip(shape).drawWithCache {
-                    val band = size.width * 0.42f
-                    val brush = Brush.linearGradient(
-                        listOf(Color.Transparent, highlight, Color.Transparent),
-                        start = androidx.compose.ui.geometry.Offset(-band, 0f),
-                        end = androidx.compose.ui.geometry.Offset(band, size.height * 0.35f)
-                    )
+                val baseFill = palette.surfaceVariant.copy(alpha = .58f)
+                val highlight = palette.onSurface.copy(alpha = if (LocalGlass.current.light) .075f else .11f)
+                fun Modifier.shimmer(shape: Shape): Modifier = clip(shape).drawWithCache {
+                    val band = size.width * .42f
+                    val brush = Brush.linearGradient(listOf(Color.Transparent,highlight,Color.Transparent),
+                        start = Offset(-band,0f),end = Offset(band,size.height*.35f))
                     onDrawBehind {
                         drawRect(baseFill)
                         val phase = shimmerState?.value
                         if (phase != null && size.width > 0f) {
-                            val cx = phase * size.width
                             drawContext.canvas.save()
-                            drawContext.canvas.translate(cx, 0f)
-                            drawRect(brush, topLeft = androidx.compose.ui.geometry.Offset(-band, 0f),
-                                size = androidx.compose.ui.geometry.Size(band * 2f, size.height))
+                            drawContext.canvas.translate(phase*size.width,0f)
+                            drawRect(brush,topLeft = Offset(-band,0f),size = Size(band*2f,size.height))
                             drawContext.canvas.restore()
                         }
                     }
                 }
                 Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.secondary)
-                        Text("正在读取 " + site?.name.orEmpty(),style = typography.bodyMedium,color = palette.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(17.dp),strokeWidth = 2.dp,color = palette.secondary)
+                        Text("正在读取 "+site?.name.orEmpty(),style = typography.bodyMedium,color = palette.onSurfaceVariant)
                     }
                     Box(Modifier.fillMaxWidth().aspectRatio(1.92f).shimmer(largeRadius))
                     Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        repeat(columns) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        repeat(columns.coerceAtMost(3)) {
+                            Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Box(Modifier.fillMaxWidth().aspectRatio(.7f).shimmer(radius))
                                 Box(Modifier.fillMaxWidth(.74f).height(12.dp).shimmer(glassPill))
                             }
@@ -448,8 +457,9 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
         }
     }
     Box(Modifier.fillMaxSize().testTag("phone-home")) {
-        if (site == null) grid() else PullToRefreshBox(page.loading && films.isNotEmpty() && !page.more,
-            onRefresh = { model.load() },modifier = Modifier.fillMaxSize()) { grid() }
+        if (site == null) grid() else PullToRefreshBox(
+            isRefreshing = model.repoSync?.running == true || (page.loading && films.isNotEmpty() && !page.more),
+            onRefresh = { model.refreshCurrentRepository() },modifier = Modifier.fillMaxSize()) { grid() }
         if (showMenu) {
             // Keep the same tab row and its horizontal scroll position while it moves
             // from just under the feature to its pinned position below the title.

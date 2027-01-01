@@ -20,6 +20,9 @@ class CloudDrivePropertyTest {
             val rows = DrivePlayerReply.rows(Provider.BAIDU, fsId, doc, "/api/filemetas")
             assertEquals(1, rows.size)
             assertTrue(rows[0].url.startsWith("https://$cdn/"))
+            val wire = JSONObject().put("errno", 0)
+                .put("info", JSONArray().put(JSONObject().put("fs_id", fsId).put("dlink", "http://$cdn/file/video.mp4")))
+            assertEquals(rows.map { it.url }, DrivePlayerReply.rows(Provider.BAIDU, fsId, wire, "/api/filemetas").map { it.url })
         }
     }
 

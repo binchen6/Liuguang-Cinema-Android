@@ -11,11 +11,14 @@ import androidx.compose.ui.semantics.Role
 /** The whole visible tile is the origin. A long press opens its menu without reserving
  * a future transition. There is no independently animated poster over a moving page. */
 @Composable internal fun Modifier.filmAction(label: String = "打开详情", longClick: (() -> Unit)? = null,
+                                           sharedKey: SharedArtworkKey? = null,
                                            open: () -> Unit): Modifier {
     val navigation = LocalMenuNavigation.current
+    val route = LocalSharedRoute.current
     val source = remember { arrayOfNulls<LayoutCoordinates>(1) }
     return onPlaced { source[0] = it }.pressFeedback().combinedClickable(role=Role.Button,onClickLabel=label,
         onLongClickLabel=if (longClick == null) null else "更多操作",onLongClick=longClick) {
+        if (sharedKey != null) route?.select(sharedKey)
         if (navigation == null) open() else navigation.open(source[0],open,cornerDp = 22f,style = TransitionStyle.Card)
     }
 }

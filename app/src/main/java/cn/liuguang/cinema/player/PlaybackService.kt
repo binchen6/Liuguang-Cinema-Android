@@ -4,7 +4,11 @@ package cn.liuguang.cinema.player
 
 import android.app.PendingIntent
 import android.app.Notification
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import androidx.compose.runtime.*
 import androidx.media3.common.*
 import androidx.media3.common.Player
@@ -24,9 +28,19 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.CommandButton
+import androidx.media3.common.util.BitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
 import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+import com.google.common.util.concurrent.SettableFuture
+import coil3.BitmapImage
+import coil3.SingletonImageLoader
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.size.Scale
+import java.io.ByteArrayOutputStream
 import cn.liuguang.cinema.MainActivity
 import cn.liuguang.cinema.R
 import cn.liuguang.cinema.catalog.needsWindow
@@ -67,6 +81,159 @@ internal object CloudPlayback {
         val startup = maxOf(base.start,if (base.weak) 2600 else 1500).coerceAtMost(base.min)
         val resume = maxOf(base.resume,if (base.weak) 4500 else 3200).coerceAtMost(base.min)
         return base.copy(bytes=bytes,ceiling=ceiling,start=startup,resume=resume)
+    }
+}
+
+internal object MediaNotificationMeta {
+    const val MAX_ARTWORK_BYTES = 96 * 1024
+    const val MAX_ARTWORK_DIMENSION = 512
+    const val PREFETCH_TIMEOUT_MS = 10_000L
+
+    fun title(item: Playback): String {
+        val filmName = item.film.name.trim()
+        return CoverArt.cleanTitle(filmName).ifBlank { filmName }.ifBlank { episodeName(item) }.ifBlank { "流光影院" }
+    }
+
+    fun subtitle(item: Playback, source: String): String {
+        val rawFilm = item.film.name.trim()
+        val episode = episodeName(item).takeIf { it.isNotBlank() && it != rawFilm }
+        val origin = source.trim().takeIf { it.isNotBlank() }
+        return listOfNotNull(episode, origin).distinct().joinToString(" · ").ifBlank { "流光影院" }
+    }
+
+    private fun episodeName(item: Playback): String =
+        item.film.lines.getOrNull(item.line)?.episodes?.getOrNull(item.index)?.name?.trim().orEmpty()
+
+    fun coverCandidates(item: Playback): List<Pair<String, CoverArt.ParsedCover>> {
+        val publicOnly = item.film.publicOnly || item.film.site == "widget"
+        return CoverArt.candidates(item.film, false).take(4).map { it.key(publicOnly) to it }
+    }
+
+    fun matchingCandidates(metadataTitle: CharSequence?, metadataSubtitle: CharSequence?,
+                           artworkUri: String?, expectedTitle: String, expectedSubtitle: String,
+                           candidates: List<Pair<String, CoverArt.ParsedCover>>): List<Pair<String, CoverArt.ParsedCover>> {
+        if (artworkUri != null) return candidates.filter { it.second.url == artworkUri }
+        return if (metadataTitle?.toString() == expectedTitle && metadataSubtitle?.toString() == expectedSubtitle)
+            candidates else emptyList()
+    }
+
+    fun fitSize(width: Int, height: Int, maxDimension: Int = MAX_ARTWORK_DIMENSION): Pair<Int, Int>? {
+        if (width <= 0 || height <= 0 || maxDimension <= 0) return null
+        val longest = maxOf(width, height)
+        if (longest <= maxDimension) return width to height
+        return (width.toLong() * maxDimension / longest).toInt().coerceAtLeast(1) to
+            (height.toLong() * maxDimension / longest).toInt().coerceAtLeast(1)
+    }
+
+    fun metadata(item: Playback, source: String, artwork: ByteArray?, artworkUrl: String?): MediaMetadata {
+        val subtitle = subtitle(item, source)
+        return MediaMetadata.Builder()
+            .setTitle(title(item))
+            .setArtist(subtitle)
+            .setSubtitle(subtitle)
+            .apply {
+                if (artwork != null && artwork.isNotEmpty() && artwork.size <= MAX_ARTWORK_BYTES)
+                    setArtworkData(artwork, null)
+                if (!artworkUrl.isNullOrBlank() && artworkUrl.web()) setArtworkUri(android.net.Uri.parse(artworkUrl))
+            }.build()
+    }
+
+    suspend fun fetchArtwork(context: Context, candidates: List<Pair<String, CoverArt.ParsedCover>>,
+                            publicOnly: Boolean): Pair<String, ByteArray>? = withContext(Dispatchers.IO) {
+        CoverArt.installImageLoader(context)
+        val loader = SingletonImageLoader.get(context)
+        for ((key, candidate) in candidates) {
+            ensureActive()
+            if (candidate.url.isBlank()) continue
+            val base = CoverArt.request(context, candidate, publicOnly) ?: continue
+            val request = base.newBuilder()
+                .size(MAX_ARTWORK_DIMENSION, MAX_ARTWORK_DIMENSION)
+                .scale(Scale.FIT)
+                .allowHardware(false)
+                .build()
+            val result = try { loader.execute(request) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            val image = (result as? SuccessResult)?.image ?: continue
+            val bitmap = when (image) {
+                is BitmapImage -> image.bitmap
+                else -> {
+                    val fit = fitSize(image.width, image.height) ?: continue
+                    val target = Bitmap.createBitmap(fit.first, fit.second, Bitmap.Config.ARGB_8888)
+                    image.draw(Canvas(target))
+                    target
+                }
+            }
+            val bytes = encodeJpeg(bitmap) ?: continue
+            ensureActive()
+            return@withContext key to bytes
+        }
+        return@withContext null
+    }
+
+    internal fun encodeJpeg(source: Bitmap): ByteArray? {
+        if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
+        for (targetDim in listOf(MAX_ARTWORK_DIMENSION, 384, 256)) {
+            val fit = fitSize(source.width, source.height, targetDim) ?: return null
+            val scaled = if (fit.first == source.width && fit.second == source.height) source
+                else Bitmap.createScaledBitmap(source, fit.first, fit.second, true)
+            try {
+                for (quality in listOf(85, 70)) {
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    val bytes = out.toByteArray()
+                    if (bytes.isNotEmpty() && bytes.size <= MAX_ARTWORK_BYTES) return bytes
+                }
+            } finally {
+                if (scaled !== source && !scaled.isRecycled) scaled.recycle()
+            }
+        }
+        return null
+    }
+}
+
+internal class PlaybackArtworkCache(
+    private val maxEntries: Int = 6,
+    private val maxTotalBytes: Int = 384 * 1024,
+    private val maxEntryBytes: Int = MediaNotificationMeta.MAX_ARTWORK_BYTES
+) {
+    private val entries = LinkedHashMap<String, ByteArray>(maxOf(1, maxEntries), .75f, true)
+    private var totalBytes = 0L
+    private var generation = 0L
+    private var activeKeys: Set<String> = emptySet()
+
+    @Synchronized fun begin(keys: Set<String>): Long {
+        generation++
+        activeKeys = keys
+        return generation
+    }
+
+    @Synchronized fun invalidate() {
+        generation++
+        activeKeys = emptySet()
+    }
+
+    @Synchronized fun putIfCurrent(token: Long, key: String, value: ByteArray): Boolean {
+        if (token != generation || key !in activeKeys || key.isBlank() || value.isEmpty() || value.size > maxEntryBytes)
+            return false
+        val previous = entries.put(key, value)
+        if (previous != null) totalBytes -= previous.size
+        totalBytes += value.size
+        val iterator = entries.entries.iterator()
+        while ((entries.size > maxEntries || totalBytes > maxTotalBytes) && iterator.hasNext()) {
+            val eldest = iterator.next()
+            totalBytes -= eldest.value.size
+            iterator.remove()
+        }
+        return true
+    }
+
+    @Synchronized fun isCurrent(token: Long, key: String): Boolean =
+        token == generation && key in activeKeys
+
+    @Synchronized fun findCached(keys: List<String>): Pair<String, ByteArray>? {
+        for (key in keys) entries[key]?.let { return key to it }
+        return null
     }
 }
 
@@ -377,7 +544,11 @@ class PlaybackService : MediaSessionService() {
         private set
     private var closing = false
     private var selection = 0L
+    private var coverPrefetch: Job? = null
+    private val coverCache = PlaybackArtworkCache()
+    @Volatile private var activeCoverRequest: CoverRequestContext? = null
     private var nextLookup: Job? = null
+    private val nextRequests = NextEpisodeRequests()
     private var episodeOrder by mutableStateOf<EpisodeOrder?>(null)
     val viewing = ViewingPlan()
     private var preferredSpeed: Float? = null
@@ -458,6 +629,12 @@ class PlaybackService : MediaSessionService() {
                         group.isTrackSelected(it) && PicturePolicy.nativeSignal(group.getTrackFormat(it))
                     }
                 }) nativeSurface = true
+            current?.let { handleMusicExtensionTracks(it, tracks) }
+        }
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                current?.let { handleMusicExtensionTracks(it, player.currentTracks) }
+            }
         }
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             health.reset()
@@ -505,6 +682,7 @@ class PlaybackService : MediaSessionService() {
                 PlaybackHealth.ready()
                 failure = ""
                 recovery?.cancel(); recovery = null
+                current?.let { handleMusicExtensionTracks(it, player.currentTracks) }
             } else if (ended) {
                 captions.stop()
                 persist()
@@ -568,6 +746,7 @@ class PlaybackService : MediaSessionService() {
             if ((error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
                     error.errorCode / 1000 == 4 || error.errorCode == PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK) &&
                 withoutEffects("画面处理不可用，已恢复原生输出")) return
+            if (recoverMusicContainer(item, error)) return
             if (attemptRecovery(item,error)) return
             val http = generateSequence<Throwable>(error) { it.cause }.take(12)
                 .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
@@ -862,7 +1041,8 @@ class PlaybackService : MediaSessionService() {
             .setAction("resume_playback").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         transport = SessionTransport(player,this)
-        session = MediaSession.Builder(this, transport).setSessionActivity(open).build()
+        session = MediaSession.Builder(this, transport).setSessionActivity(open)
+            .setBitmapLoader(PlaybackArtworkBitmapLoader()).build()
         instance.value = this
         runCatching { CinemaWidgets.updateAll(this) }
         scope.launch {
@@ -1085,10 +1265,11 @@ class PlaybackService : MediaSessionService() {
     private fun prefersIjkFormat(item: Playback): Boolean {
         val url = item.episode.url.lowercase()
         if (url.startsWith("rtmp://") || url.startsWith("rtmps://")) return true
+        val sniffVideo = Mp3VideoOverride.shouldSniffVideoContainer(store, item)
         val urlExt = url.substringBefore('?').substringBefore('#').substringAfterLast('/', "").substringAfterLast('.', "")
-        if (urlExt in ijkFormats) return true
+        if (urlExt in ijkFormats && !(sniffVideo && urlExt in setOf("ape", "wma"))) return true
         val titleExt = item.episode.name.ifBlank { item.film.name }.substringAfterLast('.', "").lowercase()
-        return titleExt in ijkFormats
+        return titleExt in ijkFormats && !(sniffVideo && titleExt in setOf("ape", "wma"))
     }
     private fun selectEngine(item: Playback, choice: String?) {
         val requested = PlaybackOptions.read(store)
@@ -1511,8 +1692,99 @@ class PlaybackService : MediaSessionService() {
         beforeCastLevel?.let { player.volume = it }
         beforeCastLevel = null
     }
-    fun open(item: Playback, force: Boolean = false, overrideEngine: String? = null,
+    fun setMp3AsMp4(enabled: Boolean) {
+        val active = current ?: return
+        if (!Mp3VideoOverride.isMusicExtensionCandidate(active)) return
+        Mp3VideoOverride.setEnabled(store, active, enabled)
+        val fileIsAudio = Mp3VideoOverride.isMusicExtensionFile(active)
+        val updated = active.copy(audio = if (enabled) false else fileIsAudio, forceMp4 = enabled)
+        reopen(updated, options.engine, replacingVideo = true)
+        explanation = if (enabled) "已切换为视频容器解析（本剧集生效）" else "已恢复按音频播放（本剧集生效）"
+    }
+
+    private fun handleMusicExtensionTracks(item: Playback, tracks: Tracks) {
+        if (closing || current !== item || !Mp3VideoOverride.isMusicExtensionCandidate(item)) return
+        if (Mp3VideoOverride.isForceAudio(store, item)) return
+        val hasVideoTrack = tracks.groups.any { group ->
+            group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any { idx ->
+                val mime = group.getTrackFormat(idx).sampleMimeType
+                mime == null || mime.startsWith("video/")
+            }
+        }
+        val hasRealVideo = hasVideoTrack || (ijk != null && player.videoSize.width > 0 && player.videoSize.height > 0)
+        if (item.audio && hasRealVideo) {
+            Mp3VideoOverride.markAutoVideo(store, item)
+            val updated = item.copy(audio = false, forceMp4 = true)
+            if (ijk != null && (videoHosts == 0 || ijk?.hasVideoOutput() != true)) {
+                reopen(updated, "ijk", replacingVideo = true)
+            } else {
+                current = updated
+            }
+            explanation = "已自动按视频容器无损解析播放"
+            return
+        }
+        val hasAudioTrack = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
+        if (!item.audio && item.forceMp4 && !Mp3VideoOverride.isEnabled(store, item) &&
+            prepared && tracks.groups.isNotEmpty() && !hasRealVideo && hasAudioTrack) {
+            Mp3VideoOverride.markConfirmedAudio(item)
+            current = item.copy(audio = true, forceMp4 = false)
+        }
+    }
+
+    private fun recoverMusicContainer(item: Playback, error: PlaybackException): Boolean {
+        if (closing || error.errorCode / 1000 != 3 || recovery?.isActive == true || item.cacheId.isNotEmpty()) return false
+        if (!Mp3VideoOverride.isMusicExtensionCandidate(item) || Mp3VideoOverride.isForceAudio(store, item)) return false
+        val sessionId = selection
+        val mark = handoffPosition(item)
+        val running = player.playWhenReady
+        val nextEngine: String
+        val detail: String
+        if (exo != null && !item.forceMp4 && !retriedOpen) {
+            retriedOpen = true
+            nextEngine = "exo"
+            detail = "正在按视频容器重新无损解析"
+        } else if (!attemptedEngine && ijk == null) {
+            attemptedEngine = true
+            nextEngine = "ijk"
+            detail = "正在使用 FFmpeg 无损解析该伪装视频"
+        } else return false
+        explanation = detail
+        buffering = true
+        recovery = scope.launch {
+            delay(120)
+            if (sessionId == selection && current === item && !closing) {
+                recovery = null
+                open(item.copy(audio = false, forceMp4 = true, start = mark), true, nextEngine, true, playNow = running)
+            }
+        }
+        return true
+    }
+
+    private fun videoFirstExtractorsFactory() = androidx.media3.extractor.ExtractorsFactory {
+        val priority = listOf(
+            androidx.media3.extractor.mp4.Mp4Extractor(androidx.media3.extractor.text.SubtitleParser.Factory.UNSUPPORTED),
+            androidx.media3.extractor.mp4.FragmentedMp4Extractor(androidx.media3.extractor.text.SubtitleParser.Factory.UNSUPPORTED),
+            androidx.media3.extractor.mkv.MatroskaExtractor(androidx.media3.extractor.text.SubtitleParser.Factory.UNSUPPORTED),
+            androidx.media3.extractor.ts.TsExtractor(androidx.media3.extractor.text.SubtitleParser.Factory.UNSUPPORTED),
+            androidx.media3.extractor.flv.FlvExtractor(),
+            androidx.media3.extractor.ts.PsExtractor()
+        )
+        val seen = priority.mapTo(HashSet()) { it.javaClass }
+        val defaults = androidx.media3.extractor.DefaultExtractorsFactory().createExtractors()
+        val others = ArrayList<androidx.media3.extractor.Extractor>()
+        val mp3Last = ArrayList<androidx.media3.extractor.Extractor>()
+        for (extractor in defaults) {
+            if (extractor.javaClass in seen) continue
+            seen += extractor.javaClass
+            if (extractor is androidx.media3.extractor.mp3.Mp3Extractor) mp3Last += extractor
+            else others += extractor
+        }
+        (priority + others + mp3Last).toTypedArray()
+    }
+
+    fun open(rawItem: Playback, force: Boolean = false, overrideEngine: String? = null,
              recovering: Boolean = false, playNow: Boolean = true, replacingVideo: Boolean = false) {
+        val item = Mp3VideoOverride.apply(store, rawItem)
         if (closing || !force && current == item && player.mediaItemCount > 0) return
         if (!accessCurrent(item)) {
             buffering = false
@@ -1612,6 +1884,7 @@ class PlaybackService : MediaSessionService() {
         buffering = false
         if (liveCaptionsReset(old,item)) captions.stop()
         nextLookup?.cancel()
+        nextRequests.reset()
         selection++
         prepared = false
         seeking = false
@@ -1636,6 +1909,7 @@ class PlaybackService : MediaSessionService() {
             item.siteMedia == null &&
             item.manifestMime() == null && item.driveMedia?.preview != true && item.audioStream.isBlank() &&
             !item.live && item.cacheId.isBlank() && !lowerPath.endsWith(".m3u8") && !lowerPath.endsWith(".mpd")
+        val sniffVideo = Mp3VideoOverride.shouldSniffVideoContainer(store, item)
         val playUri = if (useCloudProxy) {
             runCatching {
                 getCloudProxy().register(
@@ -1643,24 +1917,44 @@ class PlaybackService : MediaSessionService() {
                     if (dav) item.headers + ("User-Agent" to MediaNetwork.effectiveUserAgent(item.headers,options.agent))
                         else item.headers,
                     accel,
-                    item.episode.name.ifBlank { item.film.name },
+                    if (sniffVideo) "media.bin" else item.episode.name.ifBlank { item.film.name },
                     chunkBytesOverride = if (dav) DavTransport.blockSize(accel,options.multiplier) else null,
                     davRoot = if (dav) item.davRoot else "",
                     publicOnly = item.publicOnly,
-                    drive = item.takeIf { it.driveMedia != null }
+                    drive = item.takeIf { it.driveMedia != null },
+                    forceContentType = if (sniffVideo) "application/octet-stream" else null
                 )
             }.getOrDefault(item.episode.url)
         } else item.episode.url
-        val mediaMeta = MediaMetadata.Builder()
-            .setTitle(item.title)
-            .setArtist(item.film.actor.ifBlank { "流光影院" })
-            .apply {
-                val art = item.film.picture.ifBlank { item.film.wide }
-                if (art.web()) setArtworkUri(android.net.Uri.parse(art))
-            }.build()
-        val media = MediaItem.Builder().setMediaId(item.historyKey).setUri(playUri).setMimeType(item.manifestMime(playUri))
+        val coverCandidates = MediaNotificationMeta.coverCandidates(item)
+        val coverKeys = coverCandidates.map { it.first }
+        coverPrefetch?.cancel()
+        coverPrefetch = null
+        val coverToken = coverCache.begin(coverKeys.toSet())
+        val cachedCover = coverCache.findCached(coverKeys)
+        val cachedArtwork = cachedCover?.second
+        val cleanArtworkUrl = (cachedCover?.let { hit -> coverCandidates.firstOrNull { it.first == hit.first }?.second?.url }
+            ?: coverCandidates.firstOrNull()?.second?.url).orEmpty()
+        val sourceLabel = CinemaData.catalog.find(item.film.site)?.name?.trim().orEmpty()
+            .ifBlank { item.film.lines.getOrNull(item.line)?.name.orEmpty() }
+        val coverPublicOnly = item.film.publicOnly || item.film.site == "widget"
+        val metaTitle = MediaNotificationMeta.title(item)
+        val metaSubtitle = MediaNotificationMeta.subtitle(item, sourceLabel)
+        activeCoverRequest = CoverRequestContext(coverToken, metaTitle, metaSubtitle, coverCandidates, coverPublicOnly)
+        val mediaMeta = MediaNotificationMeta.metadata(item, sourceLabel, cachedArtwork, cleanArtworkUrl)
+        val media = MediaItem.Builder().setMediaId(item.historyKey).setUri(playUri)
+            .setMimeType(item.manifestMime(playUri))
             .setStreamKeys(item.cachedTracks.map { androidx.media3.common.StreamKey(it.first,it.second,it.third) })
             .setMediaMetadata(mediaMeta).build()
+        if (cachedArtwork == null && coverCandidates.isNotEmpty()) {
+            val publicOnly = coverPublicOnly
+            coverPrefetch = scope.launch {
+                val loaded = withTimeoutOrNull(MediaNotificationMeta.PREFETCH_TIMEOUT_MS) {
+                    MediaNotificationMeta.fetchArtwork(applicationContext, coverCandidates, publicOnly)
+                } ?: return@launch
+                coverCache.putIfCurrent(coverToken, loaded.first, loaded.second)
+            }
+        }
         manifestProbe = null
         val origin = when {
             item.discImage -> DiscSource.forPlayback(this,item,options.agent)
@@ -1692,7 +1986,8 @@ class PlaybackService : MediaSessionService() {
                 watchFrames(active,item)
                 val session = link
                 val retry = StreamRetry { session.active }
-                val factory = DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(retry)
+                val factory = (if (sniffVideo) DefaultMediaSourceFactory(data, videoFirstExtractorsFactory())
+                    else DefaultMediaSourceFactory(data)).setLoadErrorHandlingPolicy(retry)
                 val ticket=selection
                 hlsEditable = HlsPlayback.eligible(item) && (item.manifestMime(playUri)==MimeTypes.APPLICATION_M3U8 ||
                     lowerPath.endsWith(".m3u8") && item.manifestMime(playUri)==null)
@@ -1775,6 +2070,7 @@ class PlaybackService : MediaSessionService() {
         if (episodeOrder === next) return
         nextLookup?.cancel()
         nextLookup = null
+        nextRequests.reset()
         clearEpisodePrompt()
         stopPrefetch()
         prefetched = false
@@ -1787,7 +2083,9 @@ class PlaybackService : MediaSessionService() {
         val item = current ?: return false
         if (item.live || item.cacheId.isNotEmpty() || closing) return false
         return item.queue?.let { it.songs.size > 1 && it.neighbor(item.film,delta) != null }
-            ?: (episodeOrder?.neighbor(item.index,delta) != null)
+            ?: nextRequests.targetIndex(item.index,delta,nextLookup?.isActive == true) { index, step ->
+                episodeOrder?.neighbor(index,step)
+            } != null
     }
 
     fun skipFromController(delta: Int) {
@@ -1815,9 +2113,14 @@ class PlaybackService : MediaSessionService() {
             playTrack(next)
             return true
         }
-        val target = episodeOrder?.neighbor(item.index,delta) ?: return false
+        val lookupActive = nextLookup?.isActive == true
+        val target = nextRequests.targetIndex(item.index,delta,lookupActive) { index, step ->
+            episodeOrder?.neighbor(index,step)
+        }
+        // At the boundary of pending requests, keep the in-flight lookup running.
+        if (target == null) return lookupActive
         val next = item.selectEpisode(item.line, target)
-        if (delta == 1) {
+        if (delta == 1 && !lookupActive) {
             val cached = preResolvedNext
             if (cached != null) {
                 preResolvedNext = null
@@ -1828,14 +2131,15 @@ class PlaybackService : MediaSessionService() {
             }
         }
         if (item.film.site == "bili" || item.film.site.length == 64) {
-            if (nextLookup?.isActive == true) return true
+            nextLookup?.cancel()
+            val request = nextRequests.start(target)
             clearEpisodePrompt()
             val sessionId = selection
             val catalog = CinemaData.catalog
             val site = catalog.find(next.film.site)
             val revision = catalog.playbackRevision
             fun defer(issue: SitePlaybackInteractionException? = null, share: String? = null) {
-                if (selection != sessionId || current !== item || closing) return
+                if (selection != sessionId || current !== item || closing || !nextRequests.isCurrent(request)) return
                 if (site == null || issue != null && issue.site !== site || catalog.find(site.hash) !== site ||
                     !catalog.authorized(site) || revision != catalog.playbackRevision) {
                     explanation = "站点已变化，请重新选择剧集"
@@ -1852,13 +2156,20 @@ class PlaybackService : MediaSessionService() {
                         defer()
                         return@launch
                     }
+                    val directEpisode = if (site != null && catalog.hostFilesFirst(site) &&
+                        !next.live && next.cacheId.isEmpty() && next.cast == null && next.stream.isEmpty())
+                        CloudEpisode.parse(next.episode.url, CloudEpisode.lineService(next.currentLine.name)?.provider) else null
+                    val nextShare = CloudShare.parse(next.episode.url)?.official ?: directEpisode?.link?.official
                     var headers: Map<String, Map<String, String>> = emptyMap()
                     val directFile = site != null && catalog.hostFilesFirst(site) &&
-                        (MagnetStream.isTorrentOrMagnet(next.episode.url) || CloudShare.parse(next.episode.url) != null) &&
-                        !catalog.componentFirst(site,next.episode.url)
+                        (MagnetStream.isTorrentOrMagnet(next.episode.url) || nextShare != null) &&
+                        !catalog.componentFirst(site, nextShare ?: next.episode.url)
                     val prepared = when {
                         item.film.site == "bili" -> BiliClient.resolve(store,next)
-                        directFile -> next
+                        directFile -> if (nextShare != null) {
+                            defer(share = nextShare)
+                            return@launch
+                        } else next
                         else -> catalog.preparePlayback(next,recoverEmpty=options.routes=="auto") { headers = it }
                     }
                     ensureActive()
@@ -1872,8 +2183,9 @@ class PlaybackService : MediaSessionService() {
                             .also { preparedMagnet = it }
                     } else resolved
                     ensureActive()
-                    if (selection == sessionId) {
+                    if (selection == sessionId && nextRequests.isCurrent(request)) {
                         nextLookup = null
+                        nextRequests.finish(request)
                         open(stream)
                         preparedMagnet = null
                     }
@@ -1881,11 +2193,12 @@ class PlaybackService : MediaSessionService() {
                     ensureActive()
                     defer(issue)
                 } catch (ex: Exception) {
-                    if (ex !is CancellationException && selection == sessionId) {
+                    if (ex !is CancellationException && selection == sessionId && nextRequests.isCurrent(request)) {
                         biliBlocked = next.takeIf { ex is BiliPermissionProblem }
                         failure = ex.forUser()
                     }
                 } finally {
+                    nextRequests.finish(request)
                     // A cancelled or superseded magnet preparation must not leave a
                     // disposable session/temp directory behind.
                     preparedMagnet?.takeIf { it !== current }?.film?.let { MagnetStream.close(it.id) }
@@ -1944,6 +2257,8 @@ class PlaybackService : MediaSessionService() {
             position >= 0 && owned?.isCurrentMediaItemSeekable == true &&
             UserSeekProgress.eligible(item,LinkService.sendingProgress,DeviceSync.selected(store),store.flag("private")) &&
             accessCurrent(item)
+        val seekDuration = (owned?.duration ?: player.duration).let { if (it > 0L) it else 0L }
+        viewing.userSeek(position.coerceAtLeast(0L),seekDuration)
         val result = perform()
         if (eligible && id == selection && !closing && prepared && item === current) {
             val target = if (duration > 0L) position.coerceAtMost(duration) else position
@@ -2002,7 +2317,12 @@ class PlaybackService : MediaSessionService() {
         prepared = false
         captions.stop()
         nextLookup?.cancel()
+        nextRequests.reset()
         selection++
+        coverPrefetch?.cancel()
+        coverPrefetch = null
+        coverCache.invalidate()
+        activeCoverRequest = null
         stopSampling()
         variants = emptyList()
         variant = null
@@ -2035,6 +2355,85 @@ class PlaybackService : MediaSessionService() {
         runCatching { CinemaWidgets.updateAll(this) }
         stopSelf()
     }
+    private class CoverRequestContext(val token: Long, val title: String, val subtitle: String,
+        val candidates: List<Pair<String, CoverArt.ParsedCover>>, val publicOnly: Boolean)
+
+    private inner class PlaybackArtworkBitmapLoader : BitmapLoader {
+        override fun supportsMimeType(mimeType: String): Boolean = mimeType.startsWith("image/")
+
+        override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
+            artworkFuture { decodeArtworkBytes(data) }
+
+        override fun loadBitmap(uri: android.net.Uri): ListenableFuture<Bitmap> {
+            val request = activeCoverRequest
+                ?: return artworkFuture { null }
+            val matches = MediaNotificationMeta.matchingCandidates(null, null, uri.toString(),
+                request.title, request.subtitle, request.candidates)
+            return contextFuture(request, matches)
+        }
+
+        override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap>? {
+            val data = metadata.artworkData
+            if (data != null) return artworkFuture { decodeArtworkBytes(data) }
+            val request = activeCoverRequest ?: return null
+            val matches = MediaNotificationMeta.matchingCandidates(metadata.title, metadata.artist,
+                metadata.artworkUri?.toString(), request.title, request.subtitle, request.candidates)
+            if (matches.isEmpty()) return null
+            return contextFuture(request, matches)
+        }
+
+        private fun contextFuture(request: CoverRequestContext,
+            candidates: List<Pair<String, CoverArt.ParsedCover>>): ListenableFuture<Bitmap> =
+            artworkFuture {
+                val cached = coverCache.findCached(candidates.map { it.first })
+                val entry = cached ?: run {
+                    val fetched = MediaNotificationMeta.fetchArtwork(applicationContext, candidates, request.publicOnly)
+                        ?: return@artworkFuture null
+                    if (!coverCache.putIfCurrent(request.token, fetched.first, fetched.second))
+                        return@artworkFuture null
+                    fetched
+                }
+                if (!coverCache.isCurrent(request.token, entry.first)) return@artworkFuture null
+                val bitmap = decodeArtworkBytes(entry.second) ?: return@artworkFuture null
+                if (!coverCache.isCurrent(request.token, entry.first)) return@artworkFuture null
+                bitmap
+            }
+    }
+
+    private fun artworkFuture(work: suspend () -> Bitmap?): ListenableFuture<Bitmap> {
+        val future = SettableFuture.create<Bitmap>()
+        val job = scope.launch {
+            try {
+                val result = work()
+                if (future.isCancelled) return@launch
+                if (result != null) future.set(result) else future.cancel(false)
+            } catch (_: CancellationException) {
+                if (!future.isCancelled) future.cancel(false)
+            } catch (_: Exception) {
+                if (!future.isCancelled) future.cancel(false)
+            }
+        }
+        future.addListener({
+            if (future.isCancelled) job.cancel(CancellationException("artwork future cancelled"))
+        }, MoreExecutors.directExecutor())
+        return future
+    }
+
+    private suspend fun decodeArtworkBytes(bytes: ByteArray): Bitmap? = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty() || bytes.size > MediaNotificationMeta.MAX_ARTWORK_BYTES) return@withContext null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) > MediaNotificationMeta.MAX_ARTWORK_DIMENSION ||
+            bounds.outHeight / (sample * 2) > MediaNotificationMeta.MAX_ARTWORK_DIMENSION) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample }) ?: return@withContext null
+        val fit = MediaNotificationMeta.fitSize(decoded.width, decoded.height) ?: return@withContext null
+        if (fit.first == decoded.width && fit.second == decoded.height) decoded
+        else Bitmap.createScaledBitmap(decoded, fit.first, fit.second, true).also { decoded.recycle() }
+    }
+
     private inner class CinemaNotificationProvider : MediaNotification.Provider {
         private val base = DefaultMediaNotificationProvider(
             this@PlaybackService,
@@ -2069,6 +2468,10 @@ class PlaybackService : MediaSessionService() {
         cloudProxy = null
         captions.stop()
         preResolvedNext = null
+        coverPrefetch?.cancel()
+        coverPrefetch = null
+        coverCache.invalidate()
+        activeCoverRequest = null
         closing = true
         FocusIslandNotifier.cancelPlaybackIsland(this)
         videoOutput?.cancel()

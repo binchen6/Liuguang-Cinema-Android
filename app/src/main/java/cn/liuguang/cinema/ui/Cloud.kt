@@ -204,6 +204,7 @@ private fun naturalSortKey(name: String): String =
     var refresh by remember { mutableIntStateOf(0) }
     var manual by remember { mutableStateOf(false) }
     var accel by remember { mutableStateOf(false) }
+    var manageCopies by remember { mutableStateOf(false) }
     var playback by remember { mutableStateOf<Job?>(null) }
     var playingId by remember { mutableStateOf("") }
     var pathIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
@@ -212,6 +213,7 @@ private fun naturalSortKey(name: String): String =
 
     fun navigate(ids: List<String>, names: List<String>, query: String = "") {
         playback?.cancel(); playingId = ""
+        manageCopies = false
         pathIds = ArrayList(ids); pathNames = ArrayList(names)
         marker = ""; term = query; keyword = query
         if (query.isEmpty()) searchOpen = false
@@ -464,6 +466,7 @@ private fun naturalSortKey(name: String): String =
                             ) { accel = true }
                         }
                         item("creds") { CloudPill("凭据与盘搜", Icons.Outlined.Key, false, palette.secondary) { formError = ""; manual = true } }
+                        item("copies") { CloudPill("转存文件管理", Icons.Outlined.VideoLibrary, false, palette.secondary) { manageCopies = true } }
                     }
                     item("logout") { CloudPill("移除账号", Icons.AutoMirrored.Outlined.Logout, false, palette.error) { removing = account } }
                 }
@@ -662,7 +665,7 @@ private fun naturalSortKey(name: String): String =
                         if (busy && marker.isNotEmpty()) item("more") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                     }
                     FeedNavigation(feed,cursor,busy,model.screen == screen && loginPage == null && !choose &&
-                        removing == null && !manual && !accel && adding == null && model.viewingShare == null,
+                        removing == null && !manual && !accel && !manageCopies && adding == null && model.viewingShare == null,
                         tvBack = !searchOpen) {
                         if (!busy && cursor != null && result.next == cursor && model.screen == screen && account.id == selected)
                             marker = cursor
@@ -765,6 +768,9 @@ private fun naturalSortKey(name: String): String =
     }
     if (accel && !server) Form("网盘安全播放加速",{ accel = false }) {
         CloudAccelerationSettings(model, heading = false)
+    }
+    if (manageCopies && !server && account != null) {
+        DriveCopyManagerForm(model, account) { manageCopies = false }
     }
     adding?.takeIf { it.server }?.let { kind ->
         var label by remember(kind) { mutableStateOf("") }

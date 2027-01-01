@@ -82,7 +82,7 @@ import cn.liuguang.cinema.player.DanmakuStyle
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 InterfaceSample(applied,value ?: applied*100f)
                 Field("字号 %",raw,Modifier.testTag("font-percent"),decimal=true,limit=6) { edit = it }
-                Text("范围 90% 到 125%",color=if (value == null) palette.error else palette.onSurfaceVariant)
+                Text("范围 90% 到 150%",color=if (value == null) palette.error else palette.onSurfaceVariant)
             }
             Buttons {
                 Action("取消") { if (submit != null) submit {} else edit = null }

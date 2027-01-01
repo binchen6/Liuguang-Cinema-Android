@@ -43,7 +43,7 @@ internal object LocalMaintenance {
         "active","recentSites","pinnedSites","bili.session","bili.profile","ai.key","tmdb.apiKey",
         "comments.dandan","comments.dandan.relay","seriesTiming","episodeOrders.v1")
     private val resetCloud = setOf("cloud.accel","cloud.threads","cloud.chunkMb")
-    val preservedPrefixes = listOf("site.session.","source.","mediaserver.","link.","share.",
+    val preservedPrefixes = listOf("site.session.","source.","mediaserver.","link.","phonesync.","share.",
         "directory.","script.local.","subtitle.","catalogLayout.","folder.","guide.","live.last.","font.")
     fun preserved(key: String): Boolean =
         key in preservedKeys || key.startsWith("cloud.") && key !in resetCloud ||
@@ -105,6 +105,7 @@ internal object LocalMaintenance {
     var busy by remember { mutableStateOf(false) }
     var storage by remember { mutableStateOf<StorageUsage?>(null) }
     var clear by remember { mutableStateOf("") }
+    var phoneSync by remember { mutableStateOf(false) }
     var resetDefaults by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -184,6 +185,7 @@ internal object LocalMaintenance {
                     runTask { open.launch(arrayOf("*/*")) }
                 }
                 Entry("与电脑同步","配对后选择同步范围",Icons.Outlined.Devices) { model.go(Screen.Link) }
+                Entry("手机之间加密同步","二维码一次性配对，加密合并历史、收藏、仓库与偏好，不影响电脑联动",Icons.Outlined.Smartphone) { phoneSync = true }
             }
             Text("备份限流光影院 Android 使用。排除账号、密钥、目录代码和本机文件。恢复观看记录时，需有对应站点。",style = typography.bodySmall,color = palette.onSurfaceVariant)
         }
@@ -335,4 +337,5 @@ internal object LocalMaintenance {
             }
         }
     }
+    if (phoneSync) PhoneSyncDialog(model) { phoneSync = false }
 }

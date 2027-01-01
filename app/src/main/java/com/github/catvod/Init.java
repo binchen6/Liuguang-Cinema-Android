@@ -52,24 +52,32 @@ public final class Init {
     }
     public static Handler getHandler() { return handler(); }
     public static ExecutorService executor() { return EXECUTOR; }
-    public static void checkPermission() {}
+    public static void checkPermission() {
+        try {
+            cn.liuguang.cinema.catalog.DirectoryContextRequest.notifyStoragePermissionNeeded(context());
+        } catch (Throwable ignored) {}
+    }
     public static void setActivity(android.app.Activity activity) {
         CUSTOM_ACTIVITY = activity == null ? null : new java.lang.ref.WeakReference<>(activity);
     }
-    private static Runnable bind(Runnable runnable) {
+    private static Runnable bind(Runnable runnable) { return bind(runnable, false); }
+    private static Runnable bind(Runnable runnable, boolean trackMain) {
         Context owner = context();
         com.github.catvod.utils.Path.CredentialLookup credBridge = com.github.catvod.utils.Path.getCredentialBridge();
+        boolean allFiles = com.github.catvod.utils.Path.isAllFilesAllowed();
         if (owner == null) {
             Runnable callback = cn.liuguang.cinema.catalog.DirectoryWindow.bindCallback(runnable);
             if (callback != null) return callback;
         }
-        return cn.liuguang.cinema.catalog.DirectoryTransport.bind(() -> {
+        Runnable body = cn.liuguang.cinema.catalog.DirectoryTransport.bind(() -> {
             Context previous = CURRENT.get();
             com.github.catvod.utils.Path.CredentialLookup prevBridge = com.github.catvod.utils.Path.getCredentialBridge();
+            boolean prevAllFiles = com.github.catvod.utils.Path.isAllFilesAllowed();
             ClassLoader parent = Thread.currentThread().getContextClassLoader();
             try {
                 init(owner);
                 if (credBridge != null) com.github.catvod.utils.Path.setCredentialBridge(credBridge);
+                com.github.catvod.utils.Path.setAllFilesAllowed(allFiles);
                 if (owner != null) Thread.currentThread().setContextClassLoader(owner.getClassLoader());
                 runnable.run();
             } catch (VirtualMachineError fatal) {
@@ -80,9 +88,11 @@ public final class Init {
             } finally {
                 init(previous);
                 com.github.catvod.utils.Path.setCredentialBridge(prevBridge);
+                com.github.catvod.utils.Path.setAllFilesAllowed(prevAllFiles);
                 Thread.currentThread().setContextClassLoader(parent);
             }
         });
+        return trackMain ? cn.liuguang.cinema.catalog.DirectoryWindow.wrapMainWindow(body) : body;
     }
     public static void execute(Runnable runnable) { if (runnable != null) EXECUTOR.execute(bind(runnable)); }
     public static void run(Runnable runnable) { post(runnable); }
@@ -94,32 +104,35 @@ public final class Init {
     public static void show(String message, int duration) { show(message); }
     public static void post(Runnable runnable) {
         if (runnable == null) return;
+        Runnable task = bind(runnable, true);
+        if (cn.liuguang.cinema.catalog.DirectoryWindow.scheduleMainPost(task, 0L)) return;
         try {
             Looper looper = Looper.getMainLooper();
-            if (looper != null) { new Handler(looper).post(bind(runnable)); return; }
+            if (looper != null) { new Handler(looper).post(task); return; }
         } catch (Throwable ignored) {}
-        execute(runnable);
+        EXECUTOR.execute(task);
     }
     public static void post(Runnable runnable, int delay) { postDelayed(runnable, delay); }
     public static void post(Runnable runnable, long delay) { postDelayed(runnable, delay); }
     public static void postDelayed(Runnable runnable, long delay) {
         if (runnable == null) return;
+        final long wait = Math.max(0L, Math.min(30_000L, delay));
+        Runnable task = bind(runnable, true);
+        if (cn.liuguang.cinema.catalog.DirectoryWindow.scheduleMainPost(task, wait)) return;
         try {
             Looper looper = Looper.getMainLooper();
-            if (looper != null) { new Handler(looper).postDelayed(bind(runnable), Math.max(0L, delay)); return; }
+            if (looper != null) { new Handler(looper).postDelayed(task, wait); return; }
         } catch (Throwable ignored) {}
-        final Runnable scheduled = bind(runnable);
         EXECUTOR.execute(() -> {
-            if (delay > 0) {
-                try { Thread.sleep(Math.min(30_000L, delay)); }
+            if (wait > 0) {
+                try { Thread.sleep(wait); }
                 catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
             }
-            scheduled.run();
+            task.run();
         });
     }
     private static void ensureWindow() {
         try {
-            if (Looper.myLooper() == Looper.getMainLooper()) return;
             cn.liuguang.cinema.catalog.DirectoryWindow.ensureOpen();
         } catch (Throwable ignored) {}
     }

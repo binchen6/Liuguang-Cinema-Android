@@ -29,8 +29,13 @@ import java.io.IOException
 internal class RuntimeLru<T : Any>(private val limit: Int = 6, private val dispose: (T) -> Unit) {
     init { require(limit > 0) }
     class Entry<T>(val value: T) {
-        private val lanes = Array(31) { ReentrantLock(true) }
-        fun lock(lane: String) = lanes[(lane.hashCode() and Int.MAX_VALUE) % lanes.size]
+        private val namedLanes = java.util.concurrent.ConcurrentHashMap<String, ReentrantLock>()
+        private val overflow = Array(31) { ReentrantLock(true) }
+        fun lock(lane: String): ReentrantLock {
+            namedLanes[lane]?.let { return it }
+            if (namedLanes.size < 128) return namedLanes.computeIfAbsent(lane) { ReentrantLock(true) }
+            return overflow[(lane.hashCode() and Int.MAX_VALUE) % overflow.size]
+        }
         var users = 0
         var retired = false
         private var disposed = false
@@ -174,8 +179,9 @@ internal object DirectoryDetailResult {
 internal object DirectoryPlaceholder {
     class Notice(val status: DirectoryFault) : IllegalStateException()
     private val loading = Regex(
-        """^[….\s]*(?:(?:请稍[候等]|爬虫|插件|组件|资源|数据|站点|目录|接口|应用)[\s，,]*)*""" +
-            """(?:正在\s*(?:加载|初始化|读取)中?|加载中|初始化中|读取中)[….\s！!，,]*(?:(?:请)?(?:耐心)?(?:稍[等候]|等待)[….\s！!]*)?$"""
+        """^[….\s]*(?:(?:请稍[候等]|爬虫|插件|组件|资源|数据|站点|目录|接口|应用|jar)[\s，,]*)*""" +
+            """(?:正在\s*(?:加载|初始化|读取|更新|下载)中?|加载中|初始化中|读取中|更新中|下载中|jar\s+not\s+initialized)[….\s！!，,]*(?:(?:请)?(?:耐心)?(?:稍[等候]|等待)[….\s！!]*)?$""",
+        RegexOption.IGNORE_CASE
     )
     private val verifying = Regex("""^(?:正在|等待|进行|访问|数据|网络|服务端|服务|资源|安全|权限|用户|身份|站点|环境|接口|组件|域名|连接|版本|尚未|未|待)*验证(?:中|未通过|异常|超时|失败)?$""")
     private val refreshLater = Regex("""^请稍后(?:再|重新|尝试|下拉|手动){0,2}刷新(?:页面|重试)?$""")
@@ -199,7 +205,8 @@ internal object DirectoryPlaceholder {
     private fun message(value: String): DirectoryFault? {
         val title = value.trim()
         if (title.isEmpty() || title.length > 96 ||
-            ("加载" !in title && "初始化" !in title && "读取" !in title && "更新失败" !in title)) return null
+            ("加载" !in title && "初始化" !in title && "读取" !in title && "更新" !in title &&
+                "下载" !in title && !title.contains("not initialized", true))) return null
         return when {
             loading.matches(title) -> DirectoryFault.STARTING
             ("组件" in title || "插件" in title || "爬虫" in title) &&
@@ -224,8 +231,8 @@ internal object DirectoryPlaceholder {
     }
 
     fun status(raw: String): DirectoryFault? {
-        if (raw.length > 32 * 1024 || ("加载" !in raw && "初始化" !in raw && "更新失败" !in raw && "读取" !in raw &&
-            "验证" !in raw && "\\u" !in raw)) return null
+        if (raw.length > 32 * 1024 || ("加载" !in raw && "初始化" !in raw && "更新" !in raw && "下载" !in raw &&
+            "读取" !in raw && "验证" !in raw && "\\u" !in raw && !raw.contains("not initialized", true))) return null
         val doc = runCatching { DirectoryHome.document(raw) }.getOrNull() ?: return message(raw)
         var data = doc
         for (depth in 0..CatalogContainers.DEPTH) {
@@ -387,7 +394,7 @@ open class DirectoryService : Service() {
     private val executor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "directory-worker").apply { isDaemon = true }
     }
-    private val runtimes = RuntimeLru<DirectoryRuntime>(6) { runtime ->
+    private val runtimes = RuntimeLru<DirectoryRuntime>(12) { runtime ->
         // onUnbind may run while another connection is being established.
         // Retire its entries synchronously, but never call a provider's
         // destroy/close callback on Android's UI thread.
@@ -451,33 +458,42 @@ open class DirectoryService : Service() {
                 var window: DirectoryWindow? = null
                 var networkScope: DirectoryTransport.Scope? = null
                 var editing = false
+                var nativeCreds: DirectoryNativeCredentials.Edits? = null
+                var fileSnapshot: Map<String, String> = emptyMap()
+                var snapshotFiles = false
+                var fileDiffDone = false
                 try {
                     work.enter()
                     val request = JSONObject(query)
                     ensureHelperThreadShield()
                     require(sessionId == request.getString("session") && sessionId.matches(Regex("catalog[0-9a-f]{32}")))
+                    val op = request.optString("op")
                     val lane = if (isolated) "" else request.optString("api")
                     lease = runtimes.acquire(sessionId,lane) { DirectoryRuntime(applicationContext, isolated) }
                     runtime = lease.value
                     val mapped = !isolated && request.optBoolean("_cookieMap")
+                    val allowAllFiles = !isolated && request.optBoolean("_allFiles")
+                    com.github.catvod.utils.Path.setAllFilesAllowed(allowAllFiles)
+                    val captureCreds = !isolated && (request.optBoolean("_writeOptions") || request.optBoolean("_captureNativeCreds"))
+                    snapshotFiles = captureCreds && request.optBoolean("_snapshotFiles")
+                    val edits = if (!isolated && request.optBoolean("_writeOptions")) DirectoryOptions.Edits() else null
+                    nativeCreds = if (captureCreds) DirectoryNativeCredentials.Edits() else null
                     runtime.cookieBridge(if (mapped) network else null)
+                    runtime.nativeSink(if (captureCreds) network else null)
                     runtime.setActiveMapped(mapped)
                     val native = if (isolated) null else nativeClient(request.optString("_directoryDns"))
-                    val single = native != null && (request.optBoolean("_singleAttempt") || request.optString("op") == "action")
+                    val single = native != null && (request.optBoolean("_singleAttempt") || op == "action")
                     val route = if (native == null || mapped) transport(network,native)
                         else okhttp3.Interceptor { chain -> chain.proceed(chain.request()) }
                     val active = if (isolated) runtime.transport.open(request.getString("site"),
                         native ?: directClient, route, single, mapped)
                     else runtime.transport.openNative(request.getString("site"),
-                        if (request.optString("op") == "proxy" && native != null) streamClient(request.optString("_directoryDns"))
+                        if (op == "proxy" && native != null) streamClient(request.optString("_directoryDns"))
                         else (native ?: directClient), route, single, mapped)
                     networkScope = active
                     work.attach(active)
                     com.github.catvod.utils.Notify.clear()
-                    val captureCreds = !isolated && (request.optBoolean("_writeOptions") || request.optBoolean("_captureNativeCreds"))
-                    val edits = if (!isolated && request.optBoolean("_writeOptions")) DirectoryOptions.Edits() else null
-                    val nativeCreds = if (captureCreds) DirectoryNativeCredentials.Edits() else null
-                    val spider = runtime.obtain(archive, request, network, mapped)
+                    val spider = runtime.obtain(archive, request, network, mapped, snapshotFiles)
                     acquired = spider
                     // Never persist implicit constructor defaults or background
                     // catalog activity as a user change.
@@ -485,13 +501,17 @@ open class DirectoryService : Service() {
                     runtime.editNativeCredentials(nativeCreds)
                     editing = edits != null
                     val preInitSnapshot = runtime.consumePreInitSnapshot()
-                    val fileSnapshot = if (nativeCreds != null) (preInitSnapshot ?: runtime.snapshotTextFiles()) else emptyMap()
+                    fileSnapshot = if (nativeCreds != null && snapshotFiles) (preInitSnapshot ?: runtime.snapshotTextFiles()) else emptyMap()
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     if (!isolated && request.optString("_window") == requestId) {
-                        if (request.optBoolean("_windowLazy")) DirectoryWindow.defer(requestId)
-                        window = runtime.openWindow(requestId,network,edits,nativeCreds)
+                        val lazyRequested = request.optBoolean("_windowLazy")
+                        // An archive bundling spider.Init/InitOrigin resolves its Activity from
+                        // resumed lifecycle state, so it must exist before playerContent starts.
+                        val deferWindow = lazyRequested && !runtime.ownsActivityInit()
+                        window = runtime.openWindow(requestId,network,edits,nativeCreds,fileSnapshot,deferWindow)
+                        if (!deferWindow && window == null) throw DirectoryWindowException("原生窗口未能打开")
                     }
-                    if (request.optString("op") == "proxy") {
+                    if (op == "proxy") {
                         // The worker can be recreated between playback and a
                         // playlist/key request. Rebind only its local archive.
                         proxyEndpoint(discover = true)
@@ -525,10 +545,15 @@ open class DirectoryService : Service() {
                             }
                         } else if (mapped !== normalizedRaw) mapped else raw
                     } else raw
-                    window?.awaitDialog()
-                    val allowClear = !request.optBoolean("_windowLazy") && request.optString("op") in setOf("action", "detail")
-                    if (mapped && !isolated) runtime.detectClearedSyncedProviders(allowClear)
-                    if (nativeCreds != null && !isolated) runtime.diffNativeCredentialFiles(fileSnapshot, nativeCreds)
+                    window?.awaitDialog(json.isNotBlank())
+                    val allowClear = !request.optBoolean("_windowLazy") && op in setOf("action", "detail") && snapshotFiles
+                    if (mapped && !isolated && allowClear) runtime.detectClearedSyncedProviders(true)
+                    if (nativeCreds != null && !isolated && snapshotFiles) {
+                        runtime.diffNativeCredentialFiles(fileSnapshot, nativeCreds)
+                        fileDiffDone = true
+                    }
+                    if (window != null && window.openFailed && json.isBlank())
+                        throw DirectoryWindowException("原生窗口未能完成打开")
                     val value = when (val operation = request.optString("op")) {
                         "detail" -> DirectoryDetailResult.encode(json,window?.presented == true)
                         "action" -> DirectoryDetailResult.action(json,window?.presented == true,
@@ -556,7 +581,12 @@ open class DirectoryService : Service() {
                     // host can receive the error and retry.
                     if (editing) lease?.discard()
                     // Only a closed set of codes may cross the boundary, never a provider message or URL.
-                    if (error is InterruptedException || error is java.util.concurrent.CancellationException ||
+                    if (error is DirectoryWindowException) {
+                        runCatching {
+                            val tag = ("!directory/" + DirectoryFault.WINDOW.name + "/WindowUnavailable").toByteArray()
+                            ParcelFileDescriptor.AutoCloseOutputStream(result).use { it.write(tag) }
+                        }
+                    } else if (error is InterruptedException || error is java.util.concurrent.CancellationException ||
                         Thread.currentThread().isInterrupted) {
                         // Let the pipe close cleanly on host-initiated cancellation without emitting a false QUERY fault.
                     } else runCatching {
@@ -572,8 +602,18 @@ open class DirectoryService : Service() {
                     work.leave()
                     pending.remove(requestId,work)
                     window?.close()
+                    if (!isolated && runtime != null && nativeCreds != null) {
+                        // Ensure credential edits written right before cancel/throw/window close still stage.
+                        val pendingCreds = nativeCreds
+                        if (snapshotFiles && !fileDiffDone) {
+                            runCatching { runtime.diffNativeCredentialFiles(fileSnapshot, pendingCreds) }
+                        }
+                        runCatching { pendingCreds.changes()?.let { network.stageNativeCredentials(it) } }
+                    }
                     DirectoryWindow.leave()
                     runtime?.cookieBridge(null)
+                    runtime?.nativeSink(null)
+                    com.github.catvod.utils.Path.setAllFilesAllowed(false)
                     runtime?.editSettings(null)
                     runtime?.editNativeCredentials(null)
                     runCatching { runtime?.release(acquired) }
@@ -603,7 +643,7 @@ open class DirectoryService : Service() {
         }
     }
 
-    private val startupDelays = longArrayOf(250L,650L,1400L,2500L)
+    private val startupDelays = longArrayOf(250L, 500L, 1000L, 1500L, 2000L, 2500L, 3000L)
 
     private fun dispatch(spider: Spider, q: JSONObject, lastAttempt: Boolean = false): String {
         val value = q.getString("value")
@@ -620,7 +660,14 @@ open class DirectoryService : Service() {
                 spider.categoryContent(value, page, true, options)
             }
             "search" -> spider.searchContent(value, false, page).orEmpty()
-            "detail" -> spider.detailContent(listOf(value)).orEmpty()
+            "detail" -> {
+                val first = spider.detailContent(listOf(value)).orEmpty()
+                if (first.isBlank() && !q.optBoolean("_singleAttempt") && q.optString("_window").isEmpty()) {
+                    Thread.sleep(120L)
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    spider.detailContent(listOf(value)).orEmpty()
+                } else first
+            }
             "player" -> {
                 val flag = q.optString("flag")
                 val id = q.optString("id").ifBlank { value }
@@ -757,9 +804,9 @@ open class DirectoryService : Service() {
         OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply { maxRequests = 128; maxRequestsPerHost = 32 })
             .connectionPool(ConnectionPool(48, 3, TimeUnit.MINUTES))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(22, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addNetworkInterceptor { chain ->

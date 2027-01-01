@@ -327,6 +327,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        cn.liuguang.cinema.catalog.DirectoryForeground.destroy(this)
         if (online && isFinishing && model.playback?.audio != true && model.store.string("backgroundMode") != "audio")
             PlaybackService.instance.value?.end()
         super.onDestroy()

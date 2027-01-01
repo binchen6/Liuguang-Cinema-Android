@@ -61,7 +61,7 @@ internal object DrivePlayerReply {
         when (provider) {
             Provider.BAIDU -> {
                 if (path != null && path != "/api/filemetas" || doc.text("errno") != "0") return emptyList()
-                val row = doc.optJSONArray("list")?.onlyObject() ?: return emptyList()
+                val row = (doc.optJSONArray("info") ?: doc.optJSONArray("list"))?.onlyObject() ?: return emptyList()
                 if ((path != null || row.text("fs_id") == file) && successful(row)) append(row,"dlink","原画")
             }
             Provider.QUARK, Provider.UC -> {

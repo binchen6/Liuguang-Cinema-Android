@@ -88,12 +88,15 @@ internal object DirectoryNativeCredentials {
     @JvmStatic fun providerForFile(relPath: String): LoginSite? {
         val name = relPath.substringAfterLast('/').lowercase()
         return when {
-            name.contains("quark") || name.startsWith("qk_") || name == "qk.txt" -> LoginSite.QUARK
-            name.contains("uc_") || name == "uc.txt" || name == "uc_token" || name == "uc_ck" ||
+            name.contains("quark") || name.startsWith("qk_") || name == "qk.txt" || name == "qk.cookie" -> LoginSite.QUARK
+            name.contains("uc_") || name == ".uc" || name == "uc.txt" || name == "uc.cookie" || name == "uc_token" ||
+                name == "uctvtoken" || name == "uctvtoken.txt" || name == "uc_ck" ||
                 name.startsWith("pan_uc") || name.endsWith("_uc.txt") -> LoginSite.UC
-            name.contains("baidu") || name.contains("bduss") || name.startsWith("bd_") || name == "bd.txt" -> LoginSite.BAIDU
+            name.contains("baidu") || name.contains("bduss") || name.startsWith("bd_") || name == "bd.txt" || name == "bd.cookie" -> LoginSite.BAIDU
             name.contains("bili") -> LoginSite.BILI
-            name.contains("alipan") || name.contains("aliyun") || name.startsWith("ali_") || name == "ali.txt" -> LoginSite.ALI
+            name.contains("alipan") || name.contains("aliyun") || name.startsWith("ali_") ||
+                name == "ali.txt" || name == "ali.cookie" || name == "ali_tk" || name == "ali_tk.txt" ||
+                name == ".ali" || name == ".aliyun" -> LoginSite.ALI
             else -> null
         }
     }

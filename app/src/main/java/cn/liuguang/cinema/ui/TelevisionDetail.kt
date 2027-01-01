@@ -46,9 +46,11 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
         model.page.current.films.filter { it.site==film.site && it.id!=film.id }.take(16)
     }
     val play = remember { FocusRequester() }
-    val back = remember { FocusRequester() }
+    val retryFocus = remember { FocusRequester() }
+    val favFocus = remember { FocusRequester() }
     val episodes = remember { FocusRequester() }
     val aggregated = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
     val aggregateInline = !state.loading && state.error.isEmpty() && shouldAggregateInline(film, site)
     val size = line?.episodes?.size ?: 0
     var episodeFocus by rememberSaveable(film.identity,state.line) { mutableStateOf(false) }
@@ -68,9 +70,11 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
             if (previous!=null && !episodeFocus && runCatching { returnFocus.getValue(previous).requestFocus() }.getOrDefault(false)) return@runCatching
             if(ep!=null && state.error.isEmpty()) {
                 if(episodeFocus && size>1) episodes.requestFocus() else play.requestFocus()
+            } else if (state.error.isNotEmpty()) {
+                if (!runCatching { retryFocus.requestFocus() }.getOrDefault(false)) favFocus.requestFocus()
             } else if (aggregateInline && state.alternatives.isNotEmpty()) {
                 if (!runCatching { play.requestFocus() }.getOrDefault(false)) aggregated.requestFocus()
-            } else back.requestFocus()
+            } else favFocus.requestFocus()
         }
     }
     val remote = Modifier.tvRelease(film.identity,enabled=restoring && ep!=null) {
@@ -92,14 +96,14 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
             .padding(horizontal=edge,vertical=edge*.47f)) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                TvIcon(Icons.AutoMirrored.Outlined.ArrowBack,"返回",Modifier.focusRequester(back)) { model.back() }
+                TvIcon(Icons.AutoMirrored.Outlined.ArrowBack,"返回",Modifier.focusProperties { canFocus = false }) { model.back() }
                 Text(site?.name ?: "影片详情",Modifier.weight(1f),color=pearl.copy(.95f),style=typography.titleLarge,
                     maxLines=1,overflow=TextOverflow.Ellipsis)
                 TvIcon(Icons.Outlined.Search,"搜索同名作品") { model.searchFor(film.name,"") }
                 TvClock()
             }
             BoxWithConstraints(Modifier.weight(1f)) {
-                val short = maxHeight < 306.dp * LocalDensity.current.fontScale
+                val short = maxHeight < 280.dp * (LocalDensity.current.fontScale / TV_DEFAULT_FONT_BOOST).coerceAtLeast(.85f)
                 Column(Modifier.align(Alignment.CenterStart).fillMaxWidth().verticalScroll(rememberScrollState())
                     .padding(vertical=10.dp),verticalArrangement=Arrangement.spacedBy(if(short) 9.dp else 14.dp)) {
                     Text(film.name,Modifier.fillMaxWidth(.77f),style=if(short) typography.displaySmall else typography.displayLarge,
@@ -121,7 +125,7 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                         verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                         when {
                             state.loading -> CircularProgressIndicator(Modifier.size(46.dp),color=pearl)
-                            state.error.isNotEmpty() -> TvCommand(if(state.error == cn.liuguang.cinema.data.BiliDirectory.verification) "前往验证" else "重试",Icons.Outlined.Refresh,primary=true) { model.retryDetail(film) }
+                            state.error.isNotEmpty() -> TvCommand(if(state.error == cn.liuguang.cinema.data.BiliDirectory.verification) "前往验证" else "重试",Icons.Outlined.Refresh,Modifier.focusRequester(retryFocus),primary=true) { model.retryDetail(film) }
                             ep!=null -> {
                                 val label = when {
                                     model.store.flag("resume",true) && saved.position>0 && !saved.finished -> "续看  "+formatTime(saved.position)
@@ -147,7 +151,7 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                                 model.searchFor(film.name,"")
                             }
                         }
-                        TvCommand(if(fav) "已收藏" else "收藏",if(fav) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder) {
+                        TvCommand(if(fav) "已收藏" else "收藏",if(fav) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,Modifier.focusRequester(favFocus)) {
                             model.store.toggleFavorite(film)
                         }
                         BiliDetailAccess(model,state,tv=true)
@@ -184,16 +188,17 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                 var choice by rememberSaveable { mutableIntStateOf(state.index) }
                 val focus = choice.coerceIn(0,size-1)
                 val row=rememberLazyListState(order.position(focus))
+                val epRequesters = remember(size) { (0 until size).associateWith { FocusRequester() } }
                 LaunchedEffect(order) { row.scrollToItem(order.position(focus)) }
                 val density=LocalDensity.current
                 val available=layout.width-edge*2-14.dp
-                val target=86.dp * density.fontScale.coerceIn(1f,1.6f)
-                val count=((available+13.dp)/(target+13.dp)).toInt().coerceIn(2,14)
+                val target=98.dp * (density.fontScale / TV_DEFAULT_FONT_BOOST).coerceIn(.95f,1.6f)
+                val count=((available+13.dp)/(target+13.dp)).toInt().coerceIn(2,12)
                 val cell=with(density) { ((available.roundToPx()-(count-1)*13.dp.roundToPx())/count).toDp() }
                 TvCellRow(12.dp) {
                     LazyRow(Modifier.fillMaxWidth().testTag("tv-episodes"),state=row,
                         horizontalArrangement=Arrangement.spacedBy(13.dp),contentPadding=PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                        itemsIndexed(order.indices,key={ _,i -> i }) { _,i ->
+                        itemsIndexed(order.indices,key={ _,i -> i }) { pos,i ->
                             val episode = line.episodes[i]
                             val progress = remember(revision,episode.name) { model.store.resume(film,episode.name) }
                             var hot by remember { mutableStateOf(false) }
@@ -212,8 +217,12 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                                 if (tmdbEpName != null) "$epNum · $tmdbEpName" else epNum.toString()
                             } else remember(episode.name) { episodeDisplayName(episode.name,wide=true) }
                             val sizing=if(name.toIntOrNull()!=null) Modifier.width(cell) else Modifier.widthIn(min=cell,max=maxOf(cell,minOf(available*.55f,380.dp*density.fontScale.coerceIn(1f,1.6f))))
-                            Box(sizing.heightIn(min=62.dp)
+                            Box(sizing.heightIn(min=68.dp)
+                                .focusRequester(epRequesters.getValue(pos))
                                 .then(if(focus==i) Modifier.focusRequester(episodes) else Modifier)
+                                .tvWrapKeys(pos, order.indices.size, horizontal = true) { targetPos ->
+                                    scope.tvFocusLazyIndex(row, targetPos, epRequesters)
+                                }
                                 .focusProperties { up=returnFocus.getValue(if(film.lines.size>1) TvSheet.Line else TvSheet.Episodes) }
                                 .onFocusChanged { hot=it.isFocused; if(hot) { episodeFocus=true; choice=i } }
                                 .focusRing(controlRadius,Optic.Cinema).clip(controlRadius).background(bg)

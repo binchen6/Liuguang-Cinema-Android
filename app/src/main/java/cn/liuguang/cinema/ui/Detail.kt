@@ -194,7 +194,8 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
     val metadata: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(if(short) 8.dp else 14.dp)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                Artwork(film,false,Modifier.fillMaxWidth(.35f).aspectRatio(.7f),tmdbSummary=state.tmdb?.summary)
+                Artwork(film,false,Modifier.fillMaxWidth(.35f).aspectRatio(.7f)
+                    .sharedArtwork(film,"detail",false,target = true),tmdbSummary=state.tmdb?.summary)
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Text(film.name,style=typography.headlineMedium,maxLines=4,overflow=TextOverflow.Ellipsis)
                     val scoreText = film.score.ifBlank { state.tmdb?.summary?.rating?.takeIf { it > 0.0 }?.let { "%.1f".format(it) }.orEmpty() }
@@ -297,7 +298,8 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
                     }
                     if (line==null || line.episodes.size<2) item("art") {
                         if(split) Box(Modifier.fillMaxWidth().aspectRatio(2.28f).clip(largeRadius)) {
-                            Artwork(film,true,Modifier.matchParentSize(),edge=true,alignment=BiasAlignment(0f,-.42f))
+                            Artwork(film,true,Modifier.matchParentSize(),
+                                edge=true,alignment=BiasAlignment(0f,-.42f))
                         }
                     }
                     if(related.isNotEmpty()) item("related") {

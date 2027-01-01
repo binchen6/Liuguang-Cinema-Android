@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import kotlin.math.roundToInt
@@ -70,7 +71,20 @@ internal fun Screen.underStatusBar(layout: Layout) = !layout.rail && when (this)
 }
 
 @Composable internal fun Backdrop(asset: String, modifier: Modifier = Modifier, alignment: Alignment = Alignment.Center) {
-    AsyncImage("file:///android_asset/scenes/$asset.webp",null,modifier,contentScale = ContentScale.Crop,alignment = alignment)
+    val context = LocalContext.current
+    var bmp by remember(asset) { mutableStateOf(SceneAssets.peekBackdrop(asset)) }
+    LaunchedEffect(asset) { if (bmp == null) bmp = SceneAssets.backdrop(context, asset) }
+    val layout = LocalLayout.current
+    val reveal by animateFloatAsState(
+        if (bmp != null) 1f else 0f,
+        tween(if (layout.reduce) 0 else if (layout.tv) 90 else 150, easing = glide),
+        label = "场景图片"
+    )
+    val image = bmp
+    if (image != null) {
+        Image(image, contentDescription = null, modifier = modifier.graphicsLayer { alpha = reveal },
+            alignment = alignment, contentScale = ContentScale.Crop)
+    } else Box(modifier.background(ink))
 }
 
 /** The two shapes and record light are the unframed mark used on the desktop icon. */
@@ -94,7 +108,7 @@ internal fun Screen.underStatusBar(layout: Layout) = !layout.rail && when (this)
 }
 
 @Composable internal fun LensButton(icon: ImageVector,label: String,selected: Boolean = false,
-                                    onCanvas: Boolean = false, action: () -> Unit) {
+                                    onCanvas: Boolean = false, sharedKey: SharedArtworkKey? = null, action: () -> Unit) {
     val sky = LocalDaylight.current
     val optic = if (onCanvas) Optic.Control else Optic.Cinema
     val fill = when {
@@ -103,7 +117,7 @@ internal fun Screen.underStatusBar(layout: Layout) = !layout.rail && when (this)
         else -> sky.cinemaFill.copy(if (LocalCinema.current) .64f else .48f)
     }
     Box(Modifier.size(48.dp).focusRing(CircleShape,optic,stationary=true).clip(CircleShape)
-        .menuAction(action),contentAlignment = Alignment.Center) {
+        .menuAction(sharedKey,action),contentAlignment = Alignment.Center) {
         Box(Modifier.size(40.dp).glass(CircleShape,optic,fill),
             contentAlignment = Alignment.Center) {
             Icon(icon,label,Modifier.size(21.dp),tint = if (selected) sky.onChoice else if (onCanvas) palette.onSurface else pearl)
@@ -112,11 +126,11 @@ internal fun Screen.underStatusBar(layout: Layout) = !layout.rail && when (this)
 }
 
 @Composable internal fun CinemaButton(label: String,icon: ImageVector,modifier: Modifier = Modifier,
-                                     active: Boolean = true, action: () -> Unit) {
+                                     active: Boolean = true, sharedKey: SharedArtworkKey? = null, action: () -> Unit) {
     val daylight = LocalDaylight.current
     val fill = if (active) daylight.action else Color(0x8110222d)
     Row(modifier.heightIn(min = 48.dp).focusRing(glassPill,Optic.Cinema,stationary=true).clip(glassPill)
-        .glass(glassPill,Optic.Cinema,fill).menuAction(action)
+        .glass(glassPill,Optic.Cinema,fill).menuAction(sharedKey,action)
         .padding(horizontal = if (LocalLayout.current.small) 12.dp else 17.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp,Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
@@ -152,7 +166,7 @@ private val destinations = listOf(
     val lens = if (light) Color.White else if (sunlight.summer) Color(0xff253f62) else Color(0xff3c454f)
     val active = sunlight.mark
     val service by PlaybackService.instance.collectAsState()
-    val fill = sunlight.rail.copy(alpha = if (page != null) { if (light) .71f else .75f } else .985f)
+    val fill = sunlight.rail.copy(alpha = if (page != null) { if (light) .71f else .75f } else .95f)
     val bar = if (layout.tablet && layout.rail) Modifier.widthIn(max=if(layout.width>layout.height) 658.dp else 586.dp)
         .testTag("tablet-dock") else Modifier
     Column(bar.fillMaxWidth()) {

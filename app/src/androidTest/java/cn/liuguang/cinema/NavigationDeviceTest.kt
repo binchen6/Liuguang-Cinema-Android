@@ -170,7 +170,13 @@ class NavigationDeviceTest {
             (guestInventory || app.packageName == "cn.liuguang.cinema.qa.debug"))
         report("debuggable=${app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0}")
         report("foreground-request")
-        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // Shell identity avoids HyperOS/MIUI background activity start aborts from a
+        // freshly force-stopped instrumentation target process.
+        runCatching {
+            runner.uiAutomation.executeShellCommand(
+                "am start -W -n ${app.packageName}/cn.liuguang.cinema.MainActivity"
+            ).close()
+        }.getOrElse { app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         run {
             var resumed: MainActivity? = null
             val deadline = SystemClock.elapsedRealtime()+25_000L
@@ -190,6 +196,7 @@ class NavigationDeviceTest {
             report("localTargets=${localHost != null}")
             check(!model.reduced && android.animation.ValueAnimator.areAnimatorsEnabled())
             report("foreground-ready")
+
             report("sharedProtocol=${cn.liuguang.cinema.ui.ScannerMotion.protocol}")
             val frames = ConcurrentLinkedQueue<FrameMetrics>()
             val handler = HandlerThread("qa-motion").apply { start() }
@@ -239,6 +246,11 @@ class NavigationDeviceTest {
                         .entries.sortedByDescending { it.value }.take(9).joinToString(" ") { "${it.value}*${it.key.take(60)}" }
                     report("stacks=$key count=${stacks.size} top=${frequent(stacks.mapNotNull { it.firstOrNull() })}")
                     report("hot=$key ${frequent(stacks.flatMap { it.take(20).distinct() })}")
+                    stacks.groupingBy { it.take(24).joinToString(" <- ") }.eachCount().entries.sortedByDescending { it.value }
+                        .take(4).forEach { (trace, n) -> report("fullstack=$key n=$n $trace") }
+                    val flat = stacks.flatMap { it.take(45).distinct() }
+                        .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(35)
+                    report("flat=$key n=${stacks.size} " + flat.joinToString(" ") { "${it.value}*${it.key}" })
                 }
                 requirePage(target)
                 val collected = frames.filter { it.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) >= start }
@@ -278,6 +290,19 @@ class NavigationDeviceTest {
                     f.getMetric(FrameMetrics.DRAW_DURATION))/1000 }
                 report("active=$key ticks=${active.size} maxGapUs=${gaps.maxOrNull()} over12ms=${gaps.count { it > 12500 }} over20ms=${gaps.count { it > 20833 }} cpu=$cpu anim=$anim gpu=$gpu lostReports=${lostReports.get()}")
                 report("motion=$key count=${work.size} firstUs=$first doneUs=$done intervalUs=${intervals.pct(50)} p50=${work.pct(50)} p90=${work.pct(90)} max=${work.pct(100)} layout=$layout draw=$draw late=$missed")
+                // Pure reporting addition: active 225 ms window interval distribution plus
+                // full motion burst intervals (idle holds > 80 ms between gestures excluded).
+                val activeIntervals = active.zipWithNext { a,b ->
+                    (b.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)-a.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP))/1000
+                }.filter { it in 1000L..80000L }.sorted()
+                val burstIntervals = intervals.filter { it in 1000L..80000L }
+                val burstOver16 = burstIntervals.count { it > 16667L }
+                val burstOver20 = burstIntervals.count { it > 20000L }
+                val burstOver32 = burstIntervals.count { it > 32000L }
+                val workOver20 = work.count { it > 20000L }
+                val cmdIssue = collected.map { it.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)/1000 }.sorted()
+                val swap = collected.map { it.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)/1000 }.sorted()
+                report("frames=$key activeTicks=${active.size} aip50Us=${activeIntervals.pct(50)} aip95Us=${activeIntervals.pct(95)} aip99Us=${activeIntervals.pct(99)} burstN=${burstIntervals.size} bip50Us=${burstIntervals.pct(50)} bip95Us=${burstIntervals.pct(95)} bip99Us=${burstIntervals.pct(99)} over16ms=$burstOver16 over20ms=$burstOver20 over32ms=$burstOver32 workP95Us=${work.pct(95)} workOver20ms=$workOver20 late=$missed cmdP50=${cmdIssue.pct(50)} cmdMax=${cmdIssue.pct(100)} swapP50=${swap.pct(50)} swapMax=${swap.pct(100)}")
                 check(work.size >= 3) { "No visible motion at $key" }
             }
             runner.runOnMainSync {

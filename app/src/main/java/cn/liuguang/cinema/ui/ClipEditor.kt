@@ -153,7 +153,7 @@ import java.io.File
                 Toggle("重点区域编码","点击预览选择画面中优先保留细节的部分",region != null) {
                     region = if (it) ClipRegion(.5f,.5f) else null
                 }
-                if (region != null) Tags(listOf("居中","左侧","右侧","字幕区"),-1) {
+                if (region != null) Tags(listOf("居中","左侧","右侧","字幕区"),-1,Modifier,autoSelectOnTv=false) {
                     region = when (it) {
                         1 -> ClipRegion(.25f,.5f)
                         2 -> ClipRegion(.75f,.5f)

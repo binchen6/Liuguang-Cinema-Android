@@ -99,6 +99,7 @@ internal class DirectorySessions(private val context: Context) {
                                       interactive: Boolean,optionGroup: String?,call: suspend (IDirectory,String) -> T): T =
         slots.withPermit {
             coroutineScope {
+                // coroutineScope owns a child Job distinct from the caller's outer Job.
                 val job = currentCoroutineContext().job
                 val connection = synchronized(live) {
                     if (stamp != revision) throw UserProblem("片源或授权已变化，请重新选择")
@@ -121,7 +122,7 @@ internal class DirectorySessions(private val context: Context) {
                 }
                 var reusable = false
                 try {
-                    val result = withTimeoutOrNull(if (interactive) 198_000L else 35_000L) {
+                    val result = withTimeoutOrNull(if (interactive) 198_000L else 68_000L) {
                         val remote = withTimeoutOrNull(12_000L) { connection.remote.await() }
                             ?: throw UserProblem("目录组件启动超时，请重试")
                         call(remote, connection.token)

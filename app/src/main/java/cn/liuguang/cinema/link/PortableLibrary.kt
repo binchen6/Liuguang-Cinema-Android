@@ -120,6 +120,7 @@ internal data class PortableLibrary(val rows: List<SyncRow>,val choices: Map<Str
             "dm.density" to setOf("0","1","2","3"),
             "dm.color" to setOf("0","1","2","3","4")
         )
+        internal fun preferenceAllowed(id: String): Boolean = id in fields
         private val fields = booleans + values.keys + (LinkedChoices.keys.filterNot {
             it.startsWith("pc.") || it=="updates.autoCheck" || it=="discovery.suggest" || it=="discovery.popular"
         }) + setOf("intro","outro","scale","danmakuSize","danmakuAlpha","subSize","subAlpha","subBackground","subPosition","dm.advance",

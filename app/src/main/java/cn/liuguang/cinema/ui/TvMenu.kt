@@ -58,12 +58,22 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
             maxWidth >= (77.dp * font + gap) * 3 -> 3
             else -> 2
         }
+        val rows = buttons.chunked(cols)
+        val shortcutRequesters = remember(buttons.size) { buttons.associate { it.page to FocusRequester() } }
         Column(verticalArrangement=Arrangement.spacedBy(gap)) {
-            buttons.chunked(cols).forEach { group ->
+            rows.forEachIndexed { rowIdx, group ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(gap)) {
-                    group.forEach { button ->
+                    group.forEachIndexed { colIdx, button ->
                         key(button.page) {
                             MenuShortcut(button,layout.tv,Modifier.weight(1f)
+                                .then(if (layout.tv) Modifier.focusRequester(shortcutRequesters.getValue(button.page))
+                                    .tvWrapKeys(colIdx, group.size, horizontal = true) { targetCol ->
+                                        runCatching { shortcutRequesters[group[targetCol].page]?.requestFocus() }
+                                    }
+                                    .tvWrapKeys(rowIdx, rows.size, horizontal = false, wrapStart = false, wrapEnd = rowIdx == rows.lastIndex) { _ ->
+                                        val top = rows.firstOrNull()?.getOrNull(colIdx) ?: rows.firstOrNull()?.firstOrNull()
+                                        if (top != null) runCatching { shortcutRequesters[top.page]?.requestFocus() }
+                                    } else Modifier)
                                 .then(if (layout.tv && page == button.page) Modifier.focusRequester(entry) else Modifier)) {
                                 if (state.drawer == Drawer.More) {
                                     if (button.page == Drawer.Text) state.captions() else state.drawer = button.page
@@ -84,7 +94,7 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
         if (focused) palette.primary else if (tv) palette.primaryContainer else palette.onSurface.copy(.07f),
         tween(if (LocalLayout.current.reduce) 0 else 98),label="快捷菜单")
     val ink = if (focused) palette.onPrimary else if (tv) palette.onPrimaryContainer else palette.onSurface
-    val target = modifier.testTag("shortcut-${button.page.name}").heightIn(min=if (tv) 57.dp else 74.dp)
+    val target = modifier.testTag("shortcut-${button.page.name}").heightIn(min=if (tv) 66.dp else 74.dp)
         .onFocusChanged { focused=it.isFocused }.focusRing(controlRadius,Optic.Cinema)
         .clip(controlRadius).background(fill).clickable(role=Role.Button,onClick=click)
         .padding(horizontal=if (tv) 9.dp else 3.dp,vertical=9.dp)
@@ -140,6 +150,8 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
     val edit = remember { FocusRequester() }
     var jump by remember { mutableIntStateOf(0) }
     val initial = remember { FocusRequester() }
+    val rowRequesters = remember(entries.size) { (entries.indices).associateWith { FocusRequester() } }
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     LaunchedEffect(line,entries,jump,search) {
         if (state.drawer != Drawer.Episodes) return@LaunchedEffect
@@ -189,8 +201,13 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
                 val label = if(channels) item.stations[i].group else ""
                 var highlighted by remember { mutableStateOf(false) }
                 val tint = if(highlighted) palette.onPrimary else if(playing) palette.onPrimaryContainer else palette.onSurface
-                Row(Modifier.fillMaxWidth().heightIn(min=55.dp)
+                Row(Modifier.fillMaxWidth().heightIn(min=64.dp)
+                    .focusRequester(rowRequesters.getValue(pos))
                     .then(if (target==pos) Modifier.focusRequester(anchor) else Modifier)
+                    .tvWrapKeys(pos, entries.size, horizontal = false, wrapStart = pos == 0 && !search, wrapEnd = pos == entries.lastIndex) { nextPos ->
+                        target = nextPos
+                        scope.tvFocusLazyIndex(list, nextPos, rowRequesters)
+                    }
                     .onFocusChanged { highlighted=it.isFocused; if(highlighted) target=pos }
                     .semantics { this.selected=playing }.focusRing(controlRadius,Optic.Cinema).clip(controlRadius)
                     .background(if (highlighted) palette.primary else if(playing) palette.primaryContainer else palette.surfaceVariant.copy(.34f))

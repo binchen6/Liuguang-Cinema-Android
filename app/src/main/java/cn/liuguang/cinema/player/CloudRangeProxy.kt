@@ -120,7 +120,8 @@ internal class CloudRangeProxy {
         val threads: Int,
         val chunkBytes: Int,
         val dav: Boolean,
-        val isBaidu: Boolean
+        val isBaidu: Boolean,
+        val forceContentType: String? = null
     ) {
         val blockCache = CloudBlockCache()
         @Volatile var window = 0
@@ -265,7 +266,8 @@ internal class CloudRangeProxy {
         chunkBytesOverride: Int? = null,
         davRoot: String = "",
         publicOnly: Boolean = false,
-        drive: Playback? = null
+        drive: Playback? = null,
+        forceContentType: String? = null
     ): String {
         val source = Request.Builder().url(url).header("Accept-Encoding","identity")
         val scoped = headers.filter { (k,v) ->
@@ -302,7 +304,7 @@ internal class CloudRangeProxy {
         }
         val isBaidu = origin.host.endsWith("baidu.com", true) || origin.host.endsWith("baidupcs.com", true)
         val effectiveThreads = if (isBaidu) minOf(config.connections, 2) else config.connections
-        routes[token] = Route(request,client,effectiveThreads,chunkBytes,davRoot.isNotEmpty(),isBaidu)
+        routes[token] = Route(request,client,effectiveThreads,chunkBytes,davRoot.isNotEmpty(),isBaidu,forceContentType)
         val ext = extractExtension(hintName).ifEmpty { extractExtension(request.url.encodedPath) }
         val suffix = if (ext.isNotEmpty()) "/media.$ext" else ""
         return "http://127.0.0.1:$port/cloud/$token$suffix"
@@ -412,11 +414,12 @@ internal class CloudRangeProxy {
         }
     }
 
-    private class Reply(val out: BufferedOutputStream) {
+    private class Reply(val out: BufferedOutputStream, private val forcedType: String? = null) {
         var committed = false
             private set
         fun start(code: Int,type: String,length: Long?,ranges: Boolean,contentRange: String? = null) {
             check(!committed)
+            val effectiveType = if (code in 200..299 && !forcedType.isNullOrBlank()) forcedType else type
             val status = when (code) {
                 200 -> "OK"
                 206 -> "Partial Content"
@@ -431,7 +434,7 @@ internal class CloudRangeProxy {
                 else -> "Upstream Error"
             }
             val text = buildString {
-                append("HTTP/1.1 $code $status\r\nContent-Type: $type\r\n")
+                append("HTTP/1.1 $code $status\r\nContent-Type: $effectiveType\r\n")
                 if (length != null) append("Content-Length: $length\r\n")
                 if (contentRange != null) append("Content-Range: $contentRange\r\n")
                 if (ranges) append("Accept-Ranges: bytes\r\n")
@@ -506,12 +509,13 @@ internal class CloudRangeProxy {
         val conn = transfer.socket
         conn.soTimeout = 15_000
         val input = BufferedInputStream(conn.getInputStream())
-        val reply = Reply(BufferedOutputStream(conn.getOutputStream(),COPY_BUFFER))
-        val request = LocalHttpRequest.read(input) ?: return reply.error(400)
-        if (request.method != "GET" && request.method != "HEAD") return reply.error(405)
-        if (!request.target.startsWith("/cloud/")) return reply.error(404)
+        val initialReply = Reply(BufferedOutputStream(conn.getOutputStream(),COPY_BUFFER))
+        val request = LocalHttpRequest.read(input) ?: return initialReply.error(400)
+        if (request.method != "GET" && request.method != "HEAD") return initialReply.error(405)
+        if (!request.target.startsWith("/cloud/")) return initialReply.error(404)
         val token = request.target.substringBefore('?').removePrefix("/cloud/").substringBefore('/')
-        val route = synchronized(this) { routes[token]?.also { transfer.route = it } } ?: return reply.error(404)
+        val route = synchronized(this) { routes[token]?.also { transfer.route = it } } ?: return initialReply.error(404)
+        val reply = Reply(initialReply.out, route.forceContentType)
         // No HTTP pipelining on this endpoint. A seek may close the reader while
         // the first upstream request is still blocked, before any writes would detect it.
         conn.soTimeout = 0

@@ -534,7 +534,9 @@ data class Playback(
     /** Only a verified file opened from Servers.play can authorize WebDAV range reads. */
     internal val davRoot: String = "",
     /** In-process authorization for one user-selected personal drive file. */
-    internal val driveMedia: DriveMediaAccess? = null
+    internal val driveMedia: DriveMediaAccess? = null,
+    /** Treat a disguised .mp3 episode as MP4 video for this series. */
+    val forceMp4: Boolean = false
 ) {
     val stations get() = broadcast?.stations.orEmpty()
     val broadcastSource get() = broadcast?.source.orEmpty()

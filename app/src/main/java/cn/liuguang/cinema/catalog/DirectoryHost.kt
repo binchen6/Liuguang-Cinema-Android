@@ -32,7 +32,8 @@ internal class DirectoryReadProblem(val fault: DirectoryFault, detail: String? =
 class DirectoryHost internal constructor(private val context: Context, private val store: Vault,
                     private val optionsChanged: (Site) -> Unit = {},
                     private val repoSitesFor: (Site) -> List<Site> = { listOf(it) },
-                    private val repoAccountCleared: (LoginSite) -> Unit = {}) {
+                    private val repoAccountCleared: (LoginSite) -> Unit = {},
+                    private val onStoragePermissionNeeded: (Site) -> Unit = {}) {
     private val folder = File(context.noBackupFilesDir, "directories").apply { mkdirs() }
     internal val accounts = SiteAccounts(store)
     private val sessions = DirectorySessions(context)
@@ -272,7 +273,8 @@ class DirectoryHost internal constructor(private val context: Context, private v
         query.put("_directoryDns",dns)
         val foreground = native && intentWindow?.local == true && DirectoryForeground.available()
         val interactive = foreground &&
-            (site.needsWindow(operation,query.optString("flag")) || operation == "detail" && intentWindow?.form == true)
+            (operation == "action" || operation == "detail" && (site.settingsDirectory || intentWindow?.form == true) ||
+                operation == "player" && site.needsWindow("player", query.optString("flag")))
         val lazyWindow = foreground && !interactive && operation == "player"
         val windowed = interactive || lazyWindow
         // Never accept a capability from component data.
@@ -295,7 +297,10 @@ class DirectoryHost internal constructor(private val context: Context, private v
         val interactiveWrite = canEdit || windowed
         val allowMemoInvalidate = operation !in setOf("home", "category", "search")
         val captureNativeCreds = native && !privateMode
+        val snapshotFiles = captureNativeCreds && (interactiveWrite || windowed || site.settingsDirectory || operation in setOf("action", "player"))
         query.put("_singleAttempt",once)
+        query.put("_allFiles", native && !privateMode && cn.liuguang.cinema.platform.SystemIntegration.hasAllFilesAccess(context))
+        if (snapshotFiles) query.put("_snapshotFiles", true) else query.remove("_snapshotFiles")
         val settings = if (!native || privateMode) null else
             DirectorySettings(store,grant(site),file.name,accountScope,canEdit) {
                 sessions.revision == stamp && accessStamp == store.siteAccountRevision.value && currentProof()
@@ -317,6 +322,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
         }
         val optionGroup = settings?.let { "${grant(site)}:${file.name}" }
         var retried = false
+        var detailRetried = false
         while (true) {
             var attemptToken: String? = null
             var committedInCall = false
@@ -335,7 +341,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                     val input = query.put("session",token).put("jar",file.name).toString()
                     if (input.toByteArray().size > 192 * 1024) throw UserProblem("站点初始化参数过大")
                     currentCoroutineContext().ensureActive()
-                    withTimeoutOrNull(if (windowed) 185_000L else 21_000L) {
+                    withTimeoutOrNull(if (windowed) 185_000L else 65_000L) {
                         val onRepoClear: (LoginSite) -> Unit = { provider ->
                             clearedInCall = true
                             synchronized(store) {
@@ -355,7 +361,12 @@ class DirectoryHost internal constructor(private val context: Context, private v
                             if (native && payload != null) currentCoroutineContext()[ProxyStream] else null,settings,
                             once, interactiveWrite = interactiveWrite, allowMemoInvalidate = allowMemoInvalidate,
                             blockedNativeProviders = blockedProviders,
-                            onWindow = { windowOffered = true }) {
+                            onWindow = { windowOffered = true },
+                            onStorageNeeded = {
+                                if (native && !privateMode && !cn.liuguang.cinema.platform.SystemIntegration.hasAllFilesAccess(context)) {
+                                    onStoragePermissionNeeded(site)
+                                }
+                            }) {
                             committedInCall = true
                             // Preserve the writer's native playback proxy and interactive multi-step QR session.
                             // Readers initialized before a settings action must reread even in another account scope.
@@ -366,36 +377,59 @@ class DirectoryHost internal constructor(private val context: Context, private v
                 }
                 if (!clearedInCall && !committedInCall) checkAccount()
                 val op = query.optString("op")
-                val effectiveResult = if (windowed && result == DirectoryDetailResult.CLOSED &&
-                    op == "player" && lazyWindow && !windowOffered) DirectoryGap.EMPTY_PLAYER.marker else result
+                val effectiveResult = result
                 if (windowed && effectiveResult == DirectoryDetailResult.CLOSED && op in setOf("detail","action","player")) {
                     if (committedInCall && op == "player") throw DirectoryLoginCommitted()
                     throw DirectoryDismissed()
                 }
+                val retryableDetail = op == "detail" && !once && !canEdit && !interactive && !site.settingsDirectory
                 if (op == "detail") {
                     if (effectiveResult == DirectoryDetailResult.EMPTY) {
                         if (native && site.recommendationShelf) return ""
+                        if (retryableDetail && !detailRetried) {
+                            detailRetried = true
+                            delay(150)
+                            continue
+                        }
                         throw UserProblem("站点没有返回作品详情，请重试或更换来源")
                     }
                 }
                 if (effectiveResult.startsWith("!directory/")) {
                     val guarded = !native || interactive || site.needsWindow(op,query.optString("flag"))
-                    DirectoryGap.identify(op,effectiveResult,guarded)?.let { throw DirectoryGapProblem(it) }
+                    DirectoryGap.identify(op,effectiveResult,guarded)?.let { gap ->
+                        if (op == "player" && committedInCall &&
+                            gap in setOf(DirectoryGap.EMPTY_PLAYER, DirectoryGap.GUARDED_PLAYER))
+                            throw DirectoryLoginCommitted()
+                        throw DirectoryGapProblem(gap)
+                    }
                     val body = effectiveResult.substringAfter('/')
                     val code = body.substringBefore('/')
                     val detail = body.substringAfter('/', "").takeIf { it.matches(Regex("[A-Za-z0-9_$]{1,48}")) }
                     val fault = DirectoryFault.entries.firstOrNull { value -> value.name == code } ?: DirectoryFault.QUERY
+                    if (retryableDetail && !detailRetried &&
+                        fault in setOf(DirectoryFault.NETWORK, DirectoryFault.TRANSPORT, DirectoryFault.QUERY)) {
+                        detailRetried = true
+                        if (fault == DirectoryFault.TRANSPORT) sessions.invalidate(key, attemptToken)
+                        delay(150)
+                        continue
+                    }
+                    if (native && !privateMode && fault in setOf(DirectoryFault.STORAGE, DirectoryFault.PERMISSION) &&
+                        !cn.liuguang.cinema.platform.SystemIntegration.hasAllFilesAccess(context)) {
+                        onStoragePermissionNeeded(site)
+                    }
                     throw DirectoryReadProblem(fault,detail)
                 }
                 return effectiveResult
             } catch (e: CancellationException) {
                 if (e is DirectoryDismissed || e is DirectoryLoginCommitted) throw e
-                currentCoroutineContext().ensureActive()
-                throw UserProblem("片源或授权已变化，请重新选择")
+                if (!currentCoroutineContext().isActive) throw e
+                if (e is TimeoutCancellationException) throw UserProblem("目录响应超时，请重试或更换站点")
+                throw DirectoryReadProblem(DirectoryFault.TRANSPORT)
             } catch (e: DirectoryPipeException) {
                 if (currentCoroutineContext()[ProxyStream]?.attached == true)
                     throw UserProblem("直播流已中断，请重试")
-                if (!retried && !once && !canEdit && e.fault != DirectoryFault.INIT_INTERRUPTED) {
+                if (!retried && !once && !canEdit && !windowOffered && !committedInCall &&
+                    e.fault != DirectoryFault.INIT_INTERRUPTED) {
                     retried = true
                     sessions.invalidate(key,attemptToken)
                     continue
@@ -404,7 +438,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
             } catch (e: RemoteException) {
                 if (currentCoroutineContext()[ProxyStream]?.attached == true)
                     throw UserProblem("直播流已中断，请重试")
-                if (!retried && !once && !canEdit) {
+                if (!retried && !once && !canEdit && !windowOffered && !committedInCall) {
                     retried = true
                     sessions.invalidate(key,attemptToken)
                     continue
@@ -487,6 +521,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                                  allowMemoInvalidate: Boolean = true,
                                  blockedNativeProviders: Set<LoginSite> = emptySet(),
                                  onWindow: () -> Unit = {},
+                                 onStorageNeeded: () -> Unit = {},
                                  committed: () -> Unit): String {
         val job = SupervisorJob(currentCoroutineContext()[Job])
         val scope = CoroutineScope(Dispatchers.IO + job)
@@ -497,8 +532,10 @@ class DirectoryHost internal constructor(private val context: Context, private v
         val pendingNativeCreds = java.util.concurrent.atomic.AtomicReference<String?>()
         val bootstrap = DirectoryBootstrapWatch()
         val requestId = window.ifEmpty { java.util.UUID.randomUUID().toString() }
-        val deadline = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime() +
-            if (window.isNotEmpty()) 185_000L else 21_000L)
+        val startAt = android.os.SystemClock.elapsedRealtime()
+        val maxInitDeadline = startAt + 60_000L
+        val deadline = java.util.concurrent.atomic.AtomicLong(startAt +
+            if (window.isNotEmpty()) 185_000L else 25_000L)
         var completed = false
         // Ownership lives in the host process. Neither account material nor a
         // free-form notification message crosses the directory Binder interface.
@@ -513,7 +550,17 @@ class DirectoryHost internal constructor(private val context: Context, private v
             val bridge = object : IReadPublic.Stub() {
                 private val reads = AtomicInteger()
                 override fun initializing(active: Boolean) {
-                    if (job.isActive) bootstrap.active = active
+                    if (job.isActive) {
+                        bootstrap.active = active
+                        if (window.isEmpty()) {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (active) {
+                                deadline.updateAndGet { prev -> minOf(maxInitDeadline, maxOf(prev, now + 45_000L)) }
+                            } else {
+                                deadline.updateAndGet { prev -> minOf(maxInitDeadline + 4_000L, maxOf(prev, now + 18_000L)) }
+                            }
+                        }
+                    }
                 }
                 override fun readSettings(): String {
                     if (!job.isActive || settings == null || dismissed.get()) return "{}"
@@ -544,12 +591,17 @@ class DirectoryHost internal constructor(private val context: Context, private v
                     if (!job.isActive || relay == null || relay.attached) return null
                     return mediaPipe(relay,remote,requestId)
                 }
-                override fun showWindow(ticket: String): Boolean =
-                    window.isNotEmpty() && ticket == window && job.isActive && offered.compareAndSet(false,true) &&
-                        DirectoryForeground.show(ticket,caption,provider,!store.flag("private")) { job.isActive && !dismissed.get() }
-                            .also { if (it) onWindow() }
+                override fun showWindow(ticket: String): Boolean {
+                    if (window.isEmpty() || ticket != window || !job.isActive || dismissed.get()) return false
+                    val launched = DirectoryForeground.show(ticket,caption,provider,!store.flag("private")) {
+                        job.isActive && !dismissed.get()
+                    }
+                    if (launched) { offered.set(true); onWindow() }
+                    return launched
+                }
                 override fun windowState(ticket: String, visible: Boolean) {
                     if (window.isNotEmpty() && window == ticket && offered.get() && job.isActive) {
+                        DirectoryForeground.windowDialogState(ticket, visible)
                         val previous = dialogVisible.getAndSet(visible)
                         if (visible && !previous) reminder.get()?.update(AuthorizationPhase.SITE_CHANGED)
                         deadline.set(android.os.SystemClock.elapsedRealtime() + if (visible) 180_000L else 21_000L)
@@ -579,6 +631,9 @@ class DirectoryHost internal constructor(private val context: Context, private v
                             if (reminder.get() === prior) clearReminder()
                         }
                     }
+                }
+                override fun requestStoragePermission() {
+                    if (job.isActive) onStorageNeeded()
                 }
                 override fun cancelWindow(ticket: String) {
                     if (window.isNotEmpty() && ticket == window) dismissed.set(true)
@@ -651,7 +706,16 @@ class DirectoryHost internal constructor(private val context: Context, private v
                     }
                     throw e
                 }
-                catch (e: UserProblem) { throw e }
+                catch (e: UserProblem) {
+                    if (!store.flag("private") && settings != null && (interactiveWrite || offered.get())) {
+                        pendingNativeCreds.get()?.let { changes ->
+                            if (DirectoryNativeCredentials.save(store, siteSource, changes)) {
+                                store.flush(DirectoryNativeCredentials.vaultKey(siteSource))
+                            }
+                        }
+                    }
+                    throw e
+                }
                 catch (e: Exception) { throw DirectoryPipeException(bootstrap.interrupted(DirectoryFault.PROCESS), e) }
                 // A Binder pipe may convert an official challenge into an empty
                 // response. Preserve it before accepting any component writes.
@@ -696,6 +760,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                 return raw
             } finally { runCatching { pipe[0].close() } }
         } finally {
+            DirectoryForeground.windowClosed(window)
             val returning = completed && currentCoroutineContext().isActive
             job.cancel()
             if (!completed) runCatching { remote.cancel(requestId) }

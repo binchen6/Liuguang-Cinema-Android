@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import cn.liuguang.cinema.data.*
@@ -73,11 +74,11 @@ internal val EpisodeTiming.summary: String get() {
     val plan=state.engine.viewing
     val model=state.model
     val timing=plan.timing
-    fun save(value: EpisodeTiming) {
+    fun save(value: EpisodeTiming, dismiss: Boolean = true) {
         if (state.engine.current !== item) return
         plan.apply(model.store,item,value)
         model.alert(if (value.own) "已应用到本片各集" else "已恢复全局设置")
-        if (state.drawer != null) state.dismissDrawer() else state.touch()
+        if (dismiss && state.drawer != null) state.dismissDrawer() else state.touch()
     }
     key(item.film.identity) {
         Text(item.film.name,style=typography.titleMedium)
@@ -100,7 +101,8 @@ internal val EpisodeTiming.summary: String get() {
                 }
             }
         }
-        TimingEditor(timing,state.duration, { state.pos },::save)
+        TimingEditor(timing,state.duration, { service.player.currentPosition.coerceAtLeast(0L) },
+            { value,dismiss -> save(value,dismiss) },model::alert)
         if (timing.own) Action("跟随全局",Icons.Outlined.Restore) {
             save(EpisodeTiming(enabled=timing.enabled))
         }
@@ -117,17 +119,17 @@ internal val EpisodeTiming.summary: String get() {
     if (open) CinemaSheet("全局片头片尾",{ open=false }) {
         FeedColumn(Modifier.fillMaxWidth(),tvBack=false,
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            TimingEditor(current,0,null) {
-                it.saveGlobal(model.store)
+            TimingEditor(current,0,null,{ value,_ ->
+                value.saveGlobal(model.store)
                 open=false
                 model.alert("已保存全局片头片尾设置")
-            }
+            },model::alert)
         }
     }
 }
 
 @Composable private fun TimingEditor(timing: EpisodeTiming, duration: Long, now: (() -> Long)?,
-                                     save: (EpisodeTiming) -> Unit) {
+                                     save: (EpisodeTiming, Boolean) -> Unit, onAlert: (String) -> Unit = {}) {
     val specific=now!=null
     var master by remember { mutableStateOf(timing.enabled) }
     var introOn by remember { mutableStateOf(timing.introOn) }
@@ -168,7 +170,16 @@ internal val EpisodeTiming.summary: String get() {
                 "时间可填秒数或分秒，例如 90 或 01:30。",style=typography.bodySmall,color=palette.onSurfaceVariant)
             Toggle("跳过片头",checked=introOn) { introOn=it }
             if (introOn) {
-                if (now!=null) Section("片头结束",action="用当前时间") { intro=seconds(now()) }
+                if (now!=null) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),verticalAlignment = Alignment.CenterVertically) {
+                    Text("片头结束",Modifier.weight(1f),style = typography.titleLarge)
+                    Action("用当前时间保存",Icons.Outlined.Timelapse) {
+                        val mark = now().coerceAtLeast(0L)
+                        intro = seconds(mark)
+                        val candidate = desired.markIntroAt(mark)
+                        val issue = candidate.currentMarkIssue(duration,forIntro = true)
+                        if (issue.isNotEmpty()) onAlert(issue) else save(candidate,false)
+                    }
+                } else Section("片头结束")
                 Field("片头结束时间",intro,limit=14) { intro=it }
                 Toggle("保留片头前的剧情",checked=keepStart) { keepStart=it }
                 if (keepStart) Field("开头先播放多长时间",before,limit=14) { before=it }
@@ -176,7 +187,17 @@ internal val EpisodeTiming.summary: String get() {
             HorizontalDivider(color=palette.outlineVariant)
             Toggle("跳过片尾",checked=outroOn) { outroOn=it }
             if (outroOn) {
-                if (now!=null) Section("片尾开始",action="用当前时间") { mode=1; from=seconds(now()) }
+                if (now!=null) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),verticalAlignment = Alignment.CenterVertically) {
+                    Text("片尾开始",Modifier.weight(1f),style = typography.titleLarge)
+                    Action("用当前时间保存",Icons.Outlined.Timelapse) {
+                        val mark = now().coerceAtLeast(0L)
+                        mode = 1
+                        from = seconds(mark)
+                        val candidate = desired.markOutroAt(mark)
+                        val issue = candidate.currentMarkIssue(duration,forIntro = false)
+                        if (issue.isNotEmpty()) onAlert(issue) else save(candidate,false)
+                    }
+                } else Section("片尾开始")
                 Tags(listOf("距结束","指定时间","百分比"),mode) { mode=it }
                 when (mode) {
                     1 -> Field("片尾开始时间",from,limit=14) { from=it }
@@ -192,6 +213,6 @@ internal val EpisodeTiming.summary: String get() {
         }
         if (problem.isNotEmpty()) Text(problem,color=palette.error,style=typography.bodySmall)
         Action(if(specific) "保存本片设置" else "保存全局设置",Icons.Outlined.Check,true,problem.isEmpty(),
-            Modifier.fillMaxWidth()) { save(desired) }
+            Modifier.fillMaxWidth()) { save(desired,true) }
     }
 }

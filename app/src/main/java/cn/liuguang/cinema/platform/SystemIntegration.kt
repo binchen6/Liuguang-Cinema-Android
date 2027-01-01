@@ -34,6 +34,7 @@ object SystemIntegration {
     const val PERM_MEDIA_VISUAL = "media_visual"
     const val PERM_MEDIA_AUDIO = "media_audio"
     const val PERM_FILES = "files"
+    const val PERM_ALL_FILES = "all_files"
     const val PERM_OVERLAY = "overlay"
     const val PERM_INSTALL = "install"
 
@@ -224,8 +225,13 @@ object SystemIntegration {
 
     fun hasFileAccess(context: Context): Boolean {
         val persisted = runCatching { context.contentResolver.persistedUriPermissions.isNotEmpty() }.getOrDefault(false)
-        return persisted || hasMediaVisual(context) || hasMediaAudio(context)
+        return persisted || hasAllFilesAccess(context) || hasMediaVisual(context) || hasMediaAudio(context)
     }
+
+    fun hasAllFilesAccess(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
+        else granted(context, Manifest.permission.READ_EXTERNAL_STORAGE) &&
+            granted(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 
     fun runtimePermissionsFor(key: String): Array<String> = when (key) {
         PERM_NOTIFICATION -> if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
@@ -234,6 +240,8 @@ object SystemIntegration {
         PERM_BLUETOOTH -> if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_CONNECT) else emptyArray()
         PERM_MEDIA_VISUAL -> mediaVisualPermissions()
         PERM_MEDIA_AUDIO -> mediaAudioPermissions()
+        PERM_ALL_FILES -> if (Build.VERSION.SDK_INT >= 30) emptyArray()
+            else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         PERM_FILES -> emptyArray() // Persist only a folder selected through OpenDocumentTree.
         else -> emptyArray()
     }
@@ -253,6 +261,7 @@ object SystemIntegration {
         val fullVisual = hasFullMediaVisual(context)
         val audio = hasMediaAudio(context)
         val files = hasFileAccess(context)
+        val allFiles = hasAllFilesAccess(context)
         val overlay = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
         val install = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
         return listOf(
@@ -261,6 +270,9 @@ object SystemIntegration {
             PermissionStatus(PERM_FOCUS, "超级岛 / 焦点通知", focus == true, focusCapabilityDetail(isXiaomi(context), focus)),
             PermissionStatus(PERM_PROMOTED, "Android 16+ 实时通知", promoted == true,
                 promotedCapabilityDetail(Build.VERSION.SDK_INT, promoted)),
+            PermissionStatus(PERM_ALL_FILES, "访问所有文件权限", allFiles,
+                if (allFiles) "已允许访问设备上的所有文件，支持需要读取 /sdcard/TVBox 等目录的站点"
+                else "部分仓库站点需要读取设备上的共享配置目录；未授权时也可使用应用私有存储"),
             PermissionStatus(PERM_MEDIA_VISUAL, "照片和视频权限", visual, when {
                 fullVisual -> "已允许访问照片和视频，用于离线缓存、相册二维码与本地播放"
                 visual -> "已允许部分照片和视频，可点击补充完整授权"
@@ -439,8 +451,19 @@ object SystemIntegration {
         openFallback(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
     fun openLocalNetworkSettings(context: Context): Boolean = openPermissionsEditor(context)
 
+    fun openAllFilesAccessSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val perApp = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"))
+            val global = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            return firstAvailable(listOf(perApp, global)) { launch(context, it) } || openFallback(context)
+        }
+        return openPermissionsEditor(context)
+    }
+
     fun openPermission(context: Context, key: String): Boolean = when (key) {
         PERM_NOTIFICATION, PERM_PROMOTED -> openNotificationSettings(context)
+        PERM_ALL_FILES -> openAllFilesAccessSettings(context)
         PERM_FOCUS, PERM_CAMERA, PERM_BLUETOOTH, PERM_LOCAL_NETWORK,
         PERM_MEDIA_VISUAL, PERM_MEDIA_AUDIO, PERM_FILES -> openPermissionsEditor(context)
         PERM_BATTERY -> openBatterySettings(context)

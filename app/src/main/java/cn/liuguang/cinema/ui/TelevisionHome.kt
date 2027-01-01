@@ -65,11 +65,20 @@ import android.view.KeyEvent as NativeKey
     val current = if (resume) -1 else groups.indexOfFirst { it.id==page.category }.coerceAtLeast(0)
     val shelf = if (resume) "继续观看" else groups.getOrNull(current)?.name ?: "全部影片"
     val films = if(resume) recent else page.current.films
+    // Hold the last non-empty shelf on screen while a new category loads so neither
+    // the poster strip nor the billboard collapses to a spinner mid D-pad travel.
+    val warmShelf = remember(site?.hash) { arrayOfNulls<List<Film>>(1) }
+    if (films.isNotEmpty()) warmShelf[0] = films
+    val warming = films.isEmpty() && page.loading && !warmShelf[0].isNullOrEmpty()
+    val shelfFilms = if (warming) warmShelf[0]!! else films
     val generation by model.catalog.generation.collectAsState()
     var anchors by rememberSaveable(site?.hash,generation) { mutableStateOf<Map<String,String>>(emptyMap()) }
     val id = if(resume) "history" else "site:"+page.category
     val index = remember(films,anchors[id]) { films.indexOfFirst { it.identity == anchors[id] }.coerceAtLeast(0) }
-    val state = key(site?.hash,current,page.filters) { rememberLazyListState(index) }
+    val shelfIndex = index.coerceIn(0,(shelfFilms.size - 1).coerceAtLeast(0))
+    // Keep one LazyListState per site so changing shelves never discards and rebuilds
+    // the LazyRow layout state; position is restored on the item below.
+    val state = remember(site?.hash) { LazyListState(firstVisibleItemIndex = index) }
     val feed = rememberFeed(state,horizontal = true)
     fun pick(pos:Int) {
         val chosen = films.getOrNull(pos) ?: return
@@ -80,7 +89,7 @@ import android.view.KeyEvent as NativeKey
             if (size>12) remove(keys.first())
         }
     }
-    val movie = films.getOrNull(index)
+    val movie = shelfFilms.getOrNull(shelfIndex)
     var menu by remember { mutableStateOf(false) }
     LaunchedEffect(focus.shelfMenu) {
         if(focus.shelfMenu) { focus.shelfMenu=false; menu=true }
@@ -93,7 +102,7 @@ import android.view.KeyEvent as NativeKey
     val label = if (current+1 < groups.size) groups[current+1].name else ""
     val canFilter = !resume && site?.filterable==true && page.home.filtersFor(page.category).any { it.options.isNotEmpty() }
     val density = LocalDensity.current.fontScale
-    val full = layout.height >= 480.dp && density <= 1.4f
+    val full = layout.height >= 480.dp && density <= 1.68f
     val choose: (Int)->Unit = { i ->
         history = i==-1
         moving=true
@@ -108,7 +117,7 @@ import android.view.KeyEvent as NativeKey
         if(model.screen!=Screen.Home || menu || filter || !moving && !focus.restoreShelf) return@LaunchedEffect
         if(films.isEmpty() && page.loading) return@LaunchedEffect
         withFrameNanos { }
-        if (movie!=null && state.layoutInfo.visibleItemsInfo.none { it.index==index }) state.scrollToItem(index)
+        if (movie!=null && (moving || state.layoutInfo.visibleItemsInfo.none { it.index==index })) state.scrollToItem(index)
         withFrameNanos { }
         val ok = runCatching { if (movie==null) groupFocus.requestFocus() else request.requestFocus() }.getOrDefault(false)
         if (!ok) focus.top()
@@ -138,12 +147,17 @@ import android.view.KeyEvent as NativeKey
         val code = native.keyCode
         if (model.screen!=Screen.Home || model.picker || menu || filter) false
         else if (event.type != KeyEventType.KeyDown) false
-        else if(inShelf && code==NativeKey.KEYCODE_DPAD_LEFT && index==0) {
+        else if(inShelf && code==NativeKey.KEYCODE_DPAD_LEFT && shelfIndex==0) {
             if (native.repeatCount==0) groupFocus.requestFocus()
             true
         }
-        else if (inShelf && (code==NativeKey.KEYCODE_DPAD_DOWN || code==NativeKey.KEYCODE_PAGE_DOWN)
-            && current<groups.lastIndex) { if(native.repeatCount==0) choose(current+1); true }
+        else if (inShelf && (code==NativeKey.KEYCODE_DPAD_DOWN || code==NativeKey.KEYCODE_PAGE_DOWN)) {
+            if(native.repeatCount==0) {
+                if (current<groups.lastIndex) choose(current+1)
+                else choose(if (recent.isNotEmpty()) -1 else 0)
+            }
+            true
+        }
         else if (inShelf && (code==NativeKey.KEYCODE_DPAD_UP || code==NativeKey.KEYCODE_PAGE_UP)) {
             if (native.repeatCount==0) {
                 if (current>0 || current==0 && recent.isNotEmpty()) choose(current-1)
@@ -167,14 +181,14 @@ import android.view.KeyEvent as NativeKey
                 } else if (page.loading) CircularProgressIndicator(Modifier.align(Alignment.CenterStart),color=pearl)
                 else Box(Modifier.align(Alignment.CenterStart)) { CatalogProblem(model) }
             }
-            TvShelfHead(shelf,if(movie!=null) "${index+1} / ${films.size}" else "",canFilter,label,
+            TvShelfHead(shelf,if(movie!=null) "${shelfIndex+1} / ${shelfFilms.size}" else "",canFilter,label,
                 Modifier.padding(horizontal=edge).focusRequester(groupFocus).focusProperties { if(movie!=null) down=request }, { menu=true },{ filter=true },
                 { if (current<groups.lastIndex) choose(current+1) })
             if (movie!=null) {
-                val size = if (full) Modifier.height((layout.height*.242f).coerceIn(123.dp,235.dp))
+                val size = if (full) Modifier.height((layout.height*.285f).coerceIn(152.dp,276.dp))
                     else Modifier.weight(1f)
-                TvShelf(model,films,index,state,request,size.fillMaxWidth().onFocusChanged { inShelf=it.hasFocus }.then(feed.input),
-                    ::pick, ::open)
+                TvShelf(model,shelfFilms,shelfIndex,state,request,size.fillMaxWidth().onFocusChanged { inShelf=it.hasFocus }.then(feed.input),
+                    ::pick, ::open, canWrapRight = resume || !page.more)
             } else if (!full) Box(Modifier.weight(1f).padding(horizontal=edge)) { CatalogProblem(model) }
             if(page.loading && !resume) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
             if(movie!=null && page.problem.isNotEmpty() && !resume) CatalogProblem(model)
@@ -189,32 +203,51 @@ import android.view.KeyEvent as NativeKey
     }
     if (filter) FilterPanel(model,page.home.filtersFor(page.category)) { filter=false }
     if (menu) CinemaSheet("浏览片架",{ menu=false }) {
-        val selected = remember { FocusRequester() }
-        val initialIndex = (if (recent.isNotEmpty()) current + 1 else current).coerceAtLeast(0)
+        val hasRecent = recent.isNotEmpty()
+        val hasAuth = site != null && SiteAccounts.eligible(site) && !model.store.flag("private")
+        val menuCount = (if (hasRecent) 1 else 0) + groups.size + (if (canFilter) 1 else 0) + (if (hasAuth) 1 else 0) + 1
+        val itemRequesters = remember(menuCount) { (0 until menuCount).associateWith { FocusRequester() } }
+        val initialIndex = (if (hasRecent) current + 1 else current).coerceAtLeast(0)
         val scroll = rememberLazyListState(initialIndex)
+        val scope = rememberCoroutineScope()
         LaunchedEffect(Unit) {
             scroll.scrollToItem(initialIndex)
             withFrameNanos {}
-            runCatching { selected.requestFocus() }
+            runCatching { itemRequesters[initialIndex]?.requestFocus() }
         }
+        @Composable fun wrapItem(pos: Int) = Modifier.focusRequester(itemRequesters.getValue(pos))
+            .tvWrapKeys(pos, menuCount, horizontal = false) { target ->
+                scope.tvFocusLazyIndex(scroll, target, itemRequesters)
+            }
+        var cursor = 0
         LazyColumn(Modifier.weight(1f,false),state=scroll,verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            if(recent.isNotEmpty()) item { ShelfOption("继续观看",resume,selected) { menu=false; choose(-1) } }
+            if(hasRecent) {
+                val pos = cursor++
+                item { ShelfOption("继续观看",resume,wrapItem(pos)) { menu=false; choose(-1) } }
+            }
+            val groupStart = cursor
+            cursor += groups.size
             itemsIndexed(groups) { i,category ->
-                ShelfOption(category.name,current==i,selected) { menu=false; choose(i) }
+                ShelfOption(category.name,current==i,wrapItem(groupStart + i)) { menu=false; choose(i) }
             }
-            if (canFilter) item { Entry("筛选","选择本分类的条件",Icons.Outlined.FilterList) { menu=false; filter=true } }
-            if (site != null && SiteAccounts.eligible(site) && !model.store.flag("private")) {
-                item { Entry("仓库账号授权","统一管理当前仓库的网盘与 B 站复用",Icons.Outlined.VerifiedUser) { menu=false; model.openUnifiedAuth(site) } }
+            if (canFilter) {
+                val pos = cursor++
+                item { Box(wrapItem(pos)) { Entry("筛选","选择本分类的条件",Icons.Outlined.FilterList) { menu=false; filter=true } } }
             }
-            item { Entry("刷新片单","重新加载当前分类",Icons.Outlined.Refresh) { menu=false; history=false; model.load() } }
+            if (hasAuth) {
+                val pos = cursor++
+                item { Box(wrapItem(pos)) { Entry("仓库账号授权","统一管理当前仓库的网盘与 B 站复用",Icons.Outlined.VerifiedUser) { menu=false; model.openUnifiedAuth(site) } } }
+            }
+            val refreshPos = cursor
+            item { Box(wrapItem(refreshPos)) { Entry("刷新片单","重新加载当前分类",Icons.Outlined.Refresh) { menu=false; history=false; model.load() } } }
         }
     }
 }
 
-@Composable private fun ShelfOption(title:String, on:Boolean, request:FocusRequester, pick:()->Unit) {
-    Row(Modifier.fillMaxWidth().then(if(on) Modifier.focusRequester(request) else Modifier)
-        .heightIn(min=54.dp).focusRing().clip(radius).clickable(role=Role.Button,onClick=pick)
-        .padding(horizontal=15.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically) {
+@Composable private fun ShelfOption(title:String, on:Boolean, modifier:Modifier, pick:()->Unit) {
+    Row(Modifier.fillMaxWidth().then(modifier)
+        .heightIn(min=60.dp).focusRing().clip(radius).clickable(role=Role.Button,onClick=pick)
+        .padding(horizontal=15.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
         Text(title,Modifier.weight(1f),style=typography.titleLarge,color=if(on) palette.primary else palette.onSurface)
         if(on) Icon(Icons.Outlined.CheckCircle,"当前片架",tint=palette.primary)
     }

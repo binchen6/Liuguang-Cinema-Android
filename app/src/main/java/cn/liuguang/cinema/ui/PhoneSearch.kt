@@ -87,10 +87,12 @@ import org.json.JSONArray
         SearchTool(model,film,target,origin)
         return
     }
+    val sharedOrigin = "search-results"
+    val sharedKey = SharedArtworkKey(film.identity,sharedOrigin,false)
     FilmSummary(model,film,Modifier.focusRing(radius,Optic.Card).clip(radius)
-        .filmAction(if (target.tool) "选择来源" else "打开详情") {
+        .filmAction(if (target.tool) "选择来源" else "打开详情",sharedKey = if (target.tool) null else sharedKey) {
             if (target.tool) picking=true else model.open(film)
-        },site = origin) {
+        },site = origin,sharedOrigin = sharedOrigin) {
         if (many) {
             Row(Modifier.focusRing(glassPill).clip(glassPill).heightIn(min = 48.dp)
                 .clickable(role = Role.Button,onClickLabel = "查看其他片源") { picking = true }, verticalAlignment = Alignment.CenterVertically) {

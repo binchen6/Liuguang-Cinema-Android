@@ -115,13 +115,18 @@ internal open class JarFirstClassLoader(
             is Class<*> -> return@synchronized cached
             MISS -> throw ClassNotFoundException(name)
         }
-        val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
-        if (fromJar != null) {
-            fromJar.classLoader?.let { addOwnedLoader(it) }
-            resolved[name] = fromJar
-            return@synchronized fromJar
+        val active = enterFlight(name) ?: throw ClassNotFoundException(name)
+        try {
+            val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
+            if (fromJar != null) {
+                fromJar.classLoader?.let { addOwnedLoader(it) }
+                resolved[name] = fromJar
+                return@synchronized fromJar
+            }
+            throw ClassNotFoundException(name)
+        } finally {
+            leaveFlight(active, name)
         }
-        throw ClassNotFoundException(name)
     }
 
     private fun loadJarFallback(name: String): Class<*>? = synchronized(lock) {
@@ -133,14 +138,19 @@ internal open class JarFirstClassLoader(
             resolved[name] = it
             return@synchronized it
         }
-        val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
-        if (fromJar != null) {
-            fromJar.classLoader?.let { addOwnedLoader(it) }
-            resolved[name] = fromJar
-            return@synchronized fromJar
+        val active = enterFlight(name) ?: return@synchronized null
+        try {
+            val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
+            if (fromJar != null) {
+                fromJar.classLoader?.let { addOwnedLoader(it) }
+                resolved[name] = fromJar
+                return@synchronized fromJar
+            }
+            resolved[name] = MISS
+            null
+        } finally {
+            leaveFlight(active, name)
         }
-        resolved[name] = MISS
-        null
     }
 
     internal fun permitsDelegate(child: ClassLoader): Boolean {
@@ -188,6 +198,16 @@ internal open class JarFirstClassLoader(
     private val owned = CopyOnWriteArrayList<ClassLoader>()
     private val delegates = CopyOnWriteArrayList<ClassLoader>()
     private val resolved = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val inFlight = ThreadLocal<MutableSet<String>>()
+
+    private fun enterFlight(name: String): MutableSet<String>? {
+        val set = inFlight.get() ?: HashSet<String>().also { inFlight.set(it) }
+        return if (set.add(name)) set else null
+    }
+    private fun leaveFlight(set: MutableSet<String>, name: String) {
+        set.remove(name)
+        if (set.isEmpty()) inFlight.remove()
+    }
 
     internal fun installJarLookup(value: (String) -> Class<*>?) {
         lookup = value
@@ -206,11 +226,6 @@ internal open class JarFirstClassLoader(
         for (child in delegates) {
             try {
                 return findOwnClass(child, name)
-            } catch (_: ClassNotFoundException) {}
-            catch (_: LinkageError) {}
-            try {
-                val loaded = child.loadClass(name)
-                if (loaded.classLoader === child || owns(loaded)) return loaded
             } catch (_: ClassNotFoundException) {}
             catch (_: LinkageError) {}
         }
@@ -240,13 +255,18 @@ internal open class JarFirstClassLoader(
                 resolved[name] = it
                 return it
             }
-            val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
-            if (fromJar != null) {
-                fromJar.classLoader?.let { addOwnedLoader(it) }
-                resolved[name] = fromJar
-                return fromJar
+            val active = enterFlight(name) ?: return super.loadClass(name, resolve)
+            try {
+                val fromJar = (try { lookup(name) } catch (_: ClassNotFoundException) { null }) ?: findInDelegates(name)
+                if (fromJar != null) {
+                    fromJar.classLoader?.let { addOwnedLoader(it) }
+                    resolved[name] = fromJar
+                    return fromJar
+                }
+                resolved[name] = MISS
+            } finally {
+                leaveFlight(active, name)
             }
-            resolved[name] = MISS
             return super.loadClass(name, resolve)
         }
     }
@@ -379,7 +399,7 @@ internal object DirectoryInitPolicy {
         } catch (_: NoSuchMethodException) { }
         return null
     }
-    private val writable = Regex("""\bwrite?able\s+(?:dex|file|jar|apk|code|library|shared object)\b""", RegexOption.IGNORE_CASE)
+    private val writable = Regex("""\bwrite?able\s+(?:dex|file|jar|apk|code|library|shared object)\b|\bmust\s+be\s+read-only\b|\bmust\s+be\s+(?:a\s+)?readable\s+file\b|\bread-only\s+(?:dex|file|jar|apk|code|library|shared object)\b""", RegexOption.IGNORE_CASE)
     fun isWritableDclFailure(error: Throwable, sdk: Int): Boolean {
         if (sdk < 34) return false
         val types = generateSequence(error) { value ->
@@ -389,7 +409,8 @@ internal object DirectoryInitPolicy {
             if (it !is SecurityException && it !is UnsatisfiedLinkError) return@any false
             val hint = it.message.orEmpty().take(2048).trim()
             hint.equals("writable",true) ||
-                (writable.containsMatchIn(hint) && !hint.contains("not writable",true))
+                (writable.containsMatchIn(hint) && !hint.contains("not writable",true) &&
+                    !hint.contains("read-only file system",true))
         }
     }
 }
@@ -400,6 +421,8 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
     private val app = DirectoryContext(baseContext, isolated)
     val transport = DirectoryTransport()
     fun cookieBridge(network: IReadPublic?) = app.setCookieBridge(network)
+    fun nativeSink(network: IReadPublic?) = app.setNativeSink(network)
+    fun ensureStandardDirs() = app.ensureStandardDirs()
     fun setActiveMapped(mapped: Boolean) = app.setActiveMapped(mapped)
     fun editSettings(edits: DirectoryOptions.Edits?) = app.editSettings(edits)
     fun editNativeCredentials(edits: DirectoryNativeCredentials.Edits?) = app.editNativeCredentials(edits)
@@ -414,8 +437,25 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         return snap
     }
     fun openWindow(ticket: String, bridge: IReadPublic, edits: DirectoryOptions.Edits?,
-                   nativeCreds: DirectoryNativeCredentials.Edits? = null) =
-        if (isolated) null else DirectoryWindow.open(ticket,app,bridge,app.hasCookieBridge(),edits,nativeCreds)
+                   nativeCreds: DirectoryNativeCredentials.Edits? = null,
+                   fileSnapshot: Map<String, String> = emptyMap(), deferred: Boolean = false) =
+        if (isolated) null else DirectoryWindow.open(ticket,app,bridge,app.hasCookieBridge(),edits,nativeCreds,fileSnapshot,deferred)
+
+    @Volatile private var ownActivityInit: Boolean? = null
+
+    /** An archive-owned spider.Init / InitOrigin resolves its Activity synchronously from
+     * resumed lifecycle state instead of our Init facade. A lazy window must exist first. */
+    fun ownsActivityInit(): Boolean {
+        ownActivityInit?.let { return it }
+        val loader = classes ?: return false
+        val found = listOf("com.github.catvod.spider.Init", "com.github.catvod.spider.InitOrigin").any { name ->
+            val type = runCatching { loader.loadClass(name) }.getOrNull() ?: return@any false
+            if (!owns(loader, type)) return@any false
+            runCatching { type.getMethod("getActivity") }.isSuccess
+        }
+        ownActivityInit = found
+        return found
+    }
     private var session: String? = null
     private var archiveDigest: String? = null
     private var storageScope: String? = null
@@ -440,7 +480,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
     // The JAR bootstrap belongs to the session. Individual spider constructors
     // and init() may perform network I/O and are protected by the API's lease.
     @Synchronized private fun loader(archive: ParcelFileDescriptor, request: org.json.JSONObject,
-                                     network: IReadPublic, mapped: Boolean): ClassLoader {
+                                     network: IReadPublic, mapped: Boolean, snapshotFiles: Boolean = false): ClassLoader {
         val token = request.getString("session")
         val digest = request.getString("jar")
         val storage = if (isolated) "" else request.optString("_storage")
@@ -454,14 +494,22 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
             app.setArchiveKey(storage)
             app.restoreSettings(network.readSettings())
             app.restoreNativeCredentials(network.readNativeCredentials())
+            app.ensureStandardDirs()
             app.syncSharedCredentialFiles(mapped)
-            if (!isolated) preInitFileSnapshot.set(app.snapshotTextFiles())
+            if (!isolated && snapshotFiles) preInitFileSnapshot.set(app.snapshotTextFiles())
         }
+        var createdLoader: ClassLoader? = null
         return try {
             initFault = null
             initError = null
             classes(archive).also { created ->
+                createdLoader = created
                 phase = "init"
+                if (!isolated && storage.isNotEmpty()) {
+                    DirectoryTransport.current()?.let { activeScope ->
+                        DirectoryTransport.registerNativeFallback(created, activeScope.base)
+                    }
+                }
                 if (created is JarFirstClassLoader) app.setArchiveLoader(created.bootstrapParent())
                 Thread.currentThread().contextClassLoader = created
                 if (!isolated) network.initializing(true)
@@ -474,6 +522,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                 if (!isolated && initFault in setOf(DirectoryFault.STORAGE, DirectoryFault.NETWORK)) {
                     // Do not permanently cache or hand out a broken loader caused by a transient/recoverable init fault.
                     val pendingError = initError ?: java.io.IOException("Directory initialization failed")
+                    DirectoryTransport.clearNativeFallback(created)
                     releaseImage()
                     app.setArchiveLoader(null)
                     classes = null
@@ -486,6 +535,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                 classes = created
             }
         } catch (failure: Throwable) {
+            DirectoryTransport.clearNativeFallback(createdLoader ?: classes)
             releaseImage()
             app.setArchiveLoader(null)
             classes = null
@@ -497,15 +547,16 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
     }
 
     fun obtain(archive: ParcelFileDescriptor, request: org.json.JSONObject, network: IReadPublic,
-               mapped: Boolean = false): Spider {
+               mapped: Boolean = false, snapshotFiles: Boolean = false): Spider {
         com.github.catvod.Init.init(app)
         phase = "archive"
         val api = request.getString("api")
         val name = DirectoryInitPolicy.className(api)
         val id = api + ":" + request.getString("site")
-        val loader = loader(archive,request,network,mapped)
+        val loader = loader(archive,request,network,mapped,snapshotFiles)
+        if (!isolated && storageScope != null) app.restoreNativeCredentials(network.readNativeCredentials())
         app.syncSharedCredentialFiles(mapped)
-        if (!isolated && preInitFileSnapshot.get() == null) preInitFileSnapshot.set(app.snapshotTextFiles())
+        if (!isolated && snapshotFiles && preInitFileSnapshot.get() == null) preInitFileSnapshot.set(app.snapshotTextFiles())
         if (Thread.currentThread().isInterrupted) throw InterruptedException()
         Thread.currentThread().contextClassLoader = loader
         phase = "query"
@@ -764,6 +815,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         spiders.values.forEach { runCatching { it.close() } }
         spiders.clear()
         active.clear()
+        DirectoryTransport.clearNativeFallback(classes)
         releaseImage()
         conflictingLibraries = emptySet()
         incompatibleLibraries = emptySet()
@@ -781,6 +833,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         storageScope = null
         initFault = null
         initError = null
+        ownActivityInit = null
         phase = "archive"
     }
 
@@ -867,7 +920,11 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                     ?: runCatching { File(baseContext.cacheDir, "catalog-native") }.getOrNull()
                 base?.let { DirectoryLibraries.openRoot(it) }
                 if (base != null && Build.VERSION.SDK_INT >= 29) {
-                    val zipFile = DirectoryLibraries.prepareFile(allNative, base, matched = true)
+                    val cacheKey = "${archiveDigest}:${DirectoryLibraries.canonicalAbi(arch)}:$wide"
+                    val cachedZip = alignedZipCache[cacheKey]?.takeIf { it.isFile && it.length() > 0L }
+                    val zipFile = cachedZip ?: DirectoryLibraries.prepareFile(allNative, base, matched = true)?.also {
+                        alignedZipCache[cacheKey] = it
+                    }
                     if (zipFile != null) {
                         stableLibraries = zipFile
                         val alias = DirectoryLibraries.forSession(zipFile,DirectoryLibraries.imageId())
@@ -983,6 +1040,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
     }
 
     companion object {
+        private val alignedZipCache = java.util.concurrent.ConcurrentHashMap<String, File>()
         private val dexEntryRegex = Regex("classes([0-9]*)\\.dex")
         private val nativeEntryRegex = Regex("(?:lib|jni|jniLibs)/([^/]+)/([^/]+\\.so(?:\\.[0-9]{1,4}){0,3})")
         private val depNameRegex = Regex("(?:com|org|android|okhttp3|okio|kotlin|javax|java)[./][a-zA-Z0-9_./$]{1,116}")
@@ -1031,22 +1089,32 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
             if (value is InvocationTargetException) value.targetException else value.cause
         }.take(8).toList()
         if (cn.liuguang.cinema.BuildConfig.DEBUG) {
-            val cause = types.last()
+            val cause = types.lastOrNull { it.stackTrace.isNotEmpty() } ?: types.last()
+            val security = types.firstOrNull { it is SecurityException }
             val dependency = if (cause is ClassNotFoundException || cause is NoClassDefFoundError)
                 Regex("(?:com|org|android|okhttp3|okio|kotlin|javax|java)[./][a-zA-Z0-9_./$]{1,116}")
                     .find(cause.message.orEmpty())?.value.orEmpty() else ""
             val reason = listOf("Permission denied","No such file","is a directory","Invalid","read-only",
                 "dlopen failed","cannot locate","not found","not accessible","Missing","wrong ELF","failed to connect","not permitted",
-                "Name or service","Unable to resolve","null object reference","is 32-bit","x86").firstOrNull { cause.message.orEmpty().contains(it,true) }.orEmpty()
+                "Name or service","Unable to resolve","null object reference","is 32-bit","x86",
+                "RECEIVER_EXPORTED","RECEIVER_NOT_EXPORTED","registerReceiver").firstOrNull {
+                    cause.message.orEmpty().contains(it,true) || security?.message.orEmpty().contains(it,true)
+                }.orEmpty()
             val kind = cause.javaClass.simpleName.takeIf { it.matches(Regex("[A-Za-z]{1,72}")) }.orEmpty()
-            val frame = cause.stackTrace.filter { !it.className.startsWith("java.lang.reflect.") && !it.className.contains("BaseDexClassLoader") }
+            val secTag = if (security != null && security !== cause) " sec=${security.javaClass.simpleName}" else ""
+            val frameSource = if (security != null && security.stackTrace.isNotEmpty()) security else cause
+            val frame = frameSource.stackTrace.filter { !it.className.startsWith("java.lang.reflect.") && !it.className.contains("BaseDexClassLoader") }
                 .take(5).joinToString(" ") { (it.className.substringAfterLast('.') + "." + it.methodName).filter { c -> c.isLetterOrDigit() || c == '.' }.take(48) }
-            android.util.Log.d("DirectoryQA","$phase $kind dep=$dependency $reason $frame")
+            android.util.Log.d("DirectoryQA","$phase $kind$secTag dep=$dependency $reason $frame")
         }
         return when {
             types.any { it is DirectoryTransport.Expired || it is DirectoryTransport.ExpiredCall } -> DirectoryFault.TRANSPORT
             types.any { it is UnsatisfiedLinkError } -> DirectoryLibraries.failure(
                 types.filterIsInstance<UnsatisfiedLinkError>().last(),conflictingLibraries,incompatibleLibraries,malformedLibraries)
+            types.any { it is DirectoryWindowException || it is android.view.WindowManager.BadTokenException ||
+                it.javaClass.name.startsWith("android.view.WindowManager") } -> DirectoryFault.WINDOW
+            types.any { it is SecurityException && it.message.orEmpty().let { m ->
+                m.contains("window", true) || m.contains("token", true) } } -> DirectoryFault.WINDOW
             types.any { it is SecurityException || it is java.nio.file.AccessDeniedException } -> DirectoryFault.PERMISSION
             phase == "class" && error is ClassNotFoundException -> DirectoryFault.MISSING
             phase == "query" && types.any { it is ClassNotFoundException || it is NoClassDefFoundError } &&
@@ -1092,5 +1160,8 @@ internal enum class DirectoryFault(val text: String) {
     NETWORK("站点未返回数据，请检查网络或更换站点"),
     INIT("目录组件初始化失败，请核对版本或切换站点"),
     PARAMETER("站点初始化参数不可用，请刷新仓库"),
-    QUERY("站点目录读取失败，请重试或更换站点")
+    QUERY("站点目录读取失败，请重试或更换站点"),
+    WINDOW("站点原生窗口未能打开或已关闭，请保持应用在前台后重试")
 }
+
+internal class DirectoryWindowException(message: String) : IllegalStateException(message)

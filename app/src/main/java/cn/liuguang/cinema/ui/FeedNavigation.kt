@@ -218,7 +218,7 @@ internal class FeedScroll(
     var held by remember(feed,replacing) { mutableStateOf(false) }
     val canPage = active && next != null && !loading && replacing == null
     SideEffect { feed.paging = canPage }
-    LaunchedEffect(feed) {
+    if (next != null) LaunchedEffect(feed, next) {
         // Bound an unused gesture to the current scroll, including its fling.
         // A later programmatic reveal must never spend an old key or touch.
         snapshotFlow { feed.forward }.collectLatest { armed ->

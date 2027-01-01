@@ -14,6 +14,13 @@ import java.nio.file.Files;
 /** Bounded file helpers rooted in the isolated process's private directories. */
 public final class Path {
     private static final long MAX = 8L * 1024 * 1024;
+    private static final long DOWNLOAD_MAX = 64L * 1024 * 1024;
+    private static final ThreadLocal<Boolean> ALL_FILES_ALLOWED = new ThreadLocal<>();
+    public static void setAllFilesAllowed(boolean allowed) {
+        if (allowed) ALL_FILES_ALLOWED.set(Boolean.TRUE);
+        else ALL_FILES_ALLOWED.remove();
+    }
+    public static boolean isAllFilesAllowed() { return Boolean.TRUE.equals(ALL_FILES_ALLOWED.get()); }
     private static final java.util.Map<Object, java.util.Map<String, String>> VIRTUAL_SCOPES =
         java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private static final ThreadLocal<java.util.Map<String, String>> VIRTUAL_THREAD_LOCAL = new ThreadLocal<>();
@@ -82,6 +89,9 @@ public final class Path {
         if (fileName == null || fileName.isEmpty()) return null;
         switch (fileName) {
             case "quark.txt":
+            case "quark.cookie":
+            case "qk.cookie":
+            case ".quark":
             case "quark_cookie.txt":
             case "quarkcookie.txt":
             case "quark_ck.txt":
@@ -89,10 +99,13 @@ public final class Path {
             case "pan_quark.txt":
             case "quark_pan_cookie.txt":
             case "quark_token.txt":
+            case "quark_token":
             case "qk_cookie.txt":
             case "cookie_quark.txt":
                 return "quark_cookie";
             case "uc.txt":
+            case "uc.cookie":
+            case ".uc":
             case "uc_cookie.txt":
             case "uccookie.txt":
             case "uc_ck.txt":
@@ -101,10 +114,15 @@ public final class Path {
             case "pan_uc.txt":
             case "uc_token.txt":
             case "uc_token":
+            case "uctvtoken":
+            case "uctvtoken.txt":
             case "uc_pan_cookie.txt":
             case "cookie_uc.txt":
                 return "uc_cookie";
             case "baidu.txt":
+            case "baidu.cookie":
+            case "bd.cookie":
+            case ".baidu":
             case "baidu_cookie.txt":
             case "baiducookie.txt":
             case "baidu_ck.txt":
@@ -119,10 +137,12 @@ public final class Path {
             case "baidu_bduss.txt":
                 return "baidu_bduss";
             case "bili.txt":
+            case "bili.cookie":
             case "bili_cookie.txt":
             case "bili_ck.txt":
             case "bili_cookie":
             case "bilibili.txt":
+            case "bilibili.cookie":
             case "bilibili_cookie.txt":
             case "bilicookie.txt":
             case ".bilibili_cookie":
@@ -132,6 +152,15 @@ public final class Path {
             case "ali_access_token.txt":
             case "alipan_access_token.txt":
             case "aliyun_access_token.txt":
+            case "ali.cookie":
+            case "aliyun.cookie":
+            case "alipan.cookie":
+            case "ali_tk.txt":
+            case "ali_tk":
+            case "aliyun.txt":
+            case "ali.txt":
+            case ".ali":
+            case ".aliyun":
                 return "ali_access_token";
             default:
                 return null;
@@ -255,12 +284,16 @@ public final class Path {
         if (file == null) return new byte[0];
         String path = file.getAbsolutePath();
         String bridged = matchBridge(path);
-        if (bridged != null) return bridged.getBytes(StandardCharsets.UTF_8);
+        if (bridged != null) {
+            return bridged.getBytes(StandardCharsets.UTF_8);
+        }
         File target = file.isFile() ? file : redirectExternalTv(path);
         if (target.isFile() && target.length() <= MAX) {
             try {
                 byte[] bytes = Files.readAllBytes(target.toPath());
-                if (bytes.length > 0) return bytes;
+                if (bytes.length > 0) {
+                    return bytes;
+                }
             } catch (IOException ignored) {}
         }
         String seeded = matchVirtual(path);
@@ -340,24 +373,44 @@ public final class Path {
         }
         return path;
     }
+    private static boolean isExternalPublicPath(String path) {
+        return path != null && (path.regionMatches(true, 0, "/sdcard/", 0, 8) ||
+            path.regionMatches(true, 0, "/storage/emulated/0/", 0, 20));
+    }
     public static boolean exists(String path) {
         if (path == null) return false;
-        if (matchBridge(path) != null) return true;
+        String bridged = matchBridge(path);
+        if (bridged != null) {
+            return true;
+        }
         String resolved = localPath(path);
-        if (resolved != null && (new File(resolved).exists() || redirectExternalTv(resolved).exists())) return true;
-        return matchVirtual(path) != null;
+        boolean found = resolved != null && (redirectExternalTv(resolved).exists() ||
+            (canReadPublicExternal(resolved) && new File(resolved).exists()) ||
+            (new File(resolved).exists() && !isExternalPublicPath(resolved))) || matchVirtual(path) != null;
+        return found;
     }
     public static String read(File file) {
         return file == null ? "" : read(file.getAbsolutePath());
     }
     public static String read(String path) {
         String bridged = matchBridge(path);
-        if (bridged != null) return bridged;
+        if (bridged != null) {
+            return bridged;
+        }
         try {
             String resolved = localPath(path);
-            File file = new File(resolved);
-            if (!file.isFile()) file = redirectExternalTv(resolved);
-            if (!file.isFile() && resolved != null) {
+            File file = redirectExternalTv(resolved);
+            if ((file == null || !file.isFile()) && resolved != null && canReadPublicExternal(resolved)) {
+                File pub = new File(resolved);
+                if (pub.isFile()) file = pub;
+            }
+            if ((file == null || !file.isFile()) && resolved != null) {
+                File direct = new File(resolved);
+                if (direct.isFile() && !isExternalPublicPath(resolved)) {
+                    file = direct;
+                }
+            }
+            if ((file == null || !file.isFile()) && resolved != null) {
                 String name = new File(resolved).getName();
                 if (!name.isEmpty() && name.indexOf('/') < 0 && name.indexOf('\\') < 0) {
                     File tvFallback = new File(new File(base("files"), "TV"), name);
@@ -368,9 +421,11 @@ public final class Path {
                     }
                 }
             }
-            if (file.isFile() && file.length() <= MAX) {
+            if (file != null && file.isFile() && file.length() <= MAX) {
                 String disk = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-                if (!disk.trim().isEmpty()) return disk;
+                if (!disk.trim().isEmpty()) {
+                    return disk;
+                }
             }
         } catch (Exception ignored) { /* fall through to virtual */ }
         String seeded = matchVirtual(path);
@@ -431,10 +486,22 @@ public final class Path {
         if (name.length() > 120) name = name.substring(0, 120);
         return download(url.trim(), new File(jar(), name));
     }
+    private static boolean canReadPublicExternal(String path) {
+        if (!isAllFilesAllowed() || path == null || CREDENTIAL_BRIDGE.get() != null) return false;
+        String lower = path.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        return (lower.startsWith("/sdcard/tvbox/") || lower.startsWith("/storage/emulated/0/tvbox/") ||
+                lower.startsWith("/sdcard/tv/") || lower.startsWith("/storage/emulated/0/tv/")) &&
+                !lower.contains("..") && lower.indexOf('\0') < 0;
+    }
+    private static boolean isCodeArchive(String name) {
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".so") || lower.endsWith(".jar") || lower.endsWith(".dex") ||
+            lower.matches(".*\\.so(?:\\.[0-9]{1,4}){1,3}");
+    }
     public static File download(String url, File file) {
         if (url == null || url.trim().isEmpty() || file == null) return null;
         try {
-            File target = file;
+            File target = redirectExternalTv(file.getAbsolutePath());
             if (target.isDirectory()) {
                 String name = Util.getFileName(url.trim());
                 if (name.isEmpty()) name = "download-" + Integer.toHexString(url.hashCode());
@@ -449,7 +516,8 @@ public final class Path {
                 .url(url.trim())
                 .header("User-Agent", Util.CHROME)
                 .build();
-            try (okhttp3.Response response = com.github.catvod.net.OkHttp.client().newCall(req).execute()) {
+            okhttp3.OkHttpClient client = cn.liuguang.cinema.catalog.DirectoryTransport.downloadClient();
+            try (okhttp3.Response response = client.newCall(req).execute()) {
                 if (!response.isSuccessful() || response.body() == null) return null;
                 File temp = new File(target.getParentFile(), target.getName() + ".part");
                 long total = 0;
@@ -458,12 +526,27 @@ public final class Path {
                     int read;
                     while ((read = input.read(buffer)) >= 0) {
                         total += read;
-                        if (total > MAX) { temp.delete(); return null; }
+                        if (total > DOWNLOAD_MAX) { temp.delete(); return null; }
                         output.write(buffer, 0, read);
                     }
                 }
-                if (target.exists()) target.delete();
-                if (!temp.renameTo(target)) { temp.delete(); return null; }
+                if (total == 0L) { temp.delete(); return null; }
+                if (target.exists()) {
+                    try { target.setWritable(true, true); } catch (Throwable ignored) {}
+                    target.delete();
+                }
+                if (!temp.renameTo(target)) {
+                    try {
+                        Files.copy(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        temp.delete();
+                    } catch (IOException ignored) {
+                        temp.delete();
+                        return null;
+                    }
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 34 && isCodeArchive(target.getName())) {
+                    try { target.setReadOnly(); } catch (Throwable ignored) {}
+                }
                 return target;
             }
         } catch (Exception ignored) { return null; }

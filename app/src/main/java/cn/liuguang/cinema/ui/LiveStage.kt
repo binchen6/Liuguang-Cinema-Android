@@ -29,8 +29,8 @@ import coil3.compose.SubcomposeAsyncImage
     FeedColumn(Modifier.fillMaxSize(),inside=Modifier.padding(bottom=20.dp),enabled=model.screen == Screen.Live,
         verticalArrangement=Arrangement.spacedBy(18.dp)) {
         Box(Modifier.fillMaxWidth().heightIn(min = if(tall) 328.dp else 225.dp).clip(largeRadius).background(ink)) {
-            val backdrop = rememberPageLayer(true)
-            Backdrop("television",Modifier.matchParentSize().pageLayer(backdrop),Alignment.CenterEnd)
+            val backdrop: PageLayer? = null
+            Backdrop("television",Modifier.matchParentSize(),Alignment.CenterEnd)
             Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
                 0f to ink.copy(.94f),.46f to ink.copy(.69f),.94f to Color.Transparent)))
             Column(Modifier.align(Alignment.CenterStart).padding(if(tall) 32.dp else 22.dp),

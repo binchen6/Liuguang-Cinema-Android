@@ -138,6 +138,7 @@ class DriveDirectPlaybackTest {
         val url = "https://d.baidupcs.com/media/video.mp4"
         val doc = """{"errno":0,"list":[{"fs_id":123,"dlink":"$url"}]}"""
         val item = file.copy(id="123")
+        assertEquals(base,play(direct(Provider.BAIDU,"""{"errno":0,"info":[{"fs_id":123,"dlink":"$url"}]}""",item)).authorize().header("Cookie"))
         assertEquals(base,play(direct(Provider.BAIDU,doc,item)).authorize().header("Cookie"))
         for (bad in listOf(doc.replace("123","124"),doc.replace("0,","-1,"),
             doc.replace("}]","},{}]"),doc.replace("123,","123,\"needPay\":true,")))

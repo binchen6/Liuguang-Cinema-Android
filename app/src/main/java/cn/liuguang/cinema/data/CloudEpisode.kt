@@ -12,11 +12,14 @@ internal class ShareRequest(
     val useSite: (() -> Unit)? = null
 )
 
-/** A locally selected official-file preference applies to the next episode too.
- * An existing account alone should not replace a site's route or proxy. */
+/** A locally selected repository-level official-file preference applies to the next episode too.
+ * An existing account alone should not replace a repository's route or proxy. */
 internal fun Catalog.linkedCloud(store: Vault, site: Site, request: Playback) =
-    if (!hostFilesFirst(site)) null else CloudEpisode.linked(site,request,authorized(site),store.flag("private")) { type ->
-        siteAccounts.status(site,LoginSite.of(type)) == SiteAccess.NATIVE && CloudCredentials.saved(store,type)
+    if (!hostFilesFirst(site)) null else CloudEpisode.linked(
+        site, request, authorized(site), store.flag("private"), allowUc = true
+    ) { type ->
+        siteAccounts.status(site, LoginSite.of(type)) in setOf(SiteAccess.SHARED, SiteAccess.LINKED, SiteAccess.NATIVE) &&
+            CloudCredentials.saved(store, type)
     }
 
 /** True means that this selection must reach the active component first.
@@ -25,7 +28,7 @@ internal fun Catalog.componentFirst(site: Site?, address: String, force: Boolean
     if (site == null || site.fromPeer || !site.requiresDirectory) return false
     if (force || !hostFilesFirst(site)) return true
     val provider = CloudShare.parse(address)?.provider ?: return false
-    return provider == Provider.UC || siteAccounts.status(site,LoginSite.of(provider)) != SiteAccess.NATIVE
+    return siteAccounts.status(site, LoginSite.of(provider)) == SiteAccess.DETACHED
 }
 
 /** Keep the catalog's title, queue, selection and clock. A private playback
@@ -148,15 +151,15 @@ internal class CloudEpisode private constructor(
         /** A fully identified native share can open before the component's
          * slow play call. Require both catalog permission and local sign-in. */
         fun linked(site: Site, request: Playback, authorized: Boolean, privateMode: Boolean,
-                   saved: (Provider) -> Boolean): CloudEpisode? {
+                   allowUc: Boolean = false, saved: (Provider) -> Boolean): CloudEpisode? {
             if (!authorized || privateMode || site.fromPeer || !site.requiresDirectory || request.film.site != site.hash ||
                 request.live || request.cacheId.isNotBlank() || request.cast != null || request.stream.isNotEmpty()) return null
             val type = lineService(request.currentLine.name)
-            if (type == LoginSite.BILI || type == LoginSite.UC) return null
+            if (type == LoginSite.BILI || (!allowUc && type == LoginSite.UC)) return null
             val episode = parse(request.episode.url,type?.provider) ?: return null
             // UC repositories can negotiate their own player or present more
-            // than one choice. Never preempt that flow, even on an unlabelled line.
-            return episode.takeIf { it.link.provider != Provider.UC && saved(it.link.provider) }
+            // than one choice. Never preempt that flow when allowUc is false.
+            return episode.takeIf { (allowUc || it.link.provider != Provider.UC) && saved(it.link.provider) }
         }
 
         fun parse(raw: String, hint: Provider?): CloudEpisode? {

@@ -28,7 +28,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +38,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -70,7 +73,11 @@ data class Layout(val width: Dp, val height: Dp, val mode: LayoutMode, val reduc
     val safeTv get() = if (tv && rail) (width * .045f).coerceIn(24.dp,64.dp) else 0.dp
     val edge get() = when { small -> 12.dp; tv && rail -> 16.dp; wide -> 24.dp; rail -> 20.dp; else -> 16.dp }
     val gap get() = if (wide) 16.dp else if (small) 8.dp else 12.dp
-    val minPoster get() = when (size) { "小" -> 104.dp; "大" -> 177.dp; else -> if (tv) 148.dp else 133.dp }
+    val minPoster get() = when (size) {
+        "小" -> if (tv) 136.dp else 104.dp
+        "大" -> if (tv) 210.dp else 177.dp
+        else -> if (tv) 182.dp else 133.dp
+    }
     fun columns(space: Dp, horizontal: Boolean = false) = ((space + gap) / ((if (horizontal) minPoster * 1.75f else minPoster) + gap)).toInt().coerceIn(1, 12)
 }
 
@@ -130,21 +137,30 @@ val controlRadius = RoundedCornerShape(12.dp)
     return LayoutMode.television(systemMode,television,noTouch,config.navigation == Configuration.NAVIGATION_DPAD)
 }
 
+internal const val TV_DEFAULT_FONT_BOOST = 1.18f
+
 @Composable
 fun CinemaTheme(model: CinemaModel, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val system = isSystemInDarkTheme()
+    val loaded by produceState(SceneAssets.peekTokens(), context) { value = SceneAssets.tokens(context) }
+    val tokens = loaded
+    if (tokens == null) {
+        Box(Modifier.fillMaxSize().background(if (system) Color(0xff0e141f) else Color(0xfff4f5f7)))
+        return
+    }
     val theme = cn.liuguang.cinema.data.Appearance.resolve(
         model.appearance,model.systemLight,model.systemDark,system)
-    val tokens = remember { context.assets.open("tokens.json").bufferedReader().use { JSONObject(it.readText()) } }
     val source = tokens.getJSONObject("themes").getJSONObject(theme)
-    val sunlight = remember(theme) { Daylight(source,theme) }
+    val sunlight = remember(theme, source) { Daylight.forTheme(source, theme) }
     val optics = remember { GlassTokens(tokens.getJSONObject("optics")) }
     val economy = rememberEconomyMode()
     val color = source.getJSONObject("colors")
     fun c(key: String) = Color(color.getString(key).toColorInt())
     val dark = theme in setOf("classicDark", "summerNight")
-    val highContrast = runCatching { Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1 }.getOrDefault(false)
+    val highContrast = remember(context) {
+        runCatching { Settings.Secure.getInt(context.contentResolver, "high_text_contrast_enabled", 0) == 1 }.getOrDefault(false)
+    }
     val colors = remember(theme,highContrast) {
         (if (dark) darkColorScheme() else lightColorScheme()).copy(
             primary = c("AccentFill"), onPrimary = c("AccentInk"), secondary = c("Link"), onSecondary = c("AppBackground"),
@@ -161,15 +177,18 @@ fun CinemaTheme(model: CinemaModel, content: @Composable () -> Unit) {
     val television = systemTelevision()
     val tv = model.layoutMode == LayoutMode.Tv || model.layoutMode == LayoutMode.Auto && television
     val density = LocalDensity.current
-    val font = remember(model.textScale, density) { Density(density.density, density.fontScale * model.textScale) }
-    val systemReduce = runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
+    val effectiveTextScale = if (tv) model.textScale * TV_DEFAULT_FONT_BOOST else model.textScale
+    val font = remember(effectiveTextScale, density) { Density(density.density, density.fontScale * effectiveTextScale) }
+    val systemReduce = remember(context) {
+        runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
+    }
     val fonts = rememberSceneFonts(model)
     val isPlayer = model.showing(cn.liuguang.cinema.Screen.Player)
     val styles = remember(tv,fonts,isPlayer) {
         fun style(n: Int, h: Int, weight: FontWeight = FontWeight.Normal) = TextStyle(
             fontFamily = fonts.family(when { isPlayer -> "player"; n >= 20 -> "title"; else -> "body" }),
-            fontSize = (n + if (tv) 2 else 0).sp,
-            lineHeight = (h + if (tv) 2 else 0).sp, fontWeight = weight, letterSpacing = 0.sp)
+            fontSize = (n + if (tv) 4 else 0).sp,
+            lineHeight = (h + if (tv) 5 else 0).sp, fontWeight = weight, letterSpacing = 0.sp)
         Typography(displayLarge = style(48,56), displayMedium = style(40,48),displaySmall = style(34,42),
             headlineLarge = style(30,40,FontWeight.Bold), headlineMedium = style(26,34,FontWeight.Bold),
             headlineSmall = style(22,30,FontWeight.Bold), titleSmall = style(15,22,FontWeight.Medium), labelSmall = style(12,18),
@@ -179,7 +198,9 @@ fun CinemaTheme(model: CinemaModel, content: @Composable () -> Unit) {
     }
     val interactive = rememberInteractiveFrames(!tv && !economy,isPlayer)
     MaterialTheme(colorScheme = colors, typography = styles) {
-        BoxWithConstraints(Modifier.fillMaxSize().interactiveFrames(interactive && !isPlayer).background(gradient)) {
+        // DaylightCanvas already paints the opaque canvas gradient from one baked texture.
+        BoxWithConstraints(Modifier.fillMaxSize().interactiveFrames(interactive && !isPlayer)
+            .then(if (highContrast) Modifier.background(gradient) else Modifier)) {
             val mode = model.layoutMode.resolve(maxWidth.value,maxHeight.value,television,font.fontScale)
             val layout = Layout(maxWidth, maxHeight, mode, model.reduced || systemReduce, model.zoom)
             val foldOptics = rememberFoldOptics(layout.tv)
@@ -210,47 +231,34 @@ internal fun Modifier.focusRing(shape: androidx.compose.ui.graphics.Shape = radi
     // Read the input mode consistently. A conditional CompositionLocal read
     // here can detach and restore the focus modifier on every keyboard frame.
     val touch = LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Touch
-    val focused = ownsFocus && (layout.tv || !touch)
+    val focusDrawn = layout.tv || !touch
+    val focused = ownsFocus && focusDrawn
     val kind = if (LocalCinema.current) Optic.Cinema else profile
-    // Keyboard focus needs an outline everywhere. Allocate a zoom animation
-    // only on TV, and never let it change the coordinates of a continuous control.
-    val zoom = if (layout.tv && !layout.reduce && !stationary) {
-        val scale = animateFloatAsState(
-            if (!focused) 1f else if (profile == Optic.Card) 1.045f else 1.032f,
-            androidx.compose.animation.core.spring(dampingRatio=.78f,stiffness=560f),label="焦点")
-        Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-    } else Modifier
     val outerColor = when {
         kind == Optic.Cinema -> pearl
         layout.tv -> if (day.light) palette.primary else day.brightTrack
         else -> palette.secondary
     }
-    val tvGlow = if (layout.tv) {
-        val halo by animateFloatAsState(
-            if (focused) 1f else 0f,
-            tween(if (layout.reduce) 0 else 160, easing = glide),
-            label = "电视焦点光晕"
-        )
-        if (halo > 0.01f) {
-            Modifier.zIndex(if (focused) 2f else 1f)
-                .drawBehind {
-                    val outline = shape.createOutline(size, layoutDirection, this)
-                    drawOutline(outline, outerColor.copy(alpha = (if (day.light) 0.28f else 0.40f) * halo),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = (7.dp * halo + 2.dp).toPx()))
-                    drawOutline(outline, Color.Black.copy(alpha = 0.42f * halo),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.2.dp.toPx()))
-                    drawOutline(outline, outerColor.copy(alpha = halo),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
-                }
-        } else Modifier
-    } else if (focused) {
-        Modifier.border(2.dp, outerColor, shape)
-    } else Modifier
-    val ring = this.onFocusChanged { ownsFocus = it.hasFocus }
+    val focusAlpha = if (layout.tv) animateFloatAsState(
+        if (focused) 1f else 0f,
+        tween(if (layout.reduce) 0 else 90, easing = glide), label = "电视焦点"
+    ).value else 0f
+    val tvRing = if (layout.tv) Modifier.drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val outer = Stroke(5.5.dp.toPx())
+        val inner = Stroke(2.5.dp.toPx())
+        onDrawWithContent {
+            drawContent()
+            if (focusAlpha > .002f) {
+                drawOutline(outline, Color.Black.copy(alpha = .42f * focusAlpha), style = outer)
+                drawOutline(outline, outerColor.copy(alpha = outerColor.alpha * focusAlpha), style = inner)
+            }
+        }
+    } else if (focused) Modifier.border(2.dp, outerColor, shape) else Modifier
+    val ring = this.onFocusChanged { if (focusDrawn || ownsFocus) ownsFocus = it.hasFocus }
         .then(if (focused && layout.tv) Modifier.zIndex(2f) else Modifier)
-        .then(zoom)
-        .then(tvGlow)
-    return if (stationary || profile == Optic.Rail) ring else ring.opticalTouch(shape,kind,focused)
+        .then(tvRing)
+    return if (stationary || profile == Optic.Rail || layout.tv) ring else ring.opticalTouch(shape,kind,focused)
 }
 
 @Composable
@@ -258,7 +266,12 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     Row(Modifier.fillMaxWidth().headerSurface(feather = 10.dp, divider = true)
         .padding(horizontal = LocalLayout.current.edge, vertical = 8.dp).heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (onBack != null) Tool(Icons.AutoMirrored.Outlined.ArrowBack, "返回", onBack)
+        if (onBack != null) Tool(
+            Icons.AutoMirrored.Outlined.ArrowBack,
+            "返回",
+            if (LocalLayout.current.tv) Modifier.focusProperties { canFocus = false } else Modifier,
+            onBack
+        )
         else if (title == "流光影院") Image(painterResource(R.drawable.app_icon), null, Modifier.size(38.dp))
         Text(title, Modifier.weight(1f), style = typography.headlineMedium, overflow = TextOverflow.Ellipsis, maxLines = 1)
         actions()
@@ -347,13 +360,30 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     }
 }
 @Composable fun Tags(labels: List<String>, index: Int, onClick: (Int) -> Unit) =
-    Tags(labels,index,Modifier,onClick)
+    Tags(labels,index,Modifier,true,onClick)
 
-@Composable internal fun Tags(labels: List<String>, index: Int, modifier: Modifier, onClick: (Int) -> Unit) {
+@Composable internal fun Tags(labels: List<String>, index: Int, modifier: Modifier, onClick: (Int) -> Unit) =
+    Tags(labels,index,modifier,true,onClick)
+
+@Composable internal fun Tags(labels: List<String>, index: Int, modifier: Modifier, autoSelectOnTv: Boolean, onClick: (Int) -> Unit) {
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    val layout = LocalLayout.current
+    val scope = rememberCoroutineScope()
+    val requesters = remember(labels.size) { List(labels.size) { FocusRequester() }.mapIndexed { i, r -> i to r }.toMap() }
     LaunchedEffect(index) { if (index >= 0 && index < labels.size && state.layoutInfo.visibleItemsInfo.none { it.index == index }) state.scrollToItem(index) }
     LazyRow(modifier.fillMaxWidth(), state = state, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(labels.size) { i -> Tag(labels[i], i == index) { onClick(i) } }
+        items(labels.size) { i ->
+            val mod = if (layout.tv) {
+                Modifier.focusRequester(requesters.getValue(i))
+                    .tvFocusSelect(enabled = autoSelectOnTv && i != index, selected = i == index) { onClick(i) }
+                    .tvWrapKeys(i, labels.size, horizontal = true) { target ->
+                        // Move focus only; tvFocusSelect owns a single settled selection
+                        // and manual-confirm tags must never select on wrap.
+                        scope.tvFocusLazyIndex(state, target, requesters, null)
+                    }
+            } else Modifier
+            Box(mod) { Tag(labels[i], i == index) { onClick(i) } }
+        }
     }
 }
 @Composable fun Scene(name: String, modifier: Modifier = Modifier) {
@@ -590,7 +620,7 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
                 action()
                 closing = false
             } else scope.launch {
-                try { enter.animateTo(0f, tween(170, easing = returnEase)) } finally { action() }
+                try { enter.animateTo(0f, overlayAnimation(false, layout.tv, false)) } finally { action() }
                 if (isActive) {
                     closing = false
                     enter.snapTo(1f)
@@ -598,7 +628,9 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
             }
         }
     }
-    LaunchedEffect(Unit) { if (!reduce) enter.animateTo(1f, tween(220, easing = pageEase)) }
+    LaunchedEffect(Unit) {
+        if (!reduce) enter.animateTo(1f, overlayAnimation(false, layout.tv, true))
+    }
     if (layout.tv) TvInitialFocus(initial)
     androidx.compose.ui.window.Dialog(
         onDismissRequest = { finish(dismiss) },
@@ -609,13 +641,7 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
                 .padding(horizontal = 24.dp, vertical = 18.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .graphicsLayer {
-                    val v = enter.value
-                    alpha = v
-                    val s = .94f + .06f * v
-                    scaleX = s; scaleY = s
-                    translationY = (1f - v) * 12.dp.toPx()
-                }
+                .overlayMotion(enter.asState())
                 .clip(largeRadius)
                 .glass(largeRadius, Optic.Standard)
                 .padding(20.dp),

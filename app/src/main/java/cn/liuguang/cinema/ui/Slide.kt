@@ -9,20 +9,33 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.*
 
-/** Cubic Hermite travel in screen units. Carry a fling's velocity into a
- * retarget, limit any single long frame and arrive with zero velocity. */
+/** Damped spring travel in screen units. Carry a fling's velocity into a
+ * retarget and integrate through long frames instead of jumping to the target. */
 internal class StripTravel(private val distance: Float, incoming: Float, tv: Boolean) {
-    private val millis = ((if (tv) 182f else 251f)*sqrt(distance)).coerceIn(82f,251f)
-    private val slope = when {
-        incoming == 0f -> 1.46f
-        incoming < 0f -> .88f
-        else -> (incoming*millis/(1000*distance.coerceAtLeast(.0001f))).coerceIn(.55f,2.15f)
+    private val stiffness = if (tv) 360f else 290f
+    private val damping = 2f * sqrt(stiffness) * 1.08f
+    private var speed = incoming.coerceIn(-8f,8f)
+
+    fun advance(progress: Float, elapsedMs: Float, durationScale: Float): Float {
+        if (durationScale <= 0f || !durationScale.isFinite()) return 1f
+        var remaining = elapsedMs.coerceIn(0f,64f) / (1000f * durationScale)
+        var current = progress.coerceIn(0f,1f)
+        while (remaining > 0f && current < 1f) {
+            val dt = remaining.coerceAtMost(.008f)
+            val acceleration = stiffness * (1f-current) - damping * speed
+            speed += acceleration * dt
+            current = (current + speed * dt).coerceIn(0f,1f)
+            remaining -= dt
+        }
+        if (current >= .9995f && abs(speed) < .02f) {
+            speed = 0f
+            return 1f
+        }
+        return current
     }
-    fun advance(progress: Float, elapsedMs: Float, durationScale: Float): Float =
-        if (durationScale <= 0f || !durationScale.isFinite() || elapsedMs >= 220f) 1f
-        else (progress + elapsedMs.coerceIn(0f,32f)/(millis*durationScale)).coerceIn(0f,1f)
-    fun position(t: Float) = (t*t*(3-2*t)+slope*t*(1-t)*(1-t)).coerceIn(0f,1f)
-    fun velocity(t: Float) = (1-t)*(6*t+slope*(1-3*t))*1000f*distance/millis
+
+    fun position(t: Float) = t.coerceIn(0f,1f)
+    fun velocity(t: Float) = if (t >= 1f) 0f else speed * distance
 }
 
 /** The part of a page that is actually on screen, as fractions of the viewport. */
