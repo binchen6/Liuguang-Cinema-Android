@@ -16,7 +16,9 @@ import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -205,19 +207,42 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
     val tvFocus = remember(theatre) { if(theatre) TvFocus() else null }
     val dock = atRoot && !theatre && !player
     val menus = remember(model) { MenuNavigation { model.screen } }
-    val sharedRoute = remember(model) { SharedRoute() }
-    LaunchedEffect(model.screen,model.detail?.film?.identity) {
-        if (model.screen != Screen.Detail) {
-            sharedRoute.open = false
-            delay(700)
-            if (model.screen != Screen.Detail) sharedRoute.active = null
-        } else if (sharedRoute.active?.identity != model.detail?.film?.identity) {
-            sharedRoute.open = false
-        }
-    }
     val path = model.stack.toList()
     val root = path.first()
     val sharedEnabled = !layout.tv && !reduced
+    val journey = remember(model) { CoverJourney() }
+    val flight = remember { Animatable(0f) }
+    val flightState = remember(flight) { flight.asState() }
+    SideEffect { journey.stackDepth = path.size }
+    val anchor = if (sharedEnabled) journey.top else null
+    val closing = anchor != null && path.size <= anchor.fromDepth
+    // One clock owns the cover in both directions, so the return is the arrival played back.
+    LaunchedEffect(anchor, closing) {
+        if (anchor == null) return@LaunchedEffect
+        if (closing) {
+            if (anchor.origin() == null || anchor.detail() == null) { journey.trim(path.size); return@LaunchedEffect }
+            journey.flying = true
+            val landed = try { flight.animateTo(0f, coverFlight); true }
+                catch (cancel: CancellationException) { if (!isActive) throw cancel; false }
+            if (!landed) return@LaunchedEffect
+            journey.flying = false
+            flight.snapTo(0f)
+            journey.trim(path.size)
+            return@LaunchedEffect
+        }
+        if (!journey.opening) return@LaunchedEffect
+        if (!anchor.ready) {
+            val found = withTimeoutOrNull(700L) { while (!anchor.ready) delay(8L) } != null
+            if (!found) { journey.opening = false; return@LaunchedEffect }
+        }
+        delay(coverDetachMs)
+        journey.opening = false
+        flight.snapTo(0f)
+        journey.flying = true
+        val landed = try { flight.animateTo(1f, coverFlight); true }
+            catch (cancel: CancellationException) { if (!isActive) throw cancel; false }
+        if (landed) journey.flying = false
+    }
     val destination = remember(path,reduced) {
         Destination(path.last().takeUnless { path.size == 1 },path.size,menus.resolve(path,reduced))
     }
@@ -315,7 +340,7 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
             throw cancel
         }
     }
-    val keepRoot = LocalInteractiveFrames.current && !layout.rail && path.size == 2 && !player
+    val keepRoot = (LocalInteractiveFrames.current || anchor != null) && !layout.rail && path.size == 2 && !player
     val showRoot = atRoot || navigation.currentState.depth == 1 || navigation.targetState.depth == 1
     val dockRetained = !theatre && (keepRoot || showRoot)
     // No live page-layer capture or dock blur sampling: the dock uses its static glass material.
@@ -413,19 +438,22 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
         }) {
             Column(Modifier.weight(1f).then(if(tvRoot && !tvHome) Modifier.padding(top=layout.tvBarHeight) else Modifier)) {
                 Box(Modifier.weight(1f)) {
-                    SharedSceneContainer(sharedEnabled,sharedRoute,Modifier.fillMaxSize().onPlaced { menus.container = it }) {
+                    CoverSceneContainer(sharedEnabled,journey,Modifier.fillMaxSize().onPlaced { menus.container = it }) {
                         // The tab strip stays under the child scene. Retain only the immediate
                         // menu on capable devices. Covered pages never receive input.
                         if (showRoot || keepRoot) {
                             Column(Modifier.fillMaxSize()) {
                                 val rootSharedVisible = atRoot || navigation.targetState.depth == 1
-                                AnimatedVisibility(rootSharedVisible,
-                                    enter = fadeIn(tween(360,easing = pageEase)),
-                                    exit = fadeOut(tween(420,easing = returnEase))) {
-                                CompositionLocalProvider(LocalRootVisibility provides this) {
+                                val navAlpha = animateFloatAsState(if (rootSharedVisible) 1f else 0f,
+                                    tween(if (rootSharedVisible) 360 else 420,
+                                        easing = if (rootSharedVisible) pageEase else returnEase),label = "首页层")
                                 CompositionLocalProvider(LocalTvFocus provides tvFocus,LocalDockHeight provides dockHeight,
                                     LocalMenuNavigation provides if (reduced || layout.tv) null else menus) {
-                                Box(Modifier.fillMaxSize().drawWithContent {
+                                // One fading pane per direction: the child page owns the fade, so the
+                                // retained root stays opaque instead of adding a second full-screen layer.
+                                Box(Modifier.fillMaxSize().graphicsLayer {
+                                    alpha = if (anchor != null) 1f else navAlpha.value
+                                }.drawWithContent {
                                     if (showRoot) drawContent()
                                 }) {
                                     Box(Modifier.fillMaxSize().pageInput(atRoot)) {
@@ -447,8 +475,6 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                                     }
                                 }
                                 }
-                                }
-                            }
                             }
                         }
                         val openingSettings = navigation.targetState.let { it.page == Screen.Settings && it.depth == 2 }
@@ -493,14 +519,13 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                             modifier = Modifier.fillMaxSize(),
                             contentKey = { it.page },
                             transitionSpec = {
-                                val motion = shellMotion(initialState.page ?: root,initialState.depth,
-                                    targetState.page ?: root,targetState.depth,reduced)
-                                // A retained page supplies a static backdrop only. The one moving layer
-                                // uses the visibility transition clock in pageTravel, including reversals.
-                                val hold = if (motion == ShellMotion.None) ExitTransition.None
-                                    else ExitTransition.KeepUntilTransitionsFinished
-                                (fadeIn(tween(340,easing = pageEase)) togetherWith
-                                    fadeOut(tween(260,easing = returnEase))).apply {
+                                // The flight owns both page alphas while a cover travels, so the
+                                // entering pane must not fade on its own clock.
+                                val art = sharedEnabled && anchor != null &&
+                                    ((targetState.page == Screen.Detail && journey.opening) ||
+                                        (initialState.page == Screen.Detail && closing))
+                                ((if (art) EnterTransition.None else fadeIn(tween(340,easing = pageEase))) togetherWith
+                                    fadeOut(tween(if (art) coverExitMs else 260,easing = returnEase))).apply {
                                     targetContentZIndex = targetState.depth.toFloat()
                                 }.using(null)
                             }
@@ -520,7 +545,8 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                             val from = previous.page ?: root
                             val to = target.page ?: root
                             val motion = shellMotion(from,previous.depth,to,target.depth,reduced)
-                            val artworkRoute = sharedEnabled && shown == Screen.Detail && sharedRoute.active != null
+                            val artworkRoute = sharedEnabled && shown == Screen.Detail && anchor != null &&
+                                (journey.opening || journey.flying)
                             val moving = motion.moves(active) && !artworkRoute
                             val parent = if (motion == ShellMotion.Backward) to else from
                             val origin = destination.origin?.takeIf {
@@ -540,15 +566,20 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
                             }
                             val travelProgress = if (moving) openAnim.asState() else null
                             val reveal = Modifier.pageTravel(this,motion,peerDirection(from,to),origin,shown,parent,moving,travelProgress)
-                            CompositionLocalProvider(LocalPageVisibility provides this) {
-                                CompositionLocalProvider(LocalTvFocus provides tvFocus,
-                                    LocalMenuNavigation provides if (reduced || layout.tv) null else menus) {
-                                    Box(Modifier.fillMaxSize().then(reveal).pageInput(active && shown == model.screen)) {
-                                        scene(shown,shown == root)
-                                    }
+                            CompositionLocalProvider(LocalTvFocus provides tvFocus,
+                                LocalMenuNavigation provides if (reduced || layout.tv) null else menus) {
+                                Box(Modifier.fillMaxSize().graphicsLayer {
+                                        alpha = if (artworkRoute && !closing) when {
+                                            journey.opening -> 0f
+                                            journey.flying -> smoothCurve(((flightState.value - .10f) / .90f).coerceIn(0f,1f))
+                                            else -> 1f
+                                        } else 1f
+                                }.then(reveal).pageInput(active && shown == model.screen)) {
+                                    scene(shown,shown == root)
                                 }
                             }
                         }
+                        CoverFlightOverlay(journey,flightState,Modifier.fillMaxSize())
                     }
                 }
 

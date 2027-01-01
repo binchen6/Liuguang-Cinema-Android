@@ -2,6 +2,8 @@ package cn.liuguang.cinema
 
 import cn.liuguang.cinema.ui.deleteTvLetter
 import cn.liuguang.cinema.ui.tvKeyChoices
+import cn.liuguang.cinema.ui.tvMultiTapIndex
+import cn.liuguang.cinema.ui.tvMultiTapLetters
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,6 +18,21 @@ class TvKeypadTest {
         assertEquals("Z",groups[8][8])
         assertEquals(" ",groups[0][6])
         assertThrows(IllegalArgumentException::class.java) { tvKeyChoices(10) }
+    }
+
+    @Test fun multiTapCyclesWithinLetterGroupAndResetsCleanly() {
+        assertEquals("ABC",tvMultiTapLetters(2))
+        assertEquals("WXYZ",tvMultiTapLetters(9))
+        assertEquals("",tvMultiTapLetters(1))
+        var index = tvMultiTapIndex(0,9,false)
+        assertEquals('W',tvMultiTapLetters(9)[index])
+        index = tvMultiTapIndex(index,9,true)
+        assertEquals('X',tvMultiTapLetters(9)[index])
+        index = tvMultiTapIndex(index,9,true)
+        index = tvMultiTapIndex(index,9,true)
+        index = tvMultiTapIndex(index,9,true)
+        assertEquals('W',tvMultiTapLetters(9)[index])
+        assertEquals(0,tvMultiTapIndex(3,8,false))
     }
 
     @Test fun deleteOneUnicodeCodePointWithoutSplittingSurrogates() {

@@ -395,10 +395,31 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     return remember(url, publicOnly) { CoverArt.request(context, url, publicOnly) }
 }
 
+/** The request a visible cover already resolved. A flying copy reuses it verbatim. */
+class CoverPin(val model: coil3.request.ImageRequest?, val tile: Int?, val fallback: String, val pending: Boolean)
+
+@Composable
+private fun PinnedCover(pin: CoverPin, wide: Boolean, light: androidx.compose.ui.graphics.painter.Painter, alignment: Alignment) {
+    val tile = pin.tile
+    if (tile != null) {
+        CinemaArtwork(tile, wide, Modifier.fillMaxSize(), alignment)
+        return
+    }
+    val model = pin.model
+    if (model == null) {
+        if (pin.pending) androidx.compose.foundation.Image(light, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+        else Scene(pin.fallback, Modifier.fillMaxSize())
+        return
+    }
+    AsyncImage(model = model, contentDescription = null, modifier = Modifier.fillMaxSize(),
+        contentScale = ContentScale.Crop, alignment = alignment, placeholder = light, error = light, fallback = light)
+}
+
 @Composable fun Artwork(film: Film, wide: Boolean, modifier: Modifier = Modifier, edge: Boolean = false, alignment: Alignment = Alignment.Center,
-                      tmdbSummary: TmdbSummary? = null) {
+                      tmdbSummary: TmdbSummary? = null, pin: CoverPin? = null, report: ((CoverPin) -> Unit)? = null,
+                      fade: Boolean = true) {
     val icon = film.directoryIcon
-    if (icon != null && (!wide || film.wide.isEmpty())) {
+    if (pin == null && icon != null && (!wide || film.wide.isEmpty())) {
         val context = androidx.compose.ui.platform.LocalContext.current
         val graphic = remember(icon,context) {
             coil3.request.ImageRequest.Builder(context).data(icon.bytes)
@@ -459,17 +480,27 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
         else if (usingDouban) remember(doubanUrl) { CoverArt.parse(doubanUrl) } else null
     val sky = LocalDaylight.current
     val light = remember(sky,fallback) { CoverLight(sky,fallback.hashCode()) }
+    val surface = modifier.then(if (edge) Modifier else Modifier.clip(radius)).background(palette.surfaceVariant)
+    if (pin != null) {
+        Box(surface) { PinnedCover(pin, wide, light, alignment) }
+        return
+    }
+    val publicOnly = usingDouban || restricted
+    val context = LocalContext.current
+    val model = remember(context,source,publicOnly,fade) {
+        if (source == null) null else CoverArt.request(context,source,publicOnly,fade)
+    }
+    if (report != null) SideEffect {
+        report(CoverPin(if (tile != null) null else model, tile, fallback, source == null && (waiting || needsBackfill)))
+    }
 
-    Box(modifier.then(if (edge) Modifier else Modifier.clip(radius)).background(palette.surfaceVariant)) {
+    Box(surface) {
         if (tile != null) {
             CinemaArtwork(tile, wide, Modifier.fillMaxSize(), alignment)
         } else if (source == null) {
             if (waiting || needsBackfill) androidx.compose.foundation.Image(light,null,Modifier.fillMaxSize(),contentScale=ContentScale.FillBounds)
             else Scene(fallback, Modifier.fillMaxSize())
         } else {
-            val publicOnly = usingDouban || restricted
-            val context = LocalContext.current
-            val model = remember(context,source,publicOnly) { CoverArt.request(context,source,publicOnly) }
             if (model == null) {
                 Scene(fallback, Modifier.fillMaxSize())
             } else {

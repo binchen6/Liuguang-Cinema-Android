@@ -57,7 +57,7 @@ internal class TitlePronunciations(names: Sequence<String>) {
     private class Title(val text: String,val folded: String)
     private val titles = names.map { it.trim() }
         .filter { it.length in 1..128 && !it.contains("://") && it.none(Char::isISOControl) }
-        .distinctBy { it.lowercase(Locale.ROOT) }.take(2400)
+        .distinctBy { it.lowercase(Locale.ROOT) }.take(3600)
         .map { Title(it,searchLetters(it)) }.toList()
 
     internal class Matcher(val term: String) {

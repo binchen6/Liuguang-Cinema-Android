@@ -63,6 +63,9 @@ internal class FilmDiscovery(
         const val POPULAR="discovery.popular"
         const val SUGGEST="discovery.suggest"
         const val SITE_HINTS="discovery.siteHints"
+        const val DEFAULT_DISCOVERY_ENABLED=true
+        const val DEFAULT_SITE_PREDICTION_LIMIT=4
+        fun switchDefault(key: String) = key==POPULAR || key==SUGGEST || key==SITE_HINTS || key=="douban.enabled"
         const val popularUrl = "https://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&page_limit=24&page_start=0"
         private val digits=Regex("[1-9][0-9]{0,11}")
         private val years=Regex("(?:19|20)[0-9]{2}")

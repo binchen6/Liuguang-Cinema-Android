@@ -187,10 +187,11 @@ private class MenuOutline(private val bounds: Rect, private val cornerDp: Float,
 @Composable internal fun Modifier.menuAction(action: () -> Unit): Modifier =
     menuAction(TransitionStyle.Menu,20f,action)
 
-@Composable internal fun Modifier.menuAction(sharedKey: SharedArtworkKey?, action: () -> Unit): Modifier {
-    val route = LocalSharedRoute.current
+@Composable internal fun Modifier.menuAction(anchor: CoverAnchor?, action: () -> Unit): Modifier {
+    val journey = LocalCoverJourney.current
+    val layout = LocalLayout.current
     return menuAction(TransitionStyle.Menu,20f) {
-        if (sharedKey != null) route?.select(sharedKey)
+        if (anchor != null && journey != null && !layout.tv && !layout.reduce) journey.arm(anchor)
         action()
     }
 }

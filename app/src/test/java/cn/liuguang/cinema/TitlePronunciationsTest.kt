@@ -22,6 +22,9 @@ class TitlePronunciationsTest {
         assertEquals("三体",collection.predict("sanT").single().title)
         assertTrue(collection.predict("lldx").isEmpty())
         assertTrue(collection.predict("lq").none { it.title == "流浪地球" })
+        for (query in listOf("caSWL", "ＣＡＳＷＬ", "changASWL")) {
+            assertTrue(query,collection.predict(query).firstOrNull()?.title == "长安三万里")
+        }
     }
 
     @Test fun handlesCommonAlternateReadingsUmlautAndPunctuation() = runBlocking {

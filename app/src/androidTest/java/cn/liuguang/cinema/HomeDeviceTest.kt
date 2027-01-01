@@ -579,14 +579,27 @@ class HomeDeviceTest {
     private fun counters() = runBlocking(Dispatchers.IO) {
         JSONObject(Net.read("http://10.0.2.2:41792/counts").text())
     }
-    @Test fun popularMovieSearchIsOptInAndSuspendsWhilePrivate() {
+    @Test fun popularMovieSearchDefaultsOnCanOptOutAndSuspendsWhilePrivate() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("discovery")=="1")
+        val preferenceKeys = listOf(FilmDiscovery.SUGGEST,FilmDiscovery.POPULAR,FilmDiscovery.SITE_HINTS)
+        val savedPreferences = preferenceKeys.associateWith { model.store.string(it,"__missing__") }
         loadFilms()
         ui.onNode(hasText("搜索") or hasContentDescription("搜索")).performClick()
         ready { screen==Screen.Search }
         val before=counters()
-        assertFalse(model.store.flag(FilmDiscovery.SUGGEST))
-        assertFalse(model.store.flag(FilmDiscovery.POPULAR))
+        ui.runOnIdle { preferenceKeys.forEach { model.store.put(it,null) } }
+        assertTrue(model.store.flag(FilmDiscovery.SUGGEST,true))
+        assertTrue(model.store.flag(FilmDiscovery.POPULAR,true))
+        assertTrue(model.store.flag(FilmDiscovery.SITE_HINTS,true))
+        ui.runOnIdle {
+            model.store.put(FilmDiscovery.SUGGEST,false)
+            model.store.put(FilmDiscovery.POPULAR,false)
+            model.store.put(FilmDiscovery.SITE_HINTS,false)
+        }
+        assertFalse(model.store.flag(FilmDiscovery.SUGGEST,true))
+        assertFalse(model.store.flag(FilmDiscovery.POPULAR,true))
+        assertFalse(model.store.flag(FilmDiscovery.SITE_HINTS,true))
+        ui.waitUntil(2500) { ui.onAllNodesWithText("豆瓣热门电影").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText("豆瓣热门电影").assertDoesNotExist()
         val resolver=Net.lookup.provider
         val route=InstrumentationRegistry.getArguments().getString("resolver").orEmpty()
@@ -610,10 +623,13 @@ class HomeDeviceTest {
             report("Discovery hit=${model.search.keyword==list.first().title} started=${model.search.started} total=${model.search.total} screen=${model.screen} calls=${counters().getInt("search")-before.getInt("search")}")
             ready { search.keyword==list.first().title && !search.loading }
             assertEquals(2,counters().getInt("search")-before.getInt("search"))
-            report("Discovery titles=${list.size} privateHidden=true optIn=true searches=2")
+            report("Discovery titles=${list.size} privateHidden=true defaultOnAndOptOut=true searches=2")
         } finally {
             Net.lookup.configure(resolver)
-            ui.runOnIdle { model.privacy(false); model.store.put(FilmDiscovery.POPULAR,null) }
+            ui.runOnIdle {
+                model.privacy(false)
+                for ((key,value) in savedPreferences) model.store.put(key,if (value == "__missing__") null else value)
+            }
         }
     }
 

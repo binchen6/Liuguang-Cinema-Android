@@ -54,6 +54,16 @@ class SearchRelevanceTest {
             rankPredictions("三体",listOf("三体：纪念版"),listOf("三体"),listOf("三体","https://example.org/a","The Three-Body Problem")))
     }
 
+    @Test fun predictionCacheReusesPrefixCandidatesForPinyinAndInitialQueries() {
+        val cache = SearchPredictions { 10_000L }
+        cache.put(1,"scope","liu",listOf("流浪地球","柳巷故事"))
+        val reused = cache.names(1,"scope","liulang")
+        assertTrue(reused.contains("流浪地球"))
+        assertTrue(reused.contains("柳巷故事"))
+        cache.put(1,"scope","流浪",listOf("流浪地球"))
+        assertTrue(cache.names(1,"scope","流浪地").contains("流浪地球"))
+    }
+
     @Test fun emptyOnlyFallbackQualifiesResultsAndRetainsRealQueryForPaging()=runBlocking {
         val calls=mutableListOf<String>()
         var state=SearchState("三体 2023")

@@ -73,18 +73,25 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
     val continuing = !resume.finished && resume.position > 0 && model.store.flag("resume",true)
     val metadata = film.target(model.catalog.find(film.site)) == CatalogTarget.Title
     val dynamic = LocalGlass.current.dynamic
+    val anchor = coverAnchor(film,"home-spotlight",true,corners = floatArrayOf(0f,0f,24f,24f),visual = { r ->
+        val t = scrollPx() * .24f
+        val s = 1f + (t / r.height.coerceAtLeast(1f)) * .14f
+        val cx = r.center.x
+        val cy = r.center.y + t
+        Rect(cx - r.width * s * .5f, cy - r.height * s * .5f, cx + r.width * s * .5f, cy + r.height * s * .5f)
+    })
     Box(Modifier.fillMaxSize().clipToBounds().background(ink).filmAction("查看详情",
-        sharedKey = SharedArtworkKey(film.identity,"home-spotlight",true)) { model.open(film) }) {
-        val flying = sharedTransitionRunning()
-        Artwork(film,true,Modifier.fillMaxSize().sharedArtwork(film,"home-spotlight",true).graphicsLayer {
+        anchor = anchor) { model.open(film) }) {
+        val flying = coverFlightActive()
+        Artwork(film,true,Modifier.fillMaxSize().sharedArtwork(anchor).graphicsLayer {
             if (dynamic && !flying) {
                 translationY = scrollPx()*.24f
                 scaleX = 1f + (translationY/size.height.coerceAtLeast(1f))*.14f
                 scaleY = scaleX
             }
-        }, edge = true)
-        StageShade(Modifier.fillMaxSize())
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 52.dp),
+        }, edge = true, report = anchor::accept)
+        StageShade(Modifier.fillMaxSize().coverDecor(anchor))
+        Column(Modifier.align(Alignment.BottomStart).coverDecor(anchor).fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 52.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(film.name,style = typography.headlineLarge,color = pearl,maxLines = 2,overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Bold)
@@ -101,7 +108,7 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
                 CinemaButton(if (metadata) "查看详情" else if (continuing) "继续观看" else "立即播放",
                     if (metadata) Icons.Outlined.Info else Icons.Filled.PlayArrow,
                     Modifier.widthIn(max = 162.dp),
-                    sharedKey = SharedArtworkKey(film.identity,"home-spotlight",true)) { model.open(film,playNow = !metadata) }
+                    anchor = anchor) { model.open(film,playNow = !metadata) }
                 LensButton(if (saved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                     if (saved) "取消收藏" else "收藏",saved) { model.store.toggleFavorite(film) }
             }
@@ -155,18 +162,20 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(films,key = { it.identity }) { film ->
                 val progress = remember(revision,film) { model.store.resume(film) }
+                val anchor = coverAnchor(film,"home-resume",true)
                 Column(Modifier.width(180.dp).focusRing(radius,Optic.Card).clip(radius).filmAction("继续观看",
-                    sharedKey = SharedArtworkKey(film.identity,"home-resume",true)) { model.open(film,playNow = true) }) {
+                    anchor = anchor) { model.open(film,playNow = true) }) {
                     Box(Modifier.fillMaxWidth().aspectRatio(1.73f).clip(radius)) {
-                        Artwork(film,true,Modifier.fillMaxSize().sharedArtwork(film,"home-resume",true))
-                        Box(Modifier.matchParentSize().background(Brush.verticalGradient(.35f to Color.Transparent,1f to Color.Black.copy(.84f))))
-                        Row(Modifier.align(Alignment.BottomStart).padding(8.dp),verticalAlignment = Alignment.CenterVertically) {
+                        Artwork(film,true,Modifier.fillMaxSize().sharedArtwork(anchor),report = anchor::accept)
+                        Box(Modifier.matchParentSize().background(Brush.verticalGradient(.35f to Color.Transparent,1f to Color.Black.copy(.84f))).coverDecor(anchor))
+                        Row(Modifier.align(Alignment.BottomStart).padding(8.dp).coverDecor(anchor),verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.PlayArrow,null,tint = pearl,modifier = Modifier.size(19.dp))
                             Text(if (progress.finished) "已看完" else listOf(progress.episode.takeIf { it != film.name }.orEmpty(),
                                 formatTime(progress.position)).filter(String::isNotBlank).joinToString("  "),
                                 style = typography.labelSmall, maxLines = 1,overflow = TextOverflow.Ellipsis,color = Color.White)
                         }
-                        if (progress.duration > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color.White.copy(.24f))) {
+                        if (progress.duration > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp)
+                            .background(Color.White.copy(.24f)).coverDecor(anchor)) {
                             Box(Modifier.fillMaxWidth(progress.progress).fillMaxHeight().background(signal))
                         }
                     }
@@ -226,19 +235,22 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
     var options by remember(film.identity) { mutableStateOf(false) }
     val wide = layout == CatalogLayout.Wide
     val origin = if (model.screen == Screen.Detail) "detail-recommendations" else "${model.screen.name}:${layout.name}"
-    val sharedKey = SharedArtworkKey(film.identity,origin,wide)
+    val anchor = coverAnchor(film,origin,wide)
     val cell = modifier.focusRing(radius,Optic.Card).clip(radius)
-        .filmAction(longClick = { options = true },sharedKey = sharedKey) { model.open(film) }
-    if (layout == CatalogLayout.List) FilmSummary(model,film,cell,sharedOrigin = origin)
+        .filmAction(longClick = { options = true },anchor = anchor) { model.open(film) }
+    if (layout == CatalogLayout.List) FilmSummary(model,film,cell,anchor = anchor)
     else Column(cell) {
         Box(Modifier.fillMaxWidth().aspectRatio(if(wide) wideRatio ?: 1.68f else .694f).clip(radius)) {
-            Artwork(film,wide,Modifier.fillMaxSize().sharedArtwork(film,origin,wide))
+            Artwork(film,wide,Modifier.fillMaxSize().sharedArtwork(anchor),report = anchor::accept,
+                fade = model.screen != Screen.Search)
             if (film.score.toFloatOrNull()?.let { it in .1f..10f } == true) Box(Modifier.align(Alignment.TopStart)
-                .padding(6.dp).glass(RoundedCornerShape(7.dp),Optic.Cinema).padding(horizontal = 5.dp,vertical = 1.dp)) {
+                .padding(6.dp).glass(RoundedCornerShape(7.dp),Optic.Cinema).padding(horizontal = 5.dp,vertical = 1.dp)
+                .coverDecor(anchor)) {
                 ScoreLabel(film.score,true)
             }
             if (film.remark.isNotBlank()) Box(Modifier.align(Alignment.BottomEnd).fillMaxWidth().background(
-                Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(.73f)))).padding(start = 6.dp,end = 7.dp,bottom = 6.dp,top = 15.dp)) {
+                Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(.73f)))).padding(start = 6.dp,end = 7.dp,bottom = 6.dp,top = 15.dp)
+                .coverDecor(anchor)) {
                 Text(film.remark,Modifier.align(Alignment.CenterEnd),style = typography.labelSmall, color = Color.White,
                     maxLines = 1,overflow = TextOverflow.Ellipsis)
             }

@@ -253,10 +253,10 @@ internal fun LazyListScope.section(id: String, block: @Composable ColumnScope.()
             if (term.isBlank() || !SearchConcurrencyUi.matches(term) || term == "搜索") section("search") {
                 Section("搜索发现")
                 Panel {
-                    SavedToggle(model,FilmDiscovery.POPULAR,"豆瓣热门电影","在搜索页读取公开片单，本地匹配片名。无痕时暂停")
-                    SavedToggle(model,FilmDiscovery.SUGGEST,"在线片名建议","输入时把关键词发给豆瓣。无痕时暂停")
-                    SavedToggle(model,FilmDiscovery.SITE_HINTS,"站点搜索预测","停下输入后，将关键词发送给搜索范围内最多两个已启用站点。无痕时暂停")
-                    SavedToggle(model,"douban.enabled","豆瓣封面与评分","为目录和详情补全豆瓣封面与评分，无痕时暂停",true)
+                    SavedToggle(model,FilmDiscovery.POPULAR,"豆瓣热门电影","在搜索页读取公开片单，本地匹配片名。无痕时暂停",FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)
+                    SavedToggle(model,FilmDiscovery.SUGGEST,"在线片名建议","停下输入后向豆瓣查询片名建议，同时结合本地片名预测。无痕时暂停",FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)
+                    SavedToggle(model,FilmDiscovery.SITE_HINTS,"站点搜索预测","停下输入后向搜索范围内最多四个已授权站点发送关键词预测。无痕时暂停",FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)
+                    SavedToggle(model,"douban.enabled","豆瓣封面与评分","为目录和详情补全豆瓣封面与评分，无痕时暂停",FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)
                 }
                 SavedChoice(model,"vod.recommendations","推荐来源",listOf("站点推荐","豆瓣推荐"),listOf("0","1"),"0")
                 TmdbSettingsSection(model)

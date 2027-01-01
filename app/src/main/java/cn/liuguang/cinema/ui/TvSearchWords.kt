@@ -49,12 +49,12 @@ internal fun buildTvIndex(rows: Sequence<Film>, library: Sequence<Film>, recent:
     val origins = mutableMapOf<String,Boolean>()
     val cards = rows.filter { film ->
         film.vodTag.isBlank() && origins.getOrPut(film.site) { inScope(film.site) && allowed(film.site) }
-    }.distinctBy { it.identity }.take(1600).toList()
+    }.distinctBy { it.identity }.take(2000).toList()
     // Keep part of the 2400-word limit for the library, even after browsing
     // a very large directory. A hundred sources of one film cost one word.
     val indexed = cards.mapTo(mutableSetOf()) { it.name.trim().lowercase() }
     val remembered = library.filter { it.vodTag.isBlank() && inScope(it.site) &&
-        it.name.isNotBlank() && indexed.add(it.name.trim().lowercase()) }.take(320).toList()
+        it.name.isNotBlank() && indexed.add(it.name.trim().lowercase()) }.take(512).toList()
     val films = cards.asSequence() + remembered.asSequence()
     val cast = films.flatMap { it.tvCredits() }
     val names = recent.asSequence() + films.map { it.name } + popular.asSequence() + cast
@@ -79,10 +79,10 @@ internal fun buildTvIndex(rows: Sequence<Film>, library: Sequence<Film>, recent:
         }
         items
     }
-    val popular = if (!private && model.store.flag(FilmDiscovery.POPULAR)) {
+    val popular = if (!private && model.store.flag(FilmDiscovery.POPULAR,FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)) {
         val list by produceState<List<String>>(emptyList(),model.discovery) {
             value = model.discovery.popular {
-                !model.store.flag("private") && model.store.flag(FilmDiscovery.POPULAR)
+                !model.store.flag("private") && model.store.flag(FilmDiscovery.POPULAR,FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)
             }.map { it.title }
         }
         list
@@ -118,16 +118,24 @@ internal fun buildTvIndex(rows: Sequence<Film>, library: Sequence<Film>, recent:
                 model.streamPredictions(term,scope,library) { value = it }
             }
         }
-        val remote by produceState<List<TvPrediction>>(emptyList(),fetched) {
+        val remote by produceState<List<TvPrediction>>(emptyList(),fetched,term) {
             val names = fetched
             if (names.isNotEmpty()) value = withContext(Dispatchers.Default) {
-                val additional = TitlePronunciations(names.asSequence()).predict(term)
-                // A service may supply a translation with a different spelling.
-                additional + names.map { TvPrediction(it,90,false) }
+                val relevance = SearchRelevance(term)
+                names.distinctBy { it.lowercase() }.take(8).mapIndexed { index,name ->
+                    val score = relevance.title(name)
+                    val rank = when {
+                        score >= 1400 -> 14
+                        score >= 1000 -> 28
+                        score >= 530 -> 52
+                        else -> 88 + index.coerceAtMost(8)
+                    }
+                    TvPrediction(name,rank,score >= 1400)
+                }
             }
         }
         remember(local,remote) {
-            TvMatches((local?.choices.orEmpty()+remote).sortedBy { it.rank }.distinctBy { it.title.lowercase() }.take(9),
+            TvMatches((local?.choices.orEmpty()+remote).sortedBy { it.rank }.distinctBy { it.title.lowercase() }.take(12),
                 ready=local!=null,previews=local?.previews.orEmpty())
         }
     }

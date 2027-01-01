@@ -205,7 +205,8 @@ private val tvFilter = listSaver<SearchFilter,String>(
             }
             if (event.type==KeyEventType.KeyDown && event.key in listOf(Key.DirectionUp,Key.DirectionDown,
                     Key.DirectionLeft,Key.DirectionRight)) seekResult=false
-            pad.handle(event,{ change(model.query+it) },{ change(deleteTvLetter(model.query)) })
+            pad.handle(event,{ change(model.query+it) },{ change(deleteTvLetter(model.query)) },
+                { change(deleteTvLetter(model.query)+it) })
         }) {
         val tight = maxWidth < 650.dp
         val gap = if (tight) 10.dp else 22.dp

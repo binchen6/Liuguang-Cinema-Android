@@ -506,10 +506,10 @@ object CoverArt {
         return with(Net) { transport.newCall(request).fetch(limit).second.bytes }
     }
 
-    fun request(context: Context, raw: String, publicOnly: Boolean): ImageRequest? =
-        request(context,parse(raw),publicOnly)
+    fun request(context: Context, raw: String, publicOnly: Boolean, fade: Boolean = true): ImageRequest? =
+        request(context,parse(raw),publicOnly,fade)
 
-    internal fun request(context: Context, parsed: ParsedCover, publicOnly: Boolean): ImageRequest? {
+    internal fun request(context: Context, parsed: ParsedCover, publicOnly: Boolean, fade: Boolean = true): ImageRequest? {
         val url = parsed.url
         if (url.isBlank()) return null
         if (publicOnly && !Net.isPublicEndpoint(url)) return null
@@ -528,6 +528,7 @@ object CoverArt {
             .memoryCacheKey(key)
             .diskCacheKey(if (url.web()) key else null)
             .allowRgb565(true)
+            .crossfade(fade)
             .build()
     }
 

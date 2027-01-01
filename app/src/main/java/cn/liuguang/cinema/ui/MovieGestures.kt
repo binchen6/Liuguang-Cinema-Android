@@ -11,6 +11,9 @@ import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import cn.liuguang.cinema.MainActivity
 import cn.liuguang.cinema.data.Playback
@@ -37,12 +40,40 @@ internal class MovieTaps(private val minMs: Long, private val maxMs: Long, priva
     }
 }
 
+/**
+ * 1 seek, 2 brightness, 3 volume, -1 nothing. A vertical drag that starts inside a
+ * system gesture band is left alone so the shade, the bar and the back swipe keep it.
+ */
+internal fun movieGestureDirection(amount: Offset, origin: Offset, width: Int, height: Int,
+                                   adjust: Boolean, guard: IntArray?): Int = when {
+    abs(amount.x) >= abs(amount.y) -> 1
+    !adjust -> -1
+    guard != null && (origin.x < guard[2] || origin.x > width - guard[3] ||
+        origin.y < guard[0] || origin.y > height - guard[1]) -> -1
+    origin.x < width / 2 -> 2
+    else -> 3
+}
+
 @Composable internal fun Modifier.movieGestures(state: Overlay, activity: MainActivity, item: Playback): Modifier {
     val engine = state.engine
     val player = state.player
     val locked = state.locked
     val adjust = state.store.flag("gestureLight",true)
     val boost = state.store.flag("gestureBoost",true) && !item.live && !locked
+    // Landscape keeps the brightness and volume columns clear of the shade pull-down,
+    // the navigation bar and the back-gesture edges, so a drag starting there cannot
+    // silently move a level the player does not own.
+    val density = LocalDensity.current
+    val guard = if (!adjust || LocalConfiguration.current.orientation !=
+        android.content.res.Configuration.ORIENTATION_LANDSCAPE) null else with(density) {
+        val system = WindowInsets.systemGestures
+        intArrayOf(
+            maxOf(system.getTop(density), 32.dp.roundToPx()),
+            maxOf(system.getBottom(density), 32.dp.roundToPx()),
+            maxOf(system.getLeft(density, LayoutDirection.Ltr), 40.dp.roundToPx()),
+            maxOf(system.getRight(density, LayoutDirection.Ltr), 40.dp.roundToPx())
+        )
+    }
     return pointerInput(item,locked,player,boost) {
         val taps = MovieTaps(viewConfiguration.doubleTapMinTimeMillis,viewConfiguration.doubleTapTimeoutMillis,
             ViewConfiguration.get(activity).scaledDoubleTapSlop.toFloat())
@@ -68,7 +99,7 @@ internal class MovieTaps(private val minMs: Long, private val maxMs: Long, priva
                 }
             }
         )
-    }.pointerInput(item,locked,player,adjust) {
+    }.pointerInput(item,locked,player,adjust,guard) {
         if (locked) return@pointerInput
         var direction = 0
         var origin = Offset.Zero
@@ -94,12 +125,7 @@ internal class MovieTaps(private val minMs: Long, private val maxMs: Long, priva
                 }
             ) { change, amount ->
                 if (direction == 0) {
-                    direction = when {
-                        abs(amount.x) >= abs(amount.y) -> 1
-                        !adjust -> -1
-                        origin.x < size.width/2 -> 2
-                        else -> 3
-                    }
+                    direction = movieGestureDirection(amount, origin, size.width, size.height, adjust, guard)
                     reference = if (direction == 2) activity.window.attributes.screenBrightness.takeIf { it >= 0f }
                         ?: runCatching { Settings.System.getInt(activity.contentResolver,Settings.System.SCREEN_BRIGHTNESS,128)/255f }.getOrDefault(.5f)
                     else player.volume

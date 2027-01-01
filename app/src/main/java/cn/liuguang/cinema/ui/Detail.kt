@@ -194,8 +194,11 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
     val metadata: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(if(short) 8.dp else 14.dp)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-                Artwork(film,false,Modifier.fillMaxWidth(.35f).aspectRatio(.7f)
-                    .sharedArtwork(film,"detail",false,target = true),tmdbSummary=state.tmdb?.summary)
+                val anchor = LocalCoverJourney.current?.top?.takeIf { it.key.identity == film.identity }
+                if (anchor != null) Artwork(film,anchor.key.wide,Modifier.fillMaxWidth(.35f).aspectRatio(.7f)
+                    .sharedArtwork(anchor,destination = true,cornerDp = 14f),tmdbSummary=state.tmdb?.summary,
+                    pin = anchor.pin,report = anchor::accept)
+                else Artwork(film,false,Modifier.fillMaxWidth(.35f).aspectRatio(.7f),tmdbSummary=state.tmdb?.summary)
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     Text(film.name,style=typography.headlineMedium,maxLines=4,overflow=TextOverflow.Ellipsis)
                     val scoreText = film.score.ifBlank { state.tmdb?.summary?.rating?.takeIf { it > 0.0 }?.let { "%.1f".format(it) }.orEmpty() }

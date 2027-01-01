@@ -62,9 +62,10 @@
 ## 3.3.1 收口补充：原画、共享封面与预测返回
 
 - 受控上传测试样片并完成 QUARK / UC / BAIDU 原画解码和撤权；修复 BAIDU `/api/filemetas` 列表字段为 `info` 时读取为空的问题。三网盘远端测试目录、分享与本地回执均已清理。
-- 共享封面统一为 `sharedElement` 和来源唯一 key，搜索结果行与推荐横幅「详情」入口补齐来源选择；取消详情页的卡片 `MenuOrigin` 整页缩放叠加和共享封面模糊，详情页改为标准非预测式返回。TV 禁用共享封面和菜单卡片展开来源，只保留简短透明度过渡。首页仅真实空态加载显示低数量单层扫光骨架。
-- 最终全量 JVM 为 **954 tests / 0 failures / 0 errors / 1 skipped**，Lint **0 errors**；`SharedElementDeviceTest` 与 `SettingsMotionDeviceTest` 真机通过。Windows 解锁后 `PageNavigationSmoke` 通过，PC 全量为 **2094 checks passed**。
-- 按用户要求，真实双手机同步与双机原生实况通知留待发布后由用户验证；搜索预测扩展顺延到下一版。`MANAGE_EXTERNAL_STORAGE` 上游 NPE、内置扫码 `t0/t1/t2` 与 OEM 物理岛限制如实保留记录。
+- 共享封面改为自持的「封面行程」：来源封面与详情海报把窗口矩形写入同一锚点，壳层用一个临界阻尼弹簧在两者之间插值，进入与返回共用同一条曲线与同一份矩形，返回即进入的倒放，修复原先返回时封面直接落到终点、只剩淡入淡出的问题。标题、评分、进度等封面装饰在起飞前淡出、落位后淡入；飞行层复用来源封面已解析的图片请求。行程期间保留首页根页面合成，返回不再整页重建。详情页保持标准非预测式返回；TV 与「减少动态效果」不启用行程，TV 菜单不创建 `MenuOrigin`。首页仅真实空态加载显示低数量单层扫光骨架。
+- 最终全量 JVM 为 **961 tests / 0 failures / 0 errors / 1 skipped**，`lintDebug` 与 `lintRelease` 均 **0 issues**；`SharedElementDeviceTest`（两项）与 `SettingsMotionDeviceTest` 真机通过。共享封面干净帧指标（`captureFrames=0`）：进入 `intervalP50=8.25ms`/`intervalP95=24.75ms`/`late=0`，返回 `intervalP50=8.25ms`/`intervalP95=16.51–24.73ms`/`late=0`。Windows 解锁后 `PageNavigationSmoke` 通过，PC 全量为 **2094 checks passed**。
+- 修复详情页「搜索相关片源」返回时画面冻结约 1 秒：搜索页封面不再做 85ms 交叉淡入（其余页面不变），返回最慢帧由 1020–1400ms 降到 226–248ms。播放器横屏下亮度/音量竖向手势让出通知栏下拉、底部小横条与左右返回手势带，竖屏与关闭「手势调节」时行为不变。
+- 按用户要求，真实双手机同步与双机原生实况通知留待发布后由用户验证。搜索发现四项开关默认开启并保留用户主动关闭值；站点预测扩到最多 4 个已授权可搜站点、前缀缓存复用拼音/首字母候选，TV 九键支持连按数字换字母并优化拼音混合预测。`MANAGE_EXTERNAL_STORAGE` 上游 NPE、内置扫码 `t0/t1/t2` 与 OEM 物理岛限制如实保留记录。
 
 ---
 

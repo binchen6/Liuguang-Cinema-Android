@@ -117,7 +117,6 @@ class SharedElementDeviceTest {
             val openMetrics = frames.toList()
 
             frames.clear()
-            val returnRelease = System.nanoTime()
             runner.runOnMainSync { activity.model.back() }
             val returnTargets = longArrayOf(0, 60, 120, 200, 300, 450, 700)
             val backShots = mutableListOf<Pair<Long, Bitmap>>()
@@ -200,8 +199,27 @@ class SharedElementDeviceTest {
             val limit = it.getMetric(FrameMetrics.DEADLINE)
             limit > 0 && it.getMetric(FrameMetrics.TOTAL_DURATION) > limit
         }
+        val long = intervals.count { it > 20.0 }
+        val base = values.firstOrNull()?.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) ?: 0L
+        val slow = values.distinctBy { it.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) }
+            .map { (it.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) - base) / 1_000_000.0 to
+                it.getMetric(FrameMetrics.TOTAL_DURATION) / 1_000_000.0 }
+            .filter { it.second > 30.0 }.take(12)
+            .joinToString(",") { "${"%.0f".format(it.first)}/${"%.0f".format(it.second)}" }
+        val worst = values.distinctBy { it.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) }
+            .maxByOrNull { it.getMetric(FrameMetrics.TOTAL_DURATION) }
+        val breakdown = worst?.let {
+            fun part(m: Int) = "%.0f".format(it.getMetric(m) / 1_000_000.0)
+            "worst=[total=${part(FrameMetrics.TOTAL_DURATION)} input=${part(FrameMetrics.INPUT_HANDLING_DURATION)} " +
+                "anim=${part(FrameMetrics.ANIMATION_DURATION)} layout=${part(FrameMetrics.LAYOUT_MEASURE_DURATION)} " +
+                "draw=${part(FrameMetrics.DRAW_DURATION)} sync=${part(FrameMetrics.SYNC_DURATION)} " +
+                "issue=${part(FrameMetrics.COMMAND_ISSUE_DURATION)}]"
+        }.orEmpty()
         return "frames=${work.size} intervalP50=${"%.2f".format(intervals.pct(50))} " +
-            "intervalP95=${"%.2f".format(intervals.pct(95))} workP95=${"%.2f".format(work.pct(95))} late=$late"
+            "intervalP95=${"%.2f".format(intervals.pct(95))} intervalP99=${"%.2f".format(intervals.pct(99))} " +
+            "intervalMax=${"%.2f".format(intervals.lastOrNull() ?: 0.0)} over20ms=$long " +
+            "workP95=${"%.2f".format(work.pct(95))} workMax=${"%.2f".format(work.lastOrNull() ?: 0.0)} late=$late " +
+            "slow=[$slow] $breakdown"
     }
 
     private fun Bitmap.writeTo(file: File) {

@@ -108,7 +108,7 @@ internal fun Screen.underStatusBar(layout: Layout) = !layout.rail && when (this)
 }
 
 @Composable internal fun LensButton(icon: ImageVector,label: String,selected: Boolean = false,
-                                    onCanvas: Boolean = false, sharedKey: SharedArtworkKey? = null, action: () -> Unit) {
+                                    onCanvas: Boolean = false, anchor: CoverAnchor? = null, action: () -> Unit) {
     val sky = LocalDaylight.current
     val optic = if (onCanvas) Optic.Control else Optic.Cinema
     val fill = when {
@@ -117,7 +117,7 @@ internal fun Screen.underStatusBar(layout: Layout) = !layout.rail && when (this)
         else -> sky.cinemaFill.copy(if (LocalCinema.current) .64f else .48f)
     }
     Box(Modifier.size(48.dp).focusRing(CircleShape,optic,stationary=true).clip(CircleShape)
-        .menuAction(sharedKey,action),contentAlignment = Alignment.Center) {
+        .menuAction(anchor,action),contentAlignment = Alignment.Center) {
         Box(Modifier.size(40.dp).glass(CircleShape,optic,fill),
             contentAlignment = Alignment.Center) {
             Icon(icon,label,Modifier.size(21.dp),tint = if (selected) sky.onChoice else if (onCanvas) palette.onSurface else pearl)
@@ -126,11 +126,11 @@ internal fun Screen.underStatusBar(layout: Layout) = !layout.rail && when (this)
 }
 
 @Composable internal fun CinemaButton(label: String,icon: ImageVector,modifier: Modifier = Modifier,
-                                     active: Boolean = true, sharedKey: SharedArtworkKey? = null, action: () -> Unit) {
+                                     active: Boolean = true, anchor: CoverAnchor? = null, action: () -> Unit) {
     val daylight = LocalDaylight.current
     val fill = if (active) daylight.action else Color(0x8110222d)
     Row(modifier.heightIn(min = 48.dp).focusRing(glassPill,Optic.Cinema,stationary=true).clip(glassPill)
-        .glass(glassPill,Optic.Cinema,fill).menuAction(sharedKey,action)
+        .glass(glassPill,Optic.Cinema,fill).menuAction(anchor,action)
         .padding(horizontal = if (LocalLayout.current.small) 12.dp else 17.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp,Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {

@@ -33,7 +33,7 @@ internal data class DiscoveryRows(val titles: List<DiscoveryTitle>,val retry: ((
     var retry by remember(discovery,popular) { mutableIntStateOf(0) }
     val list = if (popular) key(retry) {
         val rows by produceState<List<DiscoveryTitle>?>(null,discovery) {
-            value=discovery.popular(retry > 0) { store.flag(FilmDiscovery.POPULAR) && !store.flag("private") }
+            value=discovery.popular(retry > 0) { store.flag(FilmDiscovery.POPULAR,FilmDiscovery.DEFAULT_DISCOVERY_ENABLED) && !store.flag("private") }
         }
         rows
     } else null

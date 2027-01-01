@@ -124,19 +124,24 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
     val title = if (metadata) "查看详情" else if (resume) "继续播放" else "播放"
     val height = (if (compact) 144.dp else if (layout.tv) 189.dp else 220.dp) +
         ((scale-1f).coerceAtLeast(0f) * (if (compact) 85f else 112f)).dp
+    val anchor = coverAnchor(film,"compact-featured",true,corners = coverCorners(20f),alignment = BiasAlignment(0f,-.44f))
     Box(modifier.fillMaxWidth().testTag("vod-featured").heightIn(min = height).clip(largeRadius).background(ink)
-        .filmAction("查看详情",sharedKey = SharedArtworkKey(film.identity,"compact-featured",true)) { model.open(film) }) {
+        .filmAction("查看详情",anchor = anchor) { model.open(film) }) {
         Crossfade(film,modifier = Modifier.matchParentSize(),animationSpec = tween(if (layout.reduce) 0 else 205),label = "海报背景") {
+            val live = it.identity == film.identity
             Box(Modifier.fillMaxSize(),contentAlignment = Alignment.CenterEnd) {
                 Artwork(it,true,Modifier.fillMaxWidth(if (layout.tv || layout.tablet) .63f else 1f).fillMaxHeight()
-                    .sharedArtwork(it,"compact-featured",true),
-                    edge = true,alignment = BiasAlignment(0f,-.44f))
+                    .sharedArtwork(anchor),
+                    edge = true,alignment = BiasAlignment(0f,-.44f),
+                    report = if (live) anchor::accept else null)
             }
         }
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
-            0f to ink.copy(.98f), .37f to ink.copy(if (layout.tv || layout.tablet) 1f else .77f), .61f to ink.copy(.37f), 1f to Color.Transparent)))
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,ink.copy(.06f),ink.copy(.55f)))))
-        Column(Modifier.align(Alignment.BottomStart).padding(if(compact) 12.dp else 20.dp)
+            0f to ink.copy(.98f), .37f to ink.copy(if (layout.tv || layout.tablet) 1f else .77f), .61f to ink.copy(.37f), 1f to Color.Transparent))
+            .coverDecor(anchor))
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,ink.copy(.06f),ink.copy(.55f))))
+            .coverDecor(anchor))
+        Column(Modifier.align(Alignment.BottomStart).coverDecor(anchor).padding(if(compact) 12.dp else 20.dp)
             .fillMaxWidth(if(layout.tv && layout.rail) .60f else if(compact) .97f else .67f),verticalArrangement = Arrangement.spacedBy(if(compact) 4.dp else 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 ScoreLabel(film.score,true)
@@ -150,18 +155,17 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
                 color = pearl.copy(.89f),maxLines = 2,overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 CinemaButton(title,if (metadata) Icons.Outlined.Info else Icons.Outlined.PlayArrow,Modifier.weight(1f,false),
-                    sharedKey = SharedArtworkKey(film.identity,"compact-featured",true)) {
+                    anchor = anchor) {
                     model.open(film,playNow = !metadata)
                 }
                 if (!metadata) {
-                    val detailKey = SharedArtworkKey(film.identity,"compact-featured",true)
-                    if (!compact) CinemaButton("详情",Icons.Outlined.Info,Modifier.weight(1f,false),false,sharedKey = detailKey) { model.open(film) }
-                    else LensButton(Icons.Outlined.Info,"影片详情",sharedKey = detailKey) { model.open(film) }
+                    if (!compact) CinemaButton("详情",Icons.Outlined.Info,Modifier.weight(1f,false),false,anchor = anchor) { model.open(film) }
+                    else LensButton(Icons.Outlined.Info,"影片详情",anchor = anchor) { model.open(film) }
                 }
             }
         }
         if (resume) LinearProgressIndicator({ saved.progress },Modifier.align(Alignment.BottomStart).fillMaxWidth()
-            .height(4.dp),color = sky.indicator,trackColor = pearl.copy(.22f))
+            .height(4.dp).coverDecor(anchor),color = sky.indicator,trackColor = pearl.copy(.22f))
     }
 }
 

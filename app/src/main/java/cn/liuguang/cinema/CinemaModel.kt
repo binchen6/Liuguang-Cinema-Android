@@ -1697,22 +1697,26 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         if (position < 0) message = "这条线路没有同名分集，请重新选择"
     }
     private fun hintsKey(scope: String) = listOf(scope,if (scope==CUSTOM_SCOPE) searchSubset.sorted().joinToString(",") else "",
-        store.flag(FilmDiscovery.SUGGEST),
-        store.flag(FilmDiscovery.SITE_HINTS),store.biliRevision.value,store.driveRevision.value).joinToString("|")
+        store.flag(FilmDiscovery.SUGGEST,FilmDiscovery.DEFAULT_DISCOVERY_ENABLED),
+        store.flag(FilmDiscovery.SITE_HINTS,FilmDiscovery.DEFAULT_DISCOVERY_ENABLED),
+        store.biliRevision.value,store.driveRevision.value).joinToString("|")
     internal suspend fun instantPredictions(term: String, scope: String = searchScope, remote: List<String> = emptyList(),
                                     library: List<Film> = emptyList()): List<String> {
         if (term.isBlank() || store.flag("private")) { predictionCache.clear(); return emptyList() }
-        val history = store.array("searches").strings()
-        val local = sequenceOf(page.current.films,page.home.films,library,search.results).flatten()
-            .filter { matchesScope(it.site,scope,searchSubset) }.map { it.name }.take(500).toList()
+        val subset = searchSubset
         val cached = predictionCache.names(catalog.generation.value,hintsKey(scope),term)
-        val online=remote+cached
-        return withContext(Dispatchers.Default) { rankPredictions(term,history,local,online) }
+        val online = remote + cached
+        return withContext(Dispatchers.Default) {
+            val pages = catalog.predictionPages { matchesScope(it,scope,subset) }.flatten().take(1400)
+            val local = sequenceOf(page.current.films,page.home.films,library,search.results,pages).flatten()
+                .filter { matchesScope(it.site,scope,subset) }.map { it.name }.distinct().take(1800).toList()
+            rankPredictions(term,store.array("searches").strings(),local,online)
+        }
     }
     internal suspend fun streamPredictions(term: String, scope: String, library: List<Film> = emptyList(),
                                             update: (List<String>) -> Unit) {
-        val common = store.flag(FilmDiscovery.SUGGEST)
-        val sitesAllowed = store.flag(FilmDiscovery.SITE_HINTS)
+        val common = store.flag(FilmDiscovery.SUGGEST,FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)
+        val sitesAllowed = store.flag(FilmDiscovery.SITE_HINTS,FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)
         if (!FilmDiscovery.canSuggest(term) || store.flag("private") || !common && !sitesAllowed) return
         val revision = catalog.generation.value
         val key = hintsKey(scope)
@@ -1744,16 +1748,27 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
             }
             if (!sitesAllowed) return@supervisorScope
             val candidates = catalog.sites().filter { matchesScope(it.hash,scope,searchSubset) }
-            val sites = searchOrder(candidates.filter { catalog.authorized(it) && predictionCache.healthy(it.hash) &&
-                (it.directApi.isNotBlank() || it.xbpq || search.results.any { film -> film.site == it.hash } && search.revision == revision) },
-                selected,store.array("pinnedSites").strings(),emptyMap()).take(2)
-            for (site in sites) launch {
-                try {
-                    val page = withTimeoutOrNull(1800) { catalog.query(site,CatalogRequest("search",term)) }
-                    if (page == null) predictionCache.failed(site.hash)
-                    else if (catalog.find(site.hash) === site) publish(page.films.filter { it.vodTag.isBlank() }.map { it.name }.take(6))
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { predictionCache.failed(site.hash) }
+            val sites = searchOrder(candidates.filter { catalog.authorized(it) && it.offersSearch && predictionCache.healthy(it.hash) },
+                selected,store.array("pinnedSites").strings(),emptyMap()).take(FilmDiscovery.DEFAULT_SITE_PREDICTION_LIMIT)
+            val slots = Semaphore(3)
+            withTimeoutOrNull(3400) {
+                coroutineScope {
+                    for (site in sites) launch {
+                        slots.withPermit {
+                            try {
+                                val page = withTimeoutOrNull(1600) { catalog.query(site,CatalogRequest("search",term)) }
+                                if (page == null) predictionCache.failed(site.hash)
+                                else if (catalog.find(site.hash) === site) {
+                                    val relevance = SearchRelevance(term)
+                                    val names = page.films.filter { it.vodTag.isBlank() && relevance.title(it.name) >= 500 }
+                                        .map { it.name }.distinct().take(8)
+                                    publish(names)
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { predictionCache.failed(site.hash) }
+                        }
+                    }
+                }
             }
         }
         currentCoroutineContext().ensureActive()

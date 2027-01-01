@@ -40,6 +40,14 @@ internal fun tvKeyChoices(group: Int): Map<Int,String> {
 internal fun deleteTvLetter(value: String): String =
     if (value.isEmpty()) value else value.substring(0,value.offsetByCodePoints(value.length,-1))
 
+internal fun tvMultiTapLetters(group: Int): String = if (group in 2..9) keyLetters[group].filter(Char::isLetter) else ""
+
+internal fun tvMultiTapIndex(current: Int, group: Int, sameGroup: Boolean): Int {
+    val letters = tvMultiTapLetters(group)
+    if (letters.isEmpty()) return 0
+    return if (sameGroup) (current + 1) % letters.length else 0
+}
+
 @Stable internal class TvKeypad {
     val field = FocusRequester()
     val keys = List(10) { FocusRequester() }
@@ -52,17 +60,23 @@ internal fun deleteTvLetter(value: String): String =
     var group by mutableIntStateOf(0)
         private set
     var destination by mutableIntStateOf(0)
+    private var cycleGroup = 0
+    private var cycleIndex = 0
+    private var lastCycleAt = 0L
     fun open(number: Int) {
         if (number !in 1..9 || typing) return
+        if (group != number) cycleGroup = 0
         group = number
         destination = 5
     }
     fun close() {
+        cycleGroup = 0
         destination = group
         group = 0
     }
 
-    fun handle(event: KeyEvent,append: (String)->Unit,erase: ()->Unit): Boolean {
+    fun handle(event: KeyEvent,append: (String)->Unit,erase: ()->Unit,
+               replaceLast: (String)->Unit = {}): Boolean {
         if (typing) return false
         val native = event.nativeKeyEvent
         val digit = when (native.keyCode) {
@@ -73,7 +87,17 @@ internal fun deleteTvLetter(value: String): String =
         val down = event.type == KeyEventType.KeyDown
         when {
             event.key == Key.Search -> if (!down && !native.isCanceled) { close(); typing=true }
-            digit > 0 -> if (down && native.repeatCount == 0) open(digit)
+            digit > 0 -> if (down && native.repeatCount == 0) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                val letters = tvMultiTapLetters(digit)
+                if (group == digit && letters.isNotEmpty()) {
+                    val same = cycleGroup == digit && now - lastCycleAt in 0L..950L
+                    cycleIndex = tvMultiTapIndex(cycleIndex,digit,same)
+                    if (same) replaceLast(letters[cycleIndex].toString()) else append(letters[cycleIndex].toString())
+                    cycleGroup = digit
+                    lastCycleAt = now
+                } else open(digit)
+            }
             digit == 0 -> if (down && native.repeatCount == 0) { close(); append("0") }
             native.keyCode == NativeKey.KEYCODE_DEL -> if (down) { close(); erase() }
             else -> return false
@@ -293,7 +317,7 @@ internal fun deleteTvLetter(value: String): String =
             }
             if (showHint) {
                 val help = when {
-                    expanded -> "方向键选字，返回收起"
+                    expanded -> "方向选字 · 连按数字换字母"
                     helpWidth >= 228.dp -> "输入框按确定打字 · 菜单键选站"
                     helpWidth >= 188.dp -> "输入框按确定 · 菜单选站"
                     else -> "输入框按确定打字"

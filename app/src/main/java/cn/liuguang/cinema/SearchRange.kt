@@ -91,7 +91,7 @@ internal class SearchPredictions(private val clock: () -> Long = { System.nanoTi
         cache[Key(revision,scope,text)]?.takeIf { it.expires > clock() }?.let { return it.names }
         return (text.length-1 downTo 2).asSequence().flatMap { length ->
             cache[Key(revision,scope,text.take(length))]?.takeIf { it.expires > clock() }?.names.orEmpty().asSequence()
-        }.filter { it.contains(query,true) }.distinct().take(8).toList()
+        }.distinct().take(24).toList()
     }
     fun put(revision: Long,scope: String,query: String,names: List<String>) {
         cache.entries.removeAll { it.value.expires <= clock() || it.key.revision != revision }

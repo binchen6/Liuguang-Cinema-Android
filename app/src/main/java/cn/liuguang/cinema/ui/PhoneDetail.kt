@@ -109,14 +109,21 @@ import cn.liuguang.cinema.data.*
             verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 14.dp)) {
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 17.dp)) {
                 val shape = RoundedCornerShape(12.dp)
-                Box(Modifier.width(poster).aspectRatio(.695f).shadow(13.dp,shape).border(1.dp,pearl.copy(.22f),shape).clip(shape)) {
-                    val sourceWide = LocalSharedRoute.current?.active
-                        ?.takeIf { it.identity == film.identity }?.wide ?: false
-                    Artwork(film,sourceWide,Modifier.matchParentSize().sharedArtwork(film,"detail",sourceWide,target = true),
-                        edge = true,tmdbSummary = state.tmdb?.summary)
-                    if (showResume && resume.duration > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(ink.copy(.64f))) {
-                        Box(Modifier.fillMaxWidth(resume.progress).fillMaxHeight().background(signal))
+                val anchor = LocalCoverJourney.current?.top?.takeIf { it.key.identity == film.identity }
+                val decor = if (anchor != null) Modifier.coverDecor(anchor,destination = true) else Modifier
+                Box(Modifier.width(poster).aspectRatio(.695f)) {
+                    Box(Modifier.matchParentSize().then(decor).shadow(13.dp,shape))
+                    Box(Modifier.matchParentSize().clip(shape)) {
+                        if (anchor != null) Artwork(film,anchor.key.wide,
+                            Modifier.matchParentSize().sharedArtwork(anchor,destination = true,cornerDp = 12f),
+                            edge = true,tmdbSummary = state.tmdb?.summary,pin = anchor.pin,report = anchor::accept)
+                        else Artwork(film,false,Modifier.matchParentSize(),edge = true,tmdbSummary = state.tmdb?.summary)
+                        if (showResume && resume.duration > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp)
+                            .background(ink.copy(.64f)).then(decor)) {
+                            Box(Modifier.fillMaxWidth(resume.progress).fillMaxHeight().background(signal))
+                        }
                     }
+                    Box(Modifier.matchParentSize().then(decor).border(1.dp,pearl.copy(.22f),shape))
                 }
                 Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text(film.name,style = if (small) typography.titleLarge else typography.headlineSmall,color = pearl,

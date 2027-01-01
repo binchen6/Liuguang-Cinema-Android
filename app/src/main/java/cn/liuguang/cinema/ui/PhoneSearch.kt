@@ -87,12 +87,11 @@ import org.json.JSONArray
         SearchTool(model,film,target,origin)
         return
     }
-    val sharedOrigin = "search-results"
-    val sharedKey = SharedArtworkKey(film.identity,sharedOrigin,false)
+    val anchor = coverAnchor(film,"search-results",false)
     FilmSummary(model,film,Modifier.focusRing(radius,Optic.Card).clip(radius)
-        .filmAction(if (target.tool) "选择来源" else "打开详情",sharedKey = if (target.tool) null else sharedKey) {
+        .filmAction(if (target.tool) "选择来源" else "打开详情",anchor = if (target.tool) null else anchor) {
             if (target.tool) picking=true else model.open(film)
-        },site = origin,sharedOrigin = sharedOrigin) {
+        },site = origin,anchor = anchor) {
         if (many) {
             Row(Modifier.focusRing(glassPill).clip(glassPill).heightIn(min = 48.dp)
                 .clickable(role = Role.Button,onClickLabel = "查看其他片源") { picking = true }, verticalAlignment = Alignment.CenterVertically) {
@@ -164,7 +163,7 @@ import org.json.JSONArray
     val term = model.query.trim()
     val input = term.isBlank() || term != state.keyword
     val discoverable = input && scopes.isNotEmpty() && !store.flag("private")
-    val popular = discoverable && store.flag(FilmDiscovery.POPULAR)
+    val popular = discoverable && store.flag(FilmDiscovery.POPULAR,FilmDiscovery.DEFAULT_DISCOVERY_ENABLED)
     val suggest = discoverable && term.isNotBlank()
     val discovery = if (model.screen == Screen.Search && (popular || suggest))
         discoveryRows(model,term,edited,popular,suggest) else null
@@ -180,17 +179,20 @@ import org.json.JSONArray
         }
         groups
     }
-    val suggestions = key(model.page,term,model.searchScope,model.searchSubset,input) {
+    val suggestions = key(model.page,term,model.searchScope,model.searchSubset,input,generation) {
         val page = model.page
         val scope = model.searchScope
         val subset = model.searchSubset
         val rows by produceState<List<Film>>(emptyList()) {
             if (input) value = withContext(Dispatchers.Default) {
-                val pool = (page.current.films.asSequence() + page.home.films.asSequence())
+                val pages = if (term.isBlank()) emptySequence() else model.catalog.predictionPages {
+                    matchesScope(it,scope,subset)
+                }.asSequence().flatten()
+                val pool = (page.current.films.asSequence() + page.home.films.asSequence() + pages)
                     .filter { matchesScope(it.site,scope,subset) }.distinctBy { it.identity }
                 if (term.isBlank()) pool.take(9).toList() else {
                     val matcher = SearchRelevance(term)
-                    pool.take(500).map { it to matcher.score(it) }.filter { it.second > 0 }
+                    pool.take(1800).map { it to matcher.score(it) }.filter { it.second > 0 }
                         .sortedByDescending { it.second }.take(9).map { it.first }.toList()
                 }
             }

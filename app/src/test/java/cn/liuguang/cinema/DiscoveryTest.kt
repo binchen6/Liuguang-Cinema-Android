@@ -31,6 +31,10 @@ class DiscoveryTest {
         assertTrue(calls.single().endsWith("?q=%E6%98%9F%E4%BA%91"))
         assertFalse(Vault.preferences.contains(FilmDiscovery.POPULAR))
         assertFalse(Vault.preferences.contains(FilmDiscovery.SUGGEST))
+        for (key in listOf(FilmDiscovery.POPULAR,FilmDiscovery.SUGGEST,FilmDiscovery.SITE_HINTS,"douban.enabled")) {
+            assertTrue(key,FilmDiscovery.switchDefault(key))
+        }
+        assertFalse(FilmDiscovery.switchDefault("unrelated"))
     }
 
     @Test fun explicitRetryIsScopedAndCannotWriteAfterPermissionChanges() = runBlocking {
