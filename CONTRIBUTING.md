@@ -210,7 +210,7 @@ adb -s $serial shell am instrument -w -r -e picture 1 -e decoder hardware -e req
 
 ## 覆盖升级与检查更新
 
-- 公开前用 `Test-ReleaseApk.ps1 -Signed -UpgradeFrom` 核对[包名、签名与版本](https://developer.android.com/google/play/app-updates)。3.3.2 的基线是上个正式版 3.3.1，版本码应从 `30301` 升到 `30302`。不能用调试包验证升级。
+- 公开前用 `Test-ReleaseApk.ps1 -Signed -UpgradeFrom` 核对[包名、签名与版本](https://developer.android.com/google/play/app-updates)。3.3.3 的基线是上个正式版 3.3.2，版本码应从 `30302` 升到 `30303`。不能用调试包验证升级。
 - 在固定的手机、电视只读测试实例中，安装上个正式版并记录 UID、首次安装时间。导入测试仓，收藏一部影片，播放非首集，暂停后记下线路、集号和进度。另测一项非默认设置。联动复验使用独立电脑配置，配对后先停止同步，避免重建数据。
 - 用 `adb -s $serial install -r $apk` 在同一 Android 用户下覆盖安装已校验的草稿 APK。不要卸载、清数据、恢复备份或重新导入。核对 UID、首次安装时间、版本码和本地数据，恢复网络后检查目录、续播和自动重连。仅保留脱敏结果。
 - 公开后从保留旧版的独立实例打开「我的 → 关于流光影院 → 检查更新」，核对目标版本、发布页、下载与系统安装器。新版再次检查不应提示升级。域名解析受限时核对备用 DNS。另用 `ExternalMediaDeviceTest` 检查文件名、超时、删除与取消后的旧结果。
@@ -219,7 +219,7 @@ adb -s $serial shell am instrument -w -r -e picture 1 -e decoder hardware -e req
 
 运行 `./scripts/Test-ReleaseDocs.ps1` 核对版本记录、签名示例、原生源码链接及相对路径。主分支与标签在编译前也会运行该检查。
 
-Linux 构建复用 Gradle 依赖缓存。CI 限制为两个工作线程，Gradle 堆上限 5 GiB，Kotlin 编译在同一进程运行。打包失败时检查 `--stacktrace` 输出。单凭 `IncrementalSplitterRunnable` 的任务名不能断定原因。本机继续使用工作区已有的增量构建配置。
+Linux 构建复用 Android SDK、公开校验资源、Gradle 依赖缓存与本地 `--build-cache`，并拆分为 `verify-debug`（单测与 `androidTest` 编译）与 `build-release`（正式 APK、`lintRelease` 与 `Test-ReleaseApk.ps1`）两个并行任务，各用 4 工作线程与 6 GiB 堆上限，Kotlin 编译在同一进程运行。打包失败时检查 `--stacktrace` 输出。单凭 `IncrementalSplitterRunnable` 的任务名不能断定原因。本机继续使用工作区已有的增量构建配置。
 
 1. 核实远端分支与标签，更新 `versionName`、`versionCode`、版本说明、原生依赖表及摘要。主分支的[构建工作流](.github/workflows/release.yml)需通过。确认新标签尚不存在后建立同名正式版草稿，保留空附件。
 2. 为已验证的提交推送新标签。标签构建会核对草稿、重新构建并校验 APK。下载当前提交的 `Android-verified-<SHA>` 归档，逐项比对 `commit.txt`、未签名 APK 与 SHA-256。签名密钥不进入 CI。
@@ -228,9 +228,9 @@ Linux 构建复用 Gradle 依赖缓存。CI 限制为两个工作线程，Gradle
 5. 上传经过签名验证的 APK、原生组件源码包及每个文件的 SHA-256。重新下载草稿附件，确认文件大小和摘要。核对签名证书，在手机与电视测试启动和媒体播放。验证完成后才能公开，复查标签、下载链接和应用内更新检查。失败时保留草稿与日志，不覆盖已推送的标签。
 
 ```powershell
-./scripts/Sign-ReleaseApk.ps1 -Tag v3.3.2 -Apk ./build/verified/app-release-unsigned.apk -Output ./build/Liuguang-Cinema-Android-3.3.2.apk
-./scripts/Test-ReleaseApk.ps1 -Tag v3.3.2 -Signed -Apk ./build/Liuguang-Cinema-Android-3.3.2.apk `
-    -UpgradeFrom ./build/Liuguang-Cinema-Android-3.3.1.apk `
+./scripts/Sign-ReleaseApk.ps1 -Tag v3.3.3 -Apk ./build/verified/app-release-unsigned.apk -Output ./build/Liuguang-Cinema-Android-3.3.3.apk
+./scripts/Test-ReleaseApk.ps1 -Tag v3.3.3 -Signed -Apk ./build/Liuguang-Cinema-Android-3.3.3.apk `
+    -UpgradeFrom ./build/Liuguang-Cinema-Android-3.3.2.apk `
     -ExpectedCertificate ec4cfb37ef3e86e0470b4790c6e044832dd37929c41bf2c9a5d625aa7695e429
-./scripts/New-NativeSourceArchive.ps1 -Destination ./build/Liuguang-Cinema-Android-3.3.2-native-sources.zip
+./scripts/New-NativeSourceArchive.ps1 -Destination ./build/Liuguang-Cinema-Android-3.3.3-native-sources.zip
 ```

@@ -62,6 +62,20 @@ internal fun searchTimeoutMs(site: Site, warmSession: Boolean, warmMs: Long, col
         else -> warmMs
     }
 
+/** Script and non-script sources share the caller's global slots; script sites additionally
+ * obey their own script cap. Strict lock order slots -> scriptSlots prevents deadlocks. */
+internal suspend fun <T> withSearchConcurrencyPermits(
+    slots: Semaphore, scriptSlots: Semaphore, script: Boolean, block: suspend () -> T
+): T = slots.withPermit {
+    if (script) scriptSlots.withPermit { block() } else block()
+}
+
+internal fun allowColdSearchRetry(
+    result: CatalogPage?, refresh: Boolean, page: Int, requiresDirectory: Boolean, script: Boolean,
+    fromPeer: Boolean, settingsDirectory: Boolean, curated: Boolean, bili: Boolean, fanOutSize: Int
+): Boolean = result == null && !refresh && page == 1 && requiresDirectory && !script &&
+    !fromPeer && !settingsDirectory && !curated && !bili && fanOutSize <= 2
+
 /** Main-dispatcher owner for one keyword, scope and catalog generation. Retry
  * joins the same per-component and global limits, never a second global search. */
 internal class SearchBatch(
@@ -162,13 +176,13 @@ internal class SearchBatch(
                 }
                 // A cold JAR can finish initialization just after the first query budget.
                 // Its warm session gets one short retry regardless of catalog fan-out size.
-                if (result != null || refresh || row.page != 1 || !site.requiresDirectory ||
-                    site.script || site.fromPeer || site.settingsDirectory || site.curated || site.bili) return result
+                if (!allowColdSearchRetry(result, refresh, row.page, site.requiresDirectory, site.script,
+                        site.fromPeer, site.settingsDirectory, site.curated, site.bili, sites.size)) return result
                 ensureActive()
                 return withTimeoutOrNull(2_800L) { query(site,1,true) }
             }
             suspend fun request(): CatalogPage? =
-                (if (site.script) scriptSlots else slots).withPermit { perform() }
+                withSearchConcurrencyPermits(slots, scriptSlots, site.script) { perform() }
             var count = 0
             val phase = try {
                 val answer = if (site.requiresDirectory) {

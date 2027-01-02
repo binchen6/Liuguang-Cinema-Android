@@ -45,7 +45,6 @@ import androidx.compose.foundation.selection.selectable
             val req = if (tab) second else first
             val otherReq = if (tab) first else second
             Box(Modifier.weight(1f).heightIn(min=56.dp).focusRequester(req)
-                .tvFocusSelect(enabled = !active, selected = active, delayMs = 60L) { select(tab) }
                 .tvWrapKeys(index, 2, horizontal = true) { _ -> runCatching { otherReq.requestFocus() } }
                 .focusRing(controlRadius).clip(controlRadius)
                 .background(if (active) palette.primaryContainer else palette.surfaceVariant)

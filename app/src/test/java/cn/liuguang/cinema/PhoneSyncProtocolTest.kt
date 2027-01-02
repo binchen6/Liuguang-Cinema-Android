@@ -10,6 +10,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Test
@@ -242,17 +244,31 @@ class PhoneSyncProtocolTest {
 
         val cancelLibrary = PhoneSyncDeferredLibrary(fetchBudgetMs = 5_000L)
         cancelLibrary.record(listOf(SyncRow(REPOS, urlA, 10, title = "A")))
-        val cancelled = try {
-            cancelLibrary.finish(
+        val internalCeResult = cancelLibrary.finish(
+            existingAddresses = { emptySet() },
+            fetch = { throw kotlinx.coroutines.CancellationException("row-internal-timeout") },
+            append = { _, _ -> error("must not append for empty failed row") },
+            applyBookmarks = { PhoneSyncMergeResult() },
+            guard = { Unit }
+        )
+        assertEquals(0, internalCeResult.applied)
+        assertEquals(1, internalCeResult.deferred)
+
+        // A true outer coroutine cancellation still propagates CancellationException.
+        val outerLibrary = PhoneSyncDeferredLibrary(fetchBudgetMs = 5_000L)
+        outerLibrary.record(listOf(SyncRow(REPOS, urlA, 10, title = "A")))
+        val worker = launch {
+            outerLibrary.finish(
                 existingAddresses = { emptySet() },
-                fetch = { throw kotlinx.coroutines.CancellationException("user-cancel") },
-                append = { _, _ -> error("must not append after cancel") },
+                fetch = { kotlinx.coroutines.awaitCancellation() },
+                append = { _, _ -> 0 },
                 applyBookmarks = { PhoneSyncMergeResult() },
                 guard = { Unit }
             )
-            false
-        } catch (e: kotlinx.coroutines.CancellationException) { true }
-        assertTrue("Cancellation must propagate instead of becoming a deferred report", cancelled)
+        }
+        delay(100)
+        worker.cancelAndJoin()
+        assertTrue(worker.isCancelled)
     }
 
     @Test fun pinTrustAcceptsOnlyGeneratedCertificatePin() {

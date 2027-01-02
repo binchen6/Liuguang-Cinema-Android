@@ -291,14 +291,18 @@ fun SystemAdapt(model: CinemaModel) {
                     }
                     Action(
                         title = when {
-                            pinState.inFlight != null -> "正在添加小部件 · 请在桌面确认"
+                            pinState.inFlight != null -> "取消当前添加流程"
                             bothAdded -> "均已添加到桌面 · 再添加一套"
                             else -> "一键添加两个桌面小部件"
                         },
                         icon = Icons.AutoMirrored.Outlined.AddToHomeScreen, primary = true,
-                        enabled = pinState.inFlight == null, modifier = Modifier.fillMaxWidth()) {
-                        val result = WidgetPinCoordinator.pin(context, both = true, forceAdditional = bothAdded)
-                        model.alert(result.message)
+                        enabled = true, modifier = Modifier.fillMaxWidth()) {
+                        if (pinState.inFlight != null) {
+                            WidgetPinCoordinator.cancelCurrent(context)
+                        } else {
+                            val result = WidgetPinCoordinator.pin(context, both = true, forceAdditional = bothAdded)
+                            model.alert(result.message)
+                        }
                     }
                 }
             }

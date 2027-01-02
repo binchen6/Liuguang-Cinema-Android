@@ -237,6 +237,25 @@ internal fun linkErrorCode(ex: Throwable): String = when (ex) {
     else -> "read-failed"
 }
 
+/** Runs a PC sync request; an internal CancellationException while this worker is still
+ * active is treated as an ordinary sync failure rather than closing the connection. */
+internal suspend fun runLinkSyncAccept(grant: SyncGrant, sync: SyncEndpoint, request: JSONObject): JSONObject =
+    try {
+        grant.checkRequest(request)
+        sync.accept(request)
+    } catch (ex: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        JSONObject().put("error", "sync")
+    } catch (_: Exception) { JSONObject().put("error", "sync") }
+
+/** Non-blocking queue hand-off. Only a successful trySend advances lastSync so a retry
+ * of an unqueued id is never deduplicated away. */
+internal fun enqueueLinkSyncFrame(syncQueue: Channel<JSONObject>, frame: JSONObject, id: Long, lastSync: Long): Pair<Long, Boolean> {
+    if (id <= lastSync) return lastSync to false
+    val ok = syncQueue.trySend(frame).isSuccess
+    return (if (ok) id else lastSync) to ok
+}
+
 /** Transport keeps its handshake identity while additive repository imports refresh sites live;
  * revocations are enforced per request and by the service's authorization signals. */
 internal class LinkClient(
@@ -322,12 +341,7 @@ internal class LinkClient(
             try {
                 for (request in syncQueue) {
                     val id = request.optLong("id", -1L)
-                    val response = try {
-                        grant.checkRequest(request)
-                        sync.accept(request)
-                    }
-                        catch (ex: CancellationException) { close(); throw ex }
-                        catch (_: Exception) { JSONObject().put("error", "sync") }
+                    val response = runLinkSyncAccept(grant, sync, request)
                     ensureActive()
                     try {
                         sync.checkCurrent()
@@ -393,8 +407,18 @@ internal class LinkClient(
                             if (recent) rejected.put("progress", true)
                             io.send(rejected)
                         } else {
-                            lastSync = id
-                            syncQueue.trySend(frame)
+                            val (nextLastSync, queued) = enqueueLinkSyncFrame(syncQueue, frame, id, lastSync)
+                            if (queued) lastSync = nextLastSync
+                            else {
+                                val recent = grant.progress && frame.opt("progress") == true
+                                val busy = JSONObject().put("error", "busy").put("id", id)
+                                    .put("kind", "synced").put("scopes", if (recent) HISTORY else grant.scopes)
+                                if (!grant.legacy) busy.put("syncDirection", grant.direction.bits)
+                                if (recent) busy.put("progress", true)
+                                try { io.send(busy) }
+                                catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { close(); break }
+                            }
                         }
                     }
                     "cancel" -> pending.remove(frame.getLong("id"))?.cancel()

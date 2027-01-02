@@ -55,6 +55,30 @@ import kotlinx.coroutines.flow.MutableStateFlow
 internal fun Playback.forStreamReresolve(position: Long = start): Playback =
     copy(stream = "", resolvedIndex = -1, start = position, manifest = null)
 
+internal const val MANUAL_RETRY_RECOVER_EMPTY = false
+
+/** Only spider/parser indirection (non-web token or rewritten stream URL) needs re-resolution. */
+internal fun isIndirectResolvedStream(item: Playback): Boolean =
+    item.episode.url.isNotBlank() &&
+        (!item.episode.url.web() || (item.stream.isNotBlank() && item.stream != item.episode.url))
+
+internal fun retryShouldOpenDirect(item: Playback): Boolean {
+    if (item.driveMedia != null || item.cacheId.isNotEmpty() || item.cast != null) return true
+    val playableUrl = item.stream.ifBlank { item.episode.url }
+    if (!playableUrl.web()) return true
+    return !isIndirectResolvedStream(item)
+}
+
+internal data class ProgressCommitDecision(val position: Long, val notifyWidgets: Boolean)
+
+/** Pure position selection used inside the atomic store-locked commit block. */
+internal fun planProgressCommit(position: Long, lastSaved: Long, ended: Boolean, ticketTarget: Long?,
+                               periodic: Boolean): ProgressCommitDecision? {
+    val pos = ProgressSchedule.positionToSave(position, lastSaved, ended, ticketTarget) ?: return null
+    val notify = !periodic || lastSaved < 0L || pos / 10_000L != lastSaved / 10_000L
+    return ProgressCommitDecision(pos, notify)
+}
+
 /** Applies the local cloud acceleration settings to playback buffering and connections. */
 internal object CloudPlayback {
     private val cloudHosts = listOf(
@@ -459,6 +483,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
     private var recovery: Job? = null
+    private var retryJob: Job? = null
     private val attempted = mutableSetOf<Int>()
     private var recoverySite: Site? = null
     private var recoveryRevision = -1L
@@ -1706,8 +1731,7 @@ class PlaybackService : MediaSessionService() {
         // Re-resolve only when the episode actually went through a spider/parser indirection
         // (non-HTTP episode token or resolved stream differs from raw episode URL); a plain static
         // 403 URL has no resolver to mint a fresh signature and must not trigger futile retries.
-        val resolvedIndirect = item.episode.url.isNotBlank() &&
-            (!item.episode.url.web() || (item.stream.isNotBlank() && item.stream != item.episode.url))
+        val resolvedIndirect = isIndirectResolvedStream(item)
         val canReresolve = item.driveMedia == null && item.siteMedia == null && item.biliAccess == null &&
             item.film.site != "bili" && item.cast == null && resolvedIndirect &&
             (expiredHttp || networkTerminal && options.routes == "auto")
@@ -2377,17 +2401,21 @@ class PlaybackService : MediaSessionService() {
                 return@let
             }
         }
-        if (item.driveMedia != null || item.cacheId.isNotEmpty() || item.cast != null || !item.episode.url.web()) {
+        retryJob?.cancel()
+        if (retryShouldOpenDirect(item)) {
+            retryJob = null
             open(item.copy(start = pos), true)
             return@let
         }
         val epoch = selection
-        scope.launch {
+        buffering = true
+        failure = ""
+        retryJob = scope.launch {
             try {
                 var headers: Map<String, Map<String, String>> = emptyMap()
                 val refreshed = withTimeoutOrNull(15_000L) {
                     CinemaData.catalog.preparePlayback(item.forStreamReresolve(pos),
-                        recoverEmpty = options.routes == "auto") { headers = it }
+                        recoverEmpty = MANUAL_RETRY_RECOVER_EMPTY) { headers = it }
                 }
                 if (!closing && epoch == selection && current === item) {
                     if (refreshed != null && refreshed.episode.url.web())
@@ -2444,38 +2472,43 @@ class PlaybackService : MediaSessionService() {
             seekRecord = null
         }
         val item = current
-        if (owned == null || item == null || closing || !prepared || rollingWindow ||
-            ticket != null && !accessCurrent(item)) {
-            userSeeks.clear()
+        if (owned == null || item == null || closing || !prepared || rollingWindow) {
+            if (userSeeks.current === ticket && ticket != null) userSeeks.clear()
             return
         }
         val position = player.currentPosition
         val duration = player.duration
-        // Keep only lightweight position/ticket bookkeeping on the main thread;
-        // JSON history/progress serialization runs serialized on progressIo.
-        val pos: Long
-        val widgets: Boolean
-        synchronized(store) {
-            val target = if (ticket == null) null else
-                userSeeks.take(ticket,selection,store.historyGrantRevision,store.siteAccountRevision.value) ?: return
-            if (store.flag("private")) return
-            pos = ProgressSchedule.positionToSave(position,lastSaved,ended,target) ?: return
-            widgets = !periodic || lastSaved < 0L || pos / 10_000L != lastSaved / 10_000L
-            lastSaved = pos
-            lastSavedAt = SystemClock.elapsedRealtime()
-        }
+        val expectedSelection = selection
         val grant = store.historyGrantRevision
         val account = store.siteAccountRevision.value
-        val completed = if (item.audio) null else viewing.timing.completed(pos,duration)
-        if (!progressIoExecutor.isShutdown) progressIo.launch {
-            val saved = synchronized(store) {
-                if (store.historyGrantRevision != grant || store.siteAccountRevision.value != account ||
-                    store.flag("private") || !accessCurrent(item)) false
-                else { store.record(item, pos, duration, completed); true }
-            }
-            if (saved && widgets) withContext(Dispatchers.Main.immediate) {
-                runCatching { CinemaWidgets.updateAll(this@PlaybackService) }
-            }
+        // Ticket consumption, revision/private/access checks, position selection and
+        // store.record commit atomically on progressIo; lastSaved only advances on success.
+        if (progressIoExecutor.isShutdown) return
+        progressIo.launch {
+            runCatching {
+                val widgets = synchronized(store) {
+                    if (store.historyGrantRevision != grant || store.siteAccountRevision.value != account ||
+                        store.flag("private") || !accessCurrent(item)) {
+                        if (userSeeks.current === ticket && ticket != null) userSeeks.clear()
+                        null
+                    } else {
+                        val target = ticket?.targetFor(expectedSelection, grant, account)
+                        val plan = planProgressCommit(position, lastSaved, ended, target, periodic)
+                        if (ticket != null) userSeeks.take(ticket, expectedSelection, grant, account)
+                        if (plan == null) null
+                        else {
+                            val completed = if (item.audio) null else viewing.timing.completed(plan.position, duration)
+                            store.record(item, plan.position, duration, completed)
+                            lastSaved = plan.position
+                            lastSavedAt = SystemClock.elapsedRealtime()
+                            plan.notifyWidgets
+                        }
+                    }
+                }
+                if (widgets == true) withContext(Dispatchers.Main.immediate) {
+                    runCatching { CinemaWidgets.updateAll(this@PlaybackService) }
+                }
+            }.onFailure { android.util.Log.w("PlaybackService", "progress persist failed", it) }
         }
     }
     private fun releaseMagnet() {
@@ -2635,8 +2668,14 @@ class PlaybackService : MediaSessionService() {
         PlaybackHealth.end()
         persist()
         if (!progressIoExecutor.isShutdown) {
-            progressIo.launch {
-                runCatching { store.flush("progress"); store.flush("history") }
+            runCatching {
+                runBlocking {
+                    withTimeoutOrNull(1_500L) {
+                        progressIo.launch {
+                            runCatching { store.flush("progress"); store.flush("history") }
+                        }.join()
+                    }
+                }
             }
             progressIoExecutor.shutdown()
         }

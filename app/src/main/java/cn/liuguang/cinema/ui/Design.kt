@@ -454,10 +454,10 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     }
 }
 @Composable fun Tags(labels: List<String>, index: Int, onClick: (Int) -> Unit) =
-    Tags(labels,index,Modifier,true,onClick)
+    Tags(labels,index,Modifier,false,onClick)
 
 @Composable internal fun Tags(labels: List<String>, index: Int, modifier: Modifier, onClick: (Int) -> Unit) =
-    Tags(labels,index,modifier,true,onClick)
+    Tags(labels,index,modifier,false,onClick)
 
 @Composable internal fun Tags(labels: List<String>, index: Int, modifier: Modifier, autoSelectOnTv: Boolean, onClick: (Int) -> Unit) {
     val state = androidx.compose.foundation.lazy.rememberLazyListState()

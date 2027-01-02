@@ -154,8 +154,7 @@ import kotlinx.coroutines.launch
                         groups.forEachIndexed { index,group ->
                             // Natural vertical order without wrap-around up/down (first item UP must not jump to last).
                             TopicButton(page,group,selected==group.id && !filtering,true,
-                                Modifier.fillMaxWidth().focusRequester(topics.getValue(group.id))
-                                    .tvFocusSelect(enabled = !filtering, selected = selected == group.id, delayMs = 75L) { pick(group.id) }) { pick(group.id) }
+                                Modifier.fillMaxWidth().focusRequester(topics.getValue(group.id))) { pick(group.id) }
                         }
                     }
                 }
@@ -171,7 +170,6 @@ import kotlinx.coroutines.launch
                                 TopicButton(page,group,selected==group.id && !filtering,false,
                                     (if (fixed) Modifier.weight(1f) else Modifier.widthIn(min=56.dp*scale))
                                         .focusRequester(topics.getValue(group.id))
-                                        .tvFocusSelect(enabled = !filtering, selected = selected == group.id, delayMs = 75L) { pick(group.id) }
                                         .tvWrapKeys(index, groups.size, horizontal = true) { target ->
                                             runCatching { topics.getValue(groups[target].id).requestFocus() }
                                         }) { pick(group.id) }

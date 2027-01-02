@@ -919,6 +919,9 @@ object FocusIslandNotifier {
         )
     }
 
+    internal fun isUpdateNotificationOngoing(payload: FocusPayload): Boolean =
+        payload.state in setOf("正在下载", "核对安装包")
+
     fun showUpdateDownloadNotification(context: Context, store: Vault?, payload: FocusPayload) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         runCatching {
@@ -952,7 +955,7 @@ object FocusIslandNotifier {
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setShowWhen(false).setLocalOnly(true)
                 .setContentIntent(open)
-                .setOngoing(downloading || verifying || paused)
+                .setOngoing(isUpdateNotificationOngoing(effective))
                 .setAutoCancel(ready || failed)
                 .setOnlyAlertOnce(!ready && !failed)
                 .setCategory(if (ready || failed) Notification.CATEGORY_STATUS else Notification.CATEGORY_PROGRESS)

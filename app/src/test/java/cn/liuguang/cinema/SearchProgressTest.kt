@@ -111,7 +111,7 @@ class SearchProgressTest {
         } finally { batch.cancel() }
     }
 
-    @Test fun noColdRetryAfterCancelOrPageTwoOrExplicitReloadButWideSearchCanWarmRetry() = runBlocking {
+    @Test fun noColdRetryAfterCancelOrPageTwoExplicitReloadOrWideSearch() = runBlocking {
         val cold = Site("repo D","d","慢目录",3,"csp_TestDirectory")
         suspend fun verify(refresh:Boolean=false,page:Int=1,cancel:Boolean=false) {
             val started = CompletableDeferred<Unit>()
@@ -146,9 +146,9 @@ class SearchProgressTest {
         try {
             wide.start(false,emptyMap())
             withTimeout(2000) { while (state.loading) yield() }
-            assertEquals(4,calls.size)
-            assertEquals(1,calls.count { it })
-            assertEquals(SearchPhase.Complete,state.sites[cold.hash]?.phase)
+            assertEquals(3,calls.size)
+            assertEquals(0,calls.count { it })
+            assertEquals(SearchPhase.Timeout,state.sites[cold.hash]?.phase)
         } finally { wide.cancel() }
     }
 
@@ -245,29 +245,61 @@ class SearchProgressTest {
         assertEquals(50L,searchTimeoutMs(jar,false,50L,38_000L))
     }
 
-    @Test fun slowScriptsNeverConsumeDirectHttpGlobalSlots() = runBlocking {
+    @Test fun scriptsShareGlobalSlotsAndStillObeyScriptCap() = runBlocking {
         val scripts = (1..6).map { Site("https://repo.example/box.json","s$it","脚本$it",3,"https://example.org/$it.js") }
-        val direct = (1..8).map { Site("repo D$it","d$it","直连$it",4,"https://d$it.example.org/api") }
-        val scriptEntered = java.util.concurrent.atomic.AtomicInteger()
-        val directEntered = java.util.concurrent.atomic.AtomicInteger()
+        val direct = (1..6).map { Site("repo D$it","d$it","直连$it",4,"https://d$it.example.org/api") }
+        val totalActive = java.util.concurrent.atomic.AtomicInteger()
+        val maxTotal = java.util.concurrent.atomic.AtomicInteger()
+        val scriptActive = java.util.concurrent.atomic.AtomicInteger()
+        val maxScript = java.util.concurrent.atomic.AtomicInteger()
         val release = CompletableDeferred<Unit>()
         var state = SearchState("风起")
-        val batch = SearchBatch(this,state,scripts+direct,mutableMapOf(),8,
+        val batch = SearchBatch(this,state,scripts+direct,mutableMapOf(),4,
             query = { site,_,_ ->
-                if (site.script) { scriptEntered.incrementAndGet(); release.await() }
-                else { directEntered.incrementAndGet() }
-                CatalogPage(films=listOf(row(site)))
-            },publish={ state=it },clock={100L},scriptConcurrency=6)
+                val all = totalActive.incrementAndGet()
+                maxTotal.updateAndGet { maxOf(it,all) }
+                if (site.script) {
+                    val cur = scriptActive.incrementAndGet()
+                    maxScript.updateAndGet { maxOf(it,cur) }
+                }
+                try {
+                    release.await()
+                    CatalogPage(films=listOf(row(site)))
+                } finally {
+                    totalActive.decrementAndGet()
+                    if (site.script) scriptActive.decrementAndGet()
+                }
+            },publish={ state=it },clock={100L},scriptConcurrency=2)
         try {
             batch.start(false,emptyMap())
-            withTimeout(2000) {
-                while (scriptEntered.get() < 6 || directEntered.get() < 8) yield()
-            }
-            assertEquals(8,directEntered.get())
+            delay(200)
+            assertTrue("global active must never exceed 4: ${maxTotal.get()}", maxTotal.get() <= 4)
+            assertTrue("script active must never exceed scriptSlots=2: ${maxScript.get()}", maxScript.get() <= 2)
             release.complete(Unit)
             withTimeout(2000) { while (state.loading) yield() }
-            assertEquals(14,state.results.size)
+            assertEquals(12,state.results.size)
         } finally { release.complete(Unit); batch.cancel() }
+
+        val scriptOnly = (1..6).map { Site("https://repo.example/box.json","x$it","脚本$it",3,"https://example.org/x$it.js") }
+        val active = java.util.concurrent.atomic.AtomicInteger()
+        val peak = java.util.concurrent.atomic.AtomicInteger()
+        var s2 = SearchState("风起")
+        val gate = CompletableDeferred<Unit>()
+        val batch2 = SearchBatch(this,s2,scriptOnly,mutableMapOf(),8,
+            query = { site,_,_ ->
+                val cur = active.incrementAndGet()
+                peak.updateAndGet { maxOf(it,cur) }
+                try { gate.await(); CatalogPage(films=listOf(row(site))) }
+                finally { active.decrementAndGet() }
+            },publish={ s2=it },clock={100L},scriptConcurrency=2)
+        try {
+            batch2.start(false,emptyMap())
+            delay(120)
+            assertTrue("inner script cap applies even when global slots are wide: ${peak.get()}", peak.get() <= 2)
+            gate.complete(Unit)
+            withTimeout(2000) { while (s2.loading) yield() }
+            assertEquals(6,s2.results.size)
+        } finally { gate.complete(Unit); batch2.cancel() }
     }
 
     @Test fun rapidSiteCompletionsPublishInCoalescedBatches() = runBlocking {

@@ -3,6 +3,7 @@ package cn.liuguang.cinema.link
 import cn.liuguang.cinema.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
@@ -589,8 +590,10 @@ internal class PhoneSyncDeferredLibrary(
             if (ready.isNotEmpty()) bookApplied += applyBookmarks(ready).applied
         }
 
+        // Only the producer's finally closes loadedChannel. A worker's internal
+        // CancellationException while the outer scope is still active is a row-level
+        // failure and degrades to an empty batch for that row.
         val loadedChannel = Channel<List<Repository>>(Channel.BUFFERED)
-        val fetchCancel = java.util.concurrent.atomic.AtomicReference<CancellationException?>()
         withTimeoutOrNull(fetchBudgetMs) {
             coroutineScope {
                 val producer = launch {
@@ -605,12 +608,13 @@ internal class PhoneSyncDeferredLibrary(
                                             fetchMany?.invoke(row) ?: fetch(row)?.let(::listOf).orEmpty()
                                         } catch (cancelled: CancellationException) {
                                             if (!currentCoroutineContext().isActive) throw cancelled
-                                            fetchCancel.compareAndSet(null, cancelled)
-                                            loadedChannel.close()
-                                            return@withPermit
+                                            emptyList()
                                         } catch (_: Exception) { emptyList() }
                                         val bounded = repos.filter { it.catalogBytes in 1..maxRepoBytes }
-                                        if (bounded.isNotEmpty()) loadedChannel.send(bounded)
+                                        if (bounded.isNotEmpty()) {
+                                            try { loadedChannel.send(bounded) }
+                                            catch (_: ClosedSendChannelException) { currentCoroutineContext().ensureActive() }
+                                        }
                                     }
                                 }
                             }
@@ -643,7 +647,6 @@ internal class PhoneSyncDeferredLibrary(
                 }
             }
         }
-        fetchCancel.get()?.let { throw it }
         guard()
         currentCoroutineContext().ensureActive()
         if (!allBookmarksApplied) {
@@ -714,6 +717,33 @@ internal data class AuthenticatedPhoneSync(
     val io: LinkFrames, val grant: PhoneSyncGrant, val clockOffset: Long
 )
 
+/** Tracks Host→Guest send progress separately from peer-confirmed (persisted) progress.
+ * `ackedCursor` only advances on the next inbound psync or final done, never on socket send. */
+internal class PhoneSyncAckCursor(initialAcked: String) {
+    var ackedCursor: String = initialAcked
+        private set
+    var sentCursor: String = initialAcked
+        private set
+
+    fun recordPageSent(lastIdentity: String?) {
+        if (lastIdentity != null) sentCursor = lastIdentity
+    }
+
+    fun confirmNextPeerFrame(): String? {
+        if (ackedCursor == sentCursor) return null
+        ackedCursor = sentCursor
+        return ackedCursor
+    }
+
+    fun confirmDone(): String? = confirmNextPeerFrame()
+}
+
+internal fun phoneSyncListenWindowOpen(guardAlive: Boolean, nowMs: Long, inviteExpiresAt: Long, authenticatedOnce: Boolean): Boolean =
+    guardAlive && (authenticatedOnce || nowMs <= inviteExpiresAt)
+
+internal fun phoneSyncShouldReconnect(failure: Throwable?, reconnects: Int, maxReconnects: Int, guardAlive: Boolean): Boolean =
+    failure is IOException && reconnects < maxReconnects && guardAlive
+
 internal object PhoneSyncWire {
     const val MAX_ROW_BYTES = 64 * 1024
     private const val MAX_ROUNDS = 64
@@ -747,7 +777,8 @@ internal object PhoneSyncWire {
     /** Host side of challenge-response authentication. No library data is sent before this succeeds. */
     internal suspend fun hostAuthenticate(
         tls: SSLSocket, invite: PhoneSyncInvite, options: PhoneSyncOptions, deviceName: String,
-        timing: PhoneSyncTiming, guard: PhoneSyncSessionGuard, clock: () -> Long = { System.currentTimeMillis() }
+        timing: PhoneSyncTiming, guard: PhoneSyncSessionGuard, clock: () -> Long = { System.currentTimeMillis() },
+        enforceInviteTtl: Boolean = true
     ): AuthenticatedPhoneSync = withContext(Dispatchers.IO) {
         guard.attach(tls)
         tls.tcpNoDelay = true
@@ -778,7 +809,7 @@ internal object PhoneSyncWire {
             throw SecurityException("对方身份验证失败")
         }
         guard.check()
-        if (clock() > invite.expiresAt) {
+        if (enforceInviteTtl && clock() > invite.expiresAt) {
             sendError(io, invite.sid, "expired")
             throw SocketTimeoutException("配对已过期")
         }
@@ -848,8 +879,9 @@ internal object PhoneSyncWire {
         backend.beginSession()
         try {
             var failures = 0
+            var authenticatedOnce = false
             var sessionCursor = ""
-            while (guard.alive() && clock() <= invite.expiresAt) {
+            while (phoneSyncListenWindowOpen(guard.alive(), clock(), invite.expiresAt, authenticatedOnce)) {
                 guard.check()
                 server.soTimeout = 500
                 val accepted = try { server.accept() } catch (_: SocketTimeoutException) { continue }
@@ -858,12 +890,16 @@ internal object PhoneSyncWire {
                 guard.attach(tls)
                 var authenticated = false
                 try {
-                    val auth = hostAuthenticate(tls, invite, options, deviceName, timing, guard, clock)
+                    val auth = hostAuthenticate(tls, invite, options, deviceName, timing, guard, clock,
+                        enforceInviteTtl = !authenticatedOnce)
                     authenticated = true
                     val (io, grant, clockOffset) = auth
-                    val remainingMs = invite.expiresAt - clock() + timing.sessionWindowMs
-                    guard.reviseDeadline(clock() + remainingMs)
-                    guard.boundRemaining(remainingMs)
+                    if (!authenticatedOnce) {
+                        authenticatedOnce = true
+                        val remainingMs = (invite.expiresAt - clock()).coerceAtLeast(0L) + timing.sessionWindowMs
+                        guard.reviseDeadline(clock() + remainingMs)
+                        guard.boundRemaining(remainingMs)
+                    } else if (!guard.alive()) throw SocketTimeoutException("同步会话窗口已结束")
                     backend.setClockOffset(clockOffset)
                     cursors?.begin(invite.sid)
                     sessionCursor = cursors?.load(invite.sid) ?: sessionCursor
@@ -885,7 +921,7 @@ internal object PhoneSyncWire {
                     runCatching { tls.close() }
                     guard.detach(tls)
                     if (active === tls) active = null
-                    if (!guard.alive() || clock() > invite.expiresAt) throw ex
+                    if (!phoneSyncListenWindowOpen(guard.alive(), clock(), invite.expiresAt, authenticatedOnce)) throw ex
                     if (!authenticated) {
                         if (ex is PhoneSyncNoOverlap) {
                             onProgress("对方同步范围或方向与本机无交集，仍在等待新的配对")
@@ -974,7 +1010,7 @@ internal object PhoneSyncWire {
                     runCatching { currentTls.close() }
                     guard.detach(currentTls)
                     guard.check()
-                    if (ex !is IOException || reconnects >= 1 || clock() + currentSession.clockOffset >= invite.expiresAt)
+                    if (!phoneSyncShouldReconnect(ex, reconnects, maxReconnects = 1, guardAlive = guard.alive()))
                         throw ex
                     reconnects++
                     onProgress("连接中断，正在自动重连续传…")
@@ -1002,7 +1038,7 @@ internal object PhoneSyncWire {
                         }
                     }
                     if (!reconnected) throw reconnectError
-                    val remaining = invite.expiresAt - (clock() + currentSession.clockOffset) + timing.sessionWindowMs
+                    val remaining = (invite.expiresAt - (clock() + currentSession.clockOffset)).coerceAtLeast(0L) + timing.sessionWindowMs
                     guard.reviseDeadline(clock() + remaining)
                     guard.boundRemaining(remaining)
                 }
@@ -1051,7 +1087,9 @@ internal object PhoneSyncWire {
     ): PhoneSyncReport {
         val startedAt = System.nanoTime()
         val sid = guard.sid
-        var cursor = if (cursors != null) cursors.load(sid) else initialCursor
+        val persisted = if (cursors != null) cursors.load(sid) else initialCursor
+        var cursor = persisted
+        val hostSendCursor = PhoneSyncAckCursor(persisted)
         val now = clock()
         val snapshot = if (grant.send) backend.snapshot(grant.scopes)
             .asSequence()
@@ -1101,6 +1139,12 @@ internal object PhoneSyncWire {
                 } else {
                     val frame = receive(io, sid, PhoneSyncFrame.PSYNC)
                     requireFrameHeader(frame, sid, round, grant)
+                    // Receiving the next psync proves the guest received and processed
+                    // our previous psyncAck; only now commit and persist ackedCursor.
+                    hostSendCursor.confirmNextPeerFrame()?.let { acked ->
+                        cursors?.advance(sid, acked)
+                        onCursor(acked)
+                    }
                     if (frame.optLong("clock", 0L).let { kotlin.math.abs(clock() + clockOffset - it) > CLOCK_TOLERANCE_MS })
                         throw SecurityException("对方时钟偏差过大")
                     val remainingIn = frame.opt("remaining") as? Int ?: throw SecurityException("无效分页")
@@ -1121,7 +1165,7 @@ internal object PhoneSyncWire {
                         skipped += localMerged.skipped
                     }
                     received += guestRows.size
-                    val hostPage = if (grant.send) batchRows(snapshot, cursor) else SyncPage(emptyList(), 0)
+                    val hostPage = if (grant.send) batchRows(snapshot, hostSendCursor.sentCursor) else SyncPage(emptyList(), 0)
                     val hostEmpty = hostPage.rows.isEmpty() && hostPage.remaining == 0
                     val done = guestDone && hostEmpty
                     io.send(JSONObject().put("kind", "psyncAck").put("v", 1).put("sid", sid)
@@ -1131,9 +1175,11 @@ internal object PhoneSyncWire {
                         .put("remaining", hostPage.remaining).put("done", done)
                         .put("merged", localMerged.applied).put("deferred", localMerged.deferred))
                     sent += hostPage.rows.size
-                    cursor = hostPage.rows.lastOrNull()?.identity ?: cursor
-                    cursors?.advance(sid, cursor)
-                    onCursor(cursor)
+                    hostSendCursor.recordPageSent(hostPage.rows.lastOrNull()?.identity)
+                    if (done) hostSendCursor.confirmDone()?.let { acked ->
+                        cursors?.advance(sid, acked)
+                        onCursor(acked)
+                    }
                     onProgress(if (done) "同步已完成，正在保存" else "双向核对中（第 $round 批）")
                     if (done) return PhoneSyncReport(applied, deferred, sent, received, round,
                         (System.nanoTime() - startedAt) / 1_000_000L, skipped)

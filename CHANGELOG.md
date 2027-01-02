@@ -1,3 +1,24 @@
+# 流光影院 Android 3.3.3
+
+本版与电脑端 **3.3.3** 版本号对齐（`versionName` 为 `3.3.3`，`versionCode` 为 `30303`），集中修复 3.3.2 深度审查与电视端实测发现的 13 项高危/中危缺陷，并优化 CI 并行构建与缓存效率。
+
+## 电视端扫码与遥控器交互修复
+
+- **修复网盘扫码辅助按钮遮挡二维码（`DirectoryQrAssist`）**：改用 `isAttachedInDecor = false` + `isClippedToScreen = true` + `Gravity.TOP | Gravity.START` 绝对屏幕坐标定位与纯几何无遮挡算法（`computeQrAssistPlacement`），严格将「用夸克扫码」等辅助按钮置于二维码及弹窗外侧（优先下方、其次上方/左右，无空间则不显示），并增加渲染后屏幕实测重叠守卫与 Activity 根窗口回退，彻底避免按钮盖住二维码导致无法扫码。
+- **修复电视模式下次级菜单选项聚焦自动确认（`Design` / `TvPlayback` / `SettingsPage` / `PhoneHome`）**：将 `Tags` 默认 `autoSelectOnTv` 改为 `false`，并移除播放器字幕/弹幕标签、设置分类与分类条上的焦点自动触发（`tvFocusSelect`），电视模式下移动方向键浏览设置项、线路、画质、比例、字幕与筛选选项时不再自动确认生效，统一要求显式按确定键（OK/CENTER）确认。
+
+## 深度稳定性、并发安全与双端联动修复
+
+- **目录会话与搜索并发（`DirectorySessions` / `RouteRecovery` / `SearchProgress`）**：将 `DirectorySessions` 的 `open`/`close`/`unbindService` Binder IPC 全部移出 `synchronized(live)`，新增 `@Volatile` 无锁 `warmSnapshot` 消除主线程 `isWarm` ANR 风险；修复 `RouteRecovery` 同站点并发探测在共享 lane 锁上耗尽 6.5s 预算并覆盖原始错误的缺陷；`SearchProgress` 将脚本站点纳入全局 `slots` 限额、区分外层预算取消与真实目录 RPC 超时，并恢复冷重试小规模门控。
+- **双手机同步与跨端联动（`PhoneSyncProtocol` / `LinkProtocol`）**：Host 游标拆分 `sentCursor` 与 `ackedCursor`，仅在收到对端下一帧确认后再推进持久化游标，防止断线丢页；`invite.expiresAt` 仅约束首次认证前窗口，首次认证成功后放行 `sessionWindowMs`（90s）续传重连；修复 `PhoneSyncDeferredLibrary` 子协程错误关闭共享 channel 及内部取消误抛；`LinkClient` 队列满时即时回复 `error="busy"` 且不误推 `lastSync`，区分内部超时取消与协程自身取消。
+- **桌面小部件、自更新通知与播放重试落盘（`WidgetPinCoordinator` / `DeviceSettings` / `AndroidUpdates` / `FocusIslandNotifier` / `PlaybackService`）**：为小部件固定流程增加步进超时且在行进中允许点击取消复位，避免取消桌面弹窗后按钮永久禁用，并仅返回实际发起成功的组件；自更新 `Paused` 状态不再设为 `ongoing(true)`，冷启广播发现无活跃目标时自动清除残留通知并直达关于页；`PlaybackService.retry()` 对直链跳过 15s 爬虫重解析并取消并发重试；`persistProgress` 改为后台原子校验、异常捕获与 `onDestroy` 1.5s 有界刷盘。
+
+## 安装与升级
+
+从官方 3.3.2（或 3.3.1 / 3.3.0 / 3.2.5 等更早正式版）升级请直接覆盖安装，保留原应用、仓库、进度、收藏、设置和电脑配对。正式包为 `cn.liuguang.cinema`，版本码 `30303`，签名证书 SHA-256 为 `ec4cfb37ef3e86e0470b4790c6e044832dd37929c41bf2c9a5d625aa7695e429`。
+
+---
+
 # 流光影院 Android 3.3.2
 
 本版与电脑端 **3.3.2** 版本号对齐（`versionName` 为 `3.3.2`，`versionCode` 为 `30302`），完成底层凭据持久化、仓库初始化幂等与首页下拉重构、播放器手势与弹幕/老机型音频兼容解码、三端布局与分形态动效管线、下载与更新超级岛/实况通知、桌面双小部件一键添加、核心链路加载提速以及双端/双手机深度联动加固。

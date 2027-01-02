@@ -65,6 +65,7 @@ internal fun Playback.nextRecovery(site: Site?, attempted: Set<Int>, position: L
 private sealed interface RouteProbe {
     class Resolved(val line: Int, val playback: Playback?) : RouteProbe
     class Fatal(val error: Throwable) : RouteProbe
+    object StopKeepOriginal : RouteProbe
 }
 
 /** Only a foreground selection can request an authorization window. Automatic
@@ -103,10 +104,10 @@ internal suspend fun resolveSameEpisode(
                     catch (e: MissingDirectStream) { null }
                     catch (e: cn.liuguang.cinema.catalog.DirectoryGapProblem) {
                         if (e.gap == cn.liuguang.cinema.catalog.DirectoryGap.EMPTY_PLAYER) null
-                        else return@async RouteProbe.Fatal(e)
+                        else return@async RouteProbe.StopKeepOriginal
                     }
-                    catch (e: SitePlaybackInteractionException) { return@async RouteProbe.Fatal(e) }
-                    catch (e: BiliPermissionProblem) { return@async RouteProbe.Fatal(e) }
+                    catch (e: SitePlaybackInteractionException) { return@async RouteProbe.StopKeepOriginal }
+                    catch (e: BiliPermissionProblem) { return@async RouteProbe.StopKeepOriginal }
                     catch (e: UserProblem) {
                         val msg = e.message.orEmpty()
                         if (listOf("登录","授权","会员","付费","验证","403","权限").any(msg::contains))
@@ -120,6 +121,7 @@ internal suspend fun resolveSameEpisode(
 
             suspend fun apply(probe: RouteProbe): Playback? = when (probe) {
                 is RouteProbe.Fatal -> throw probe.error
+                RouteProbe.StopKeepOriginal -> throw failure
                 is RouteProbe.Resolved -> {
                     if (probe.playback != null) {
                         currentCoroutineContext().ensureActive()

@@ -9,11 +9,18 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.RemoteViews
 import androidx.core.net.toUri
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 enum class PinTarget(val simpleName: String, val label: String, val requestCode: Int) {
     CONTINUE("ContinueWatchingWidgetProvider", "继续观看", 7801),
@@ -120,6 +127,14 @@ class WidgetPinQueueMachine {
     }
 }
 
+const val WIDGET_PIN_STEP_TIMEOUT_MS = 45_000L
+
+internal fun shouldExpireWidgetPinStep(startedAtMs: Long, nowMs: Long, timeoutMs: Long = WIDGET_PIN_STEP_TIMEOUT_MS): Boolean =
+    startedAtMs > 0L && nowMs - startedAtMs >= timeoutMs
+
+internal fun pinIssuedAccepted(issuedTarget: PinTarget, issuedOk: Boolean): List<Pair<String, Boolean>> =
+    listOf(issuedTarget.simpleName to issuedOk)
+
 enum class PinStartKind { Requested, AllAlreadyPinned, Unsupported, Rejected }
 
 data class PinStartResult(
@@ -146,6 +161,8 @@ object WidgetPinCoordinator {
 
     private val lock = Any()
     private val machine = WidgetPinQueueMachine()
+    private val timeoutScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var stepTimeoutJob: Job? = null
     private var nonceCounter: Long = System.currentTimeMillis()
     private val mutableState = MutableStateFlow(WidgetPinUiState())
     val state: StateFlow<WidgetPinUiState> = mutableState.asStateFlow()
@@ -208,6 +225,8 @@ object WidgetPinCoordinator {
                     accepted = listOf(PinTarget.CONTINUE.simpleName to true, PinTarget.HUB.simpleName to true), message = msg)
             }
             val first = queue.first()
+            stepTimeoutJob?.cancel()
+            stepTimeoutJob = null
             val decision = machine.start(queue, countFor(manager, app, first), ++nonceCounter)
             val ok = decision.next?.let { issueRequest(app, manager, it, decision.nonce) } ?: false
             return if (ok) {
@@ -222,8 +241,11 @@ object WidgetPinCoordinator {
                     inFlight = machine.inFlight, step = 1, total = queue.size, message = msg,
                     revision = mutableState.value.revision + 1
                 )
-                PinStartResult(PinStartKind.Requested, queue, queue.map { it.simpleName to true }, msg)
+                scheduleStepTimeout(app, decision.nonce, first)
+                PinStartResult(PinStartKind.Requested, queue, pinIssuedAccepted(first, true), msg)
             } else {
+                stepTimeoutJob?.cancel()
+                stepTimeoutJob = null
                 machine.cancel()
                 val msg = "当前桌面拒绝了固定请求，请长按桌面空白处手动添加小部件"
                 mutableState.value = mutableState.value.copy(
@@ -266,6 +288,39 @@ object WidgetPinCoordinator {
         }
     }
 
+    fun cancelCurrent(context: Context) {
+        val app = context.applicationContext ?: context
+        synchronized(lock) {
+            stepTimeoutJob?.cancel()
+            stepTimeoutJob = null
+            machine.cancel()
+            val manager = AppWidgetManager.getInstance(app)
+            val c = manager?.let { countFor(it, app, PinTarget.CONTINUE) } ?: mutableState.value.continueCount
+            val h = manager?.let { countFor(it, app, PinTarget.HUB) } ?: mutableState.value.hubCount
+            mutableState.value = WidgetPinUiState(c, h, null, message = "已取消当前小部件添加流程",
+                revision = mutableState.value.revision + 1)
+        }
+    }
+
+    private fun scheduleStepTimeout(context: Context, expectedNonce: Long, target: PinTarget) {
+        stepTimeoutJob?.cancel()
+        val app = context.applicationContext ?: context
+        stepTimeoutJob = timeoutScope.launch {
+            delay(WIDGET_PIN_STEP_TIMEOUT_MS)
+            synchronized(lock) {
+                if (machine.nonce != expectedNonce || machine.inFlight != target) return@launch
+                machine.cancel()
+                stepTimeoutJob = null
+                val manager = AppWidgetManager.getInstance(app)
+                val c = manager?.let { countFor(it, app, PinTarget.CONTINUE) } ?: mutableState.value.continueCount
+                val h = manager?.let { countFor(it, app, PinTarget.HUB) } ?: mutableState.value.hubCount
+                mutableState.value = WidgetPinUiState(c, h, null,
+                    message = "「${target.label}」固定确认超时未完成，已自动结束当前流程，可重试或手动添加",
+                    revision = mutableState.value.revision + 1)
+            }
+        }
+    }
+
     private fun applyDecision(context: Context, manager: AppWidgetManager, decision: PinDecision) {
         val c = countFor(manager, context, PinTarget.CONTINUE)
         val h = countFor(manager, context, PinTarget.HUB)
@@ -274,6 +329,8 @@ object WidgetPinCoordinator {
                 val target = decision.next ?: return
                 val ok = issueRequest(context, manager, target, decision.nonce)
                 if (!ok) {
+                    stepTimeoutJob?.cancel()
+                    stepTimeoutJob = null
                     machine.cancel()
                     mutableState.value = WidgetPinUiState(c, h, null, message = "后续小部件固定请求未获桌面接受，可手动添加",
                         revision = mutableState.value.revision + 1)
@@ -284,8 +341,11 @@ object WidgetPinCoordinator {
                 else "已拉起「${target.label}」固定确认，请在桌面确认添加"
                 mutableState.value = WidgetPinUiState(c, h, machine.inFlight, decision.step, decision.total,
                     msg, mutableState.value.revision + 1)
+                scheduleStepTimeout(context, decision.nonce, target)
             }
             PinDecisionKind.Complete -> {
+                stepTimeoutJob?.cancel()
+                stepTimeoutJob = null
                 val msg = if (decision.total > 1) "两个桌面小部件均已确认添加到桌面" else "桌面小部件已确认添加到桌面"
                 mutableState.value = WidgetPinUiState(c, h, null, decision.step, decision.total,
                     msg, mutableState.value.revision + 1)

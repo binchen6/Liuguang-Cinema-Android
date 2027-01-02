@@ -230,38 +230,147 @@ internal class DirectoryQrAssist(
         if (!qr.readable) return
         entry.qrObserved()
         val density = owner.resources.displayMetrics.density
-        fun dp(size: Int) = (size*density).toInt()
-        val screen = Rect().also { owner.window.decorView.getWindowVisibleDisplayFrame(it) }
-        val location = IntArray(2).also { image.getLocationOnScreen(it) }
-        val below = screen.bottom - location[1] - image.height
-        val above = location[1] - screen.top
-        if (maxOf(below,above) < dp(65)) return
-        val sender = SiteQrLauncher(owner,qr,valid = {
+        fun dp(size: Int) = (size * density).toInt()
+        val screenRect = Rect().also { owner.window.decorView.getWindowVisibleDisplayFrame(it) }
+        val imgLoc = IntArray(2).also { image.getLocationOnScreen(it) }
+        val rootLoc = IntArray(2).also { root.getLocationOnScreen(it) }
+        val screen = QrBounds(screenRect.left, screenRect.top, screenRect.right, screenRect.bottom)
+        val qrRect = QrBounds(imgLoc[0], imgLoc[1], imgLoc[0] + image.width, imgLoc[1] + image.height)
+        val rootRect = QrBounds(rootLoc[0], rootLoc[1], rootLoc[0] + root.width, rootLoc[1] + root.height)
+        val sender = SiteQrLauncher(owner, qr, valid = {
             root.isAttachedToWindow && image.isAttachedToWindow && image.isShown &&
                 DirectoryWindow.currentActivity() === owner &&
-                sameDrawable(image,bitmap,drawable) &&
+                sameDrawable(image, bitmap, drawable) &&
                 !bitmap.isRecycled && (drawable !is BitmapDrawable || bitmap.generationId == version)
-        },reminders = { reminders },beforeLaunch = entry::beforeClient,
-            delivered = { delivered = qr.fingerprint },aborted = entry::leaveClient)
-        val action = Button(owner,null,android.R.attr.borderlessButtonStyle).apply {
+        }, reminders = { reminders }, beforeLaunch = entry::beforeClient,
+            delivered = { delivered = qr.fingerprint }, aborted = entry::leaveClient)
+        val popupH = dp(48)
+        val gapPx = dp(20)
+        val edgePx = dp(12)
+        val maxPopupW = (screen.width - edgePx * 2).coerceAtLeast(dp(120))
+        val action = Button(owner, null, android.R.attr.borderlessButtonStyle).apply {
             id = cn.liuguang.cinema.R.id.site_qr_client
             text = if (delivered != null && delivered != qr.fingerprint) "再次扫码 · ${qr.button}" else qr.button
             textSize = 15f
             setTextColor(Color.WHITE)
-            setPadding(dp(22),0,dp(22),0)
+            setPadding(dp(22), 0, dp(22), 0)
             background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 setColor(0xff245cc4.toInt())
             }
-            setOnClickListener { if (valid(root,image,bitmap,version,drawable)) sender.open() }
+            setOnClickListener { if (valid(root, image, bitmap, version, drawable)) sender.open() }
         }
-        val window = PopupWindow(action,ViewGroup.LayoutParams.WRAP_CONTENT,dp(48),false).apply {
+        action.measure(
+            View.MeasureSpec.makeMeasureSpec(maxPopupW, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(popupH, View.MeasureSpec.EXACTLY)
+        )
+        val popupW = action.measuredWidth.coerceIn(dp(112), maxPopupW)
+        val placement = computeQrAssistPlacement(
+            screen = screen,
+            rootRect = rootRect,
+            qrRect = qrRect,
+            popupWidth = popupW,
+            popupHeight = popupH,
+            gapPx = gapPx,
+            edgePx = edgePx
+        )
+        if (placement == null) {
+            sender.close()
+            return
+        }
+        // Use absolute screen coordinates (isAttachedInDecor=false + isClippedToScreen=true) so the
+        // popup is NEVER clamped inside a compact centered dialog window over the QR code.
+        fun createWindow(): PopupWindow = PopupWindow(action, popupW, popupH, false).apply {
             elevation = dp(5).toFloat()
+            isAttachedInDecor = false
+            isClippingEnabled = true
+            setIsClippedToScreen(true)
         }
-        val align = if (below >= above) Gravity.BOTTOM else Gravity.TOP
-        if (runCatching { window.showAtLocation(root,align or Gravity.CENTER_HORIZONTAL,0,dp(16)) }.isSuccess) {
+        val quietMargin = dp(8)
+        fun showGuarded(anchor: View, allowDecorFallback: Boolean) {
+            val window = createWindow()
+            if (runCatching { window.showAtLocation(anchor, Gravity.TOP or Gravity.START, placement.first, placement.second) }.isFailure) {
+                if (allowDecorFallback && anchor !== owner.window.decorView) {
+                    showGuarded(owner.window.decorView, allowDecorFallback = false)
+                } else {
+                    sender.close()
+                }
+                return
+            }
             launcher = sender
             popup = window
-        } else sender.close()
+            // Post-layout real-screen non-overlap guard: if any vendor/TV WindowManager still forces
+            // the popup to intersect the QR quiet zone, re-anchor onto the full-screen Activity decor
+            // view once; if still overlapping, dismiss immediately so the QR remains 100% scannable.
+            action.post {
+                if (popup !== window || !window.isShowing || !action.isAttachedToWindow || !image.isAttachedToWindow) return@post
+                val pLoc = IntArray(2).also { action.getLocationOnScreen(it) }
+                val qLoc = IntArray(2).also { image.getLocationOnScreen(it) }
+                val actualPopup = QrBounds(pLoc[0], pLoc[1], pLoc[0] + action.width.coerceAtLeast(popupW), pLoc[1] + action.height.coerceAtLeast(popupH))
+                val paddedQr = QrBounds(qLoc[0] - quietMargin, qLoc[1] - quietMargin, qLoc[0] + image.width + quietMargin, qLoc[1] + image.height + quietMargin)
+                if (boundsOverlap(actualPopup, paddedQr)) {
+                    runCatching { window.dismiss() }
+                    if (popup === window) popup = null
+                    if (allowDecorFallback && anchor !== owner.window.decorView) {
+                        showGuarded(owner.window.decorView, allowDecorFallback = false)
+                    } else {
+                        detach()
+                    }
+                }
+            }
+        }
+        showGuarded(root, allowDecorFallback = true)
     }
+}
+
+internal data class QrBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+    val centerX: Int get() = (left + right) / 2
+    val centerY: Int get() = (top + bottom) / 2
+}
+
+internal fun boundsOverlap(a: QrBounds, b: QrBounds): Boolean =
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+/** Compute absolute screen (x, y) coordinates for the QR assist pill strictly outside the QR code
+ * and any compact framing dialog border. Returns null when no non-overlapping slot fits on screen. */
+internal fun computeQrAssistPlacement(
+    screen: QrBounds,
+    rootRect: QrBounds,
+    qrRect: QrBounds,
+    popupWidth: Int,
+    popupHeight: Int,
+    gapPx: Int,
+    edgePx: Int
+): Pair<Int, Int>? {
+    if (popupWidth <= 0 || popupHeight <= 0 || qrRect.width <= 0 || qrRect.height <= 0) return null
+    val compactMargin = gapPx * 3
+    val avoidTop = if (rootRect.top <= qrRect.top && qrRect.top - rootRect.top <= compactMargin) rootRect.top else qrRect.top
+    val avoidBottom = if (rootRect.bottom >= qrRect.bottom && rootRect.bottom - qrRect.bottom <= compactMargin) rootRect.bottom else qrRect.bottom
+    val avoidLeft = if (rootRect.left <= qrRect.left && qrRect.left - rootRect.left <= compactMargin) rootRect.left else qrRect.left
+    val avoidRight = if (rootRect.right >= qrRect.right && rootRect.right - qrRect.right <= compactMargin) rootRect.right else qrRect.right
+    val minX = screen.left + edgePx
+    val maxX = screen.right - edgePx - popupWidth
+    val minY = screen.top + edgePx
+    val maxY = screen.bottom - edgePx - popupHeight
+    if (maxX < minX || maxY < minY) return null
+
+    val quiet = (gapPx / 2).coerceAtLeast(1)
+    val paddedQr = QrBounds(qrRect.left - quiet, qrRect.top - quiet, qrRect.right + quiet, qrRect.bottom + quiet)
+    val centeredX = (qrRect.centerX - popupWidth / 2).coerceIn(minX, maxX)
+    val centeredY = (qrRect.centerY - popupHeight / 2).coerceIn(minY, maxY)
+
+    val candidates = listOf(
+        centeredX to (avoidBottom + gapPx),
+        centeredX to (avoidTop - gapPx - popupHeight),
+        (avoidRight + gapPx) to centeredY,
+        (avoidLeft - gapPx - popupWidth) to centeredY
+    )
+    for ((x, y) in candidates) {
+        if (x < minX || x > maxX || y < minY || y > maxY) continue
+        val rect = QrBounds(x, y, x + popupWidth, y + popupHeight)
+        if (!boundsOverlap(rect, paddedQr)) return x to y
+    }
+    return null
 }

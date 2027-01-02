@@ -236,9 +236,8 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
             val chosen = i == selected
             Column(Modifier.heightIn(min = if (layout.tv) 54.dp else 48.dp).widthIn(min = 54.dp,max = 200.dp)
                 .then(if (layout.tv) Modifier.focusRequester(requesters.getValue(i))
-                    .tvFocusSelect(enabled = !chosen, selected = chosen, delayMs = 75L) { onSelect(i) }
                     .tvWrapKeys(i, labels.size, horizontal = true) { target ->
-                        scope.tvFocusLazyIndex(state, target, requesters, onSelect)
+                        scope.tvFocusLazyIndex(state, target, requesters, null)
                     } else Modifier)
                 .focusRing().clip(radius).semantics { this.selected = chosen }
                 .pressFeedback().clickable(role = Role.Tab) { onSelect(i) }.padding(horizontal = 10.dp),

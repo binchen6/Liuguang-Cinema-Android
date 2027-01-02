@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.SystemClock
 import cn.liuguang.cinema.BuildConfig
+import cn.liuguang.cinema.MainActivity
 import cn.liuguang.cinema.platform.FocusIslandNotifier
 import java.io.File
 import kotlinx.coroutines.*
@@ -46,6 +47,10 @@ internal class AndroidUpdates(
 ) {
     companion object {
         @Volatile internal var notificationTarget: AndroidUpdates? = null
+
+        internal fun deadUpdateActionOpensAbout(action: String?, hasTarget: Boolean): Boolean =
+            !hasTarget && (action == UpdateDownloadActionReceiver.ACTION_PAUSE ||
+                action == UpdateDownloadActionReceiver.ACTION_RESUME)
     }
 
     private val source = ReleaseSource(http)
@@ -214,7 +219,21 @@ class UpdateDownloadActionReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context?, intent: Intent?) {
-        val target = AndroidUpdates.notificationTarget ?: return
+        val appContext = context?.applicationContext ?: context ?: return
+        val target = AndroidUpdates.notificationTarget
+        if (target == null) {
+            FocusIslandNotifier.cancelUpdateDownloadNotification(appContext)
+            if (AndroidUpdates.deadUpdateActionOpensAbout(intent?.action, hasTarget = false)) {
+                runCatching {
+                    appContext.startActivity(Intent(appContext, MainActivity::class.java).apply {
+                        action = "widget_open"
+                        putExtra("widget_target", "about")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    })
+                }
+            }
+            return
+        }
         when (intent?.action) {
             ACTION_PAUSE -> target.pause()
             ACTION_RESUME -> target.resumeDownload()

@@ -816,7 +816,7 @@ class PhoneSyncSessionTest {
 
     @Test fun authenticatedDropReconnectsWithSameSidAndResumesCursor() = runBlocking<Unit> {
         val now = System.currentTimeMillis()
-        val hostRows = (1..490).map { SyncRow(FAVORITES, "fav-$it", now - 1_000, siteHash, "收藏$it") }
+        val hostRows = (1..(MAX_ROWS + 10)).map { SyncRow(FAVORITES, "fav-$it", now - 1_000, siteHash, "收藏$it") }
         val values = mutableMapOf<String, String>()
         val hostLedger = cursorLedger(values)
         val hostBackend = TestBackend(hostRows)
@@ -834,25 +834,78 @@ class PhoneSyncSessionTest {
             val firstAck = io1.receive()
             assertEquals("psyncAck", firstAck.text("kind"))
             assertEquals(MAX_ROWS, firstAck.getJSONArray("rows").length())
-            withTimeout(3_000) {
-                while (hostLedger.load(host.invite.sid).isEmpty()) delay(20)
-            }
-            val cursorBeforeDrop = hostLedger.load(host.invite.sid)
+            delay(100)
+            // Host just sent psyncAck; without the next inbound psync the persisted acked cursor stays unadvanced.
+            assertEquals("", hostLedger.load(host.invite.sid))
             firstTls.close()
             mg1.cancel()
 
             val guestReconnectBackend = TestBackend(emptyList())
             val mg2 = PhoneSyncSessionManager()
             val gg2 = mg2.start(host.invite.sid, host.invite.expiresAt + 20_000)
-            val guestReport = PhoneSyncWire.runGuest(host.invite, hostOptions, "重连访客", guestReconnectBackend, gg2, null, timing())
+            val guestReport = withTimeout(15_000) {
+                PhoneSyncWire.runGuest(host.invite, hostOptions, "重连访客", guestReconnectBackend, gg2, null, timing())
+            }
             mg2.finish(gg2)
             val hostReport = withTimeout(5_000) { host.result.await() }
 
             assertTrue("Host reconnect report should succeed: ${hostReport.exceptionOrNull()}", hostReport.isSuccess)
-            assertEquals(490 - MAX_ROWS, guestReport.received)
-            assertEquals(10, guestReconnectBackend.favIds().size)
-            assertEquals(10, hostReport.getOrThrow().sent)
-            assertNotEquals(cursorBeforeDrop, hostLedger.load(host.invite.sid))
+            assertEquals(hostRows.size, guestReport.received)
+            assertEquals(hostRows.size, guestReconnectBackend.favIds().size)
+            val orderedIdentities = hostRows.map { it.identity }.sorted()
+            assertEquals(orderedIdentities.last(), hostLedger.load(host.invite.sid))
+        } finally { host.closeHost() }
+    }
+
+    @Test fun hostCommitsAckedCursorOnlyAfterNextPeerFrameAndResendsUnackedTail() = runBlocking<Unit> {
+        val now = System.currentTimeMillis()
+        val hostRows = (1..(MAX_ROWS * 2 + 20)).map { SyncRow(FAVORITES, "tail-$it", now - 1_000, siteHash, "尾$it") }
+        val values = mutableMapOf<String, String>()
+        val hostLedger = cursorLedger(values)
+        val hostBackend = TestBackend(hostRows)
+        val hostOptions = PhoneSyncOptions(FAVORITES, PhoneSyncDirection.HOST_TO_GUEST)
+        val host = testHost(hostBackend, hostOptions, cursors = hostLedger)
+        try {
+            val firstTls = PhoneSyncTls.clientSocket(host.invite, timing())
+            val mg1 = PhoneSyncSessionManager()
+            val gg1 = mg1.start(host.invite.sid, host.invite.expiresAt + 20_000)
+            val (io1, grant1) = PhoneSyncWire.clientHandshake(firstTls, host.invite, hostOptions, "部分确认访客", timing(), gg1)
+            firstTls.soTimeout = 5_000
+            fun guestFrame(seq: Int) = JSONObject().put("kind", "psync").put("v", 1).put("sid", host.invite.sid)
+                .put("seq", seq).put("scopes", grant1.scopes).put("dir", grant1.direction.wire)
+                .put("clock", System.currentTimeMillis()).put("rows", JSONArray()).put("remaining", 0).put("done", true)
+
+            io1.send(guestFrame(1))
+            val ack1 = io1.receive()
+            assertEquals(MAX_ROWS, ack1.getJSONArray("rows").length())
+            assertEquals("", hostLedger.load(host.invite.sid))
+
+            // Second psync acknowledges page 1; ack2 carries page 2 which remains unacknowledged on drop.
+            io1.send(guestFrame(2))
+            val ack2 = io1.receive()
+            assertEquals(MAX_ROWS, ack2.getJSONArray("rows").length())
+            assertFalse(ack2.optBoolean("done"))
+            val orderedIdentities = hostRows.map { it.identity }.sorted()
+            val expectedAcked = orderedIdentities[MAX_ROWS - 1]
+            withTimeout(3_000) {
+                while (hostLedger.load(host.invite.sid) != expectedAcked) delay(15)
+            }
+            assertEquals(expectedAcked, hostLedger.load(host.invite.sid))
+            firstTls.close()
+            mg1.cancel()
+
+            val guestBackend = TestBackend(emptyList())
+            val mg2 = PhoneSyncSessionManager()
+            val gg2 = mg2.start(host.invite.sid, host.invite.expiresAt + 20_000)
+            val guestReport = withTimeout(15_000) {
+                PhoneSyncWire.runGuest(host.invite, hostOptions, "续传访客", guestBackend, gg2, null, timing())
+            }
+            mg2.finish(gg2)
+            assertTrue(withTimeout(5_000) { host.result.await() }.isSuccess)
+            // Reconnect resumes from acked end of page 1, resending unacknowledged page 2 + page 3 via LWW merge.
+            assertEquals(hostRows.size - MAX_ROWS, guestReport.received)
+            assertEquals(hostRows.size - MAX_ROWS, guestBackend.favIds().size)
+            assertEquals(orderedIdentities.last(), hostLedger.load(host.invite.sid))
         } finally { host.closeHost() }
     }
 
