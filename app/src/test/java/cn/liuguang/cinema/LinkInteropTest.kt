@@ -153,7 +153,7 @@ class LinkInteropTest {
         assertEquals(bookmark,SyncRow.read(bookmark.copy(line="1",episode="2",position=100,duration=200).json()))
     }
 
-    @Test fun blockingBluetoothTimeoutAndCancellationCloseBeforeJoining() = runBlocking {
+    @Test fun blockingBluetoothTimeoutAndCancellationCloseBeforeJoining() = runBlocking<Unit> {
         val blocked = java.util.concurrent.CountDownLatch(1)
         val started = java.util.concurrent.CountDownLatch(1)
         val job = launch {
@@ -279,6 +279,163 @@ class LinkInteropTest {
         assertFalse(enabled)
         assertEquals(LinkService.MISSING_TARGET_STATUS,status)
         assertTrue(status.startsWith("配对未完成"))
+    }
+
+    private fun linkTestServer(): Triple<okhttp3.tls.HeldCertificate, javax.net.ssl.SSLServerSocket, String> {
+        val held = okhttp3.tls.HeldCertificate.Builder().commonName("localhost").build()
+        val keyStore = java.security.KeyStore.getInstance("PKCS12").apply { load(null,null) }
+        keyStore.setKeyEntry("server",held.keyPair.private,"pass".toCharArray(),arrayOf(held.certificate))
+        val kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm())
+            .apply { init(keyStore,"pass".toCharArray()) }
+        val context = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(kmf.keyManagers,null,java.security.SecureRandom()) }
+        val server = context.serverSocketFactory.createServerSocket(0,4,java.net.InetAddress.getByName("127.0.0.1")) as javax.net.ssl.SSLServerSocket
+        val pin = java.security.MessageDigest.getInstance("SHA-256").digest(held.certificate.encoded).hex()
+        return Triple(held,server,pin)
+    }
+
+    @Test fun overlappingSyncFramesSerializeWithTrailingQueueAndKeepTlsSessionAlive() = runBlocking<Unit> {
+        val (_,serverSocket,pin) = linkTestServer()
+        val peer = Peer("10.0.0.2",pin,"PC","a".repeat(64))
+        val site = Site("https://example.org/api","s1","站点",1,"https://example.org/api")
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+        val calls = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val delivered = java.util.concurrent.atomic.AtomicInteger(0)
+        val sync = object : SyncEndpoint {
+            override val options = SyncOptions(HISTORY,SyncDirection.BOTH)
+            override val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+            override fun negotiated(agreement: SyncGrant) {}
+            override fun checkCurrent() = Unit
+            override fun delivered() { delivered.incrementAndGet() }
+            override suspend fun accept(request: JSONObject): JSONObject {
+                val id = request.getLong("id")
+                calls += id
+                val nowActive = active.incrementAndGet()
+                maxActive.updateAndGet { maxOf(it,nowActive) }
+                try {
+                    delay(if (id == 1L) 350 else 30)
+                    return JSONObject().put("rows",JSONArray()).put("applied",0).put("deferred",0).put("remaining",0)
+                } finally { active.decrementAndGet() }
+            }
+        }
+        val server = async(Dispatchers.IO) {
+            val raw = serverSocket.accept()
+            val tls = raw as javax.net.ssl.SSLSocket
+            tls.startHandshake()
+            val io = LinkFrames(tls.inputStream,tls.outputStream)
+            try {
+                io.send(JSONObject().put("kind","hello").put("version",1).put("nonce","1".repeat(64))
+                    .put("directionalSync",true).put("progressSync",true))
+                io.receive()
+                io.send(JSONObject().put("kind","ready").put("scopes",HISTORY).put("syncDirection",3).put("progressSync",true))
+                fun syncFrame(id: Long, recent: Boolean = false) = JSONObject().put("kind","sync").put("id",id)
+                    .put("scopes",HISTORY).put("syncDirection",3).put("clock",System.currentTimeMillis())
+                    .put("skipReplyRows",false).put("rows",JSONArray()).apply { if (recent) put("progress",true) }
+                io.send(syncFrame(1))
+                delay(40)
+                io.send(syncFrame(2))
+                delay(20)
+                io.send(syncFrame(3))
+                val ids = mutableListOf<Long>()
+                tls.soTimeout = 5_000
+                repeat(3) {
+                    val reply = io.receive()
+                    assertEquals("synced",reply.text("kind"))
+                    assertFalse(reply.has("error"))
+                    ids += reply.getLong("id")
+                }
+                assertEquals(listOf(1L,2L,3L),ids)
+                io.send(syncFrame(4,recent = true))
+                val recentReply = io.receive()
+                assertEquals(4L,recentReply.getLong("id"))
+                assertTrue(recentReply.optBoolean("progress"))
+
+                io.send(JSONObject().put("kind","query").put("id",77).put("hash",site.hash)
+                    .put("op","search").put("value","星光").put("page",1).put("filters",JSONObject.NULL))
+                val queryReply = io.receive()
+                assertEquals("result",queryReply.text("kind"))
+                assertEquals(77L,queryReply.getLong("id"))
+                assertFalse(queryReply.has("error"))
+                true
+            } finally { runCatching { raw.close() } }
+        }
+        val client = LinkClient(peer,mapOf(site.hash to site),java.net.Socket("127.0.0.1",serverSocket.localPort),
+            query = { _, _ -> CatalogPage(films = listOf(Film(site.hash,"42","星光"))) })
+        val job = launch(Dispatchers.IO) { runCatching { client.run(null,"QA",sync) {} } }
+        try {
+            assertTrue(withTimeout(15_000) { server.await() })
+            assertEquals(listOf(1L,2L,3L,4L),calls)
+            assertEquals(1,maxActive.get())
+            assertEquals(4,delivered.get())
+        } finally {
+            client.close()
+            job.cancelAndJoin()
+            runCatching { serverSocket.close() }
+        }
+    }
+
+    @Test fun syncChangeFlowUsesRealThreeHundredMillisecondDebounce() = runBlocking<Unit> {
+        val (_,serverSocket,pin) = linkTestServer()
+        val peer = Peer("10.0.0.2",pin,"PC","a".repeat(64))
+        val site = Site("https://example.org/api","s1","站点",1,"https://example.org/api")
+        val changeSignal = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val sync = object : SyncEndpoint {
+            override val options = SyncOptions(HISTORY,SyncDirection.BOTH)
+            override val changes: kotlinx.coroutines.flow.Flow<Long> = changeSignal
+            override fun negotiated(agreement: SyncGrant) {}
+            override fun checkCurrent() = Unit
+            override fun delivered() = Unit
+            override suspend fun accept(request: JSONObject): JSONObject = JSONObject().put("rows",JSONArray())
+        }
+        val server = async(Dispatchers.IO) {
+            val raw = serverSocket.accept()
+            val tls = raw as javax.net.ssl.SSLSocket
+            tls.startHandshake()
+            val io = LinkFrames(tls.inputStream,tls.outputStream)
+            try {
+                io.send(JSONObject().put("kind","hello").put("version",1).put("nonce","2".repeat(64)))
+                io.receive()
+                io.send(JSONObject().put("kind","ready").put("scopes",HISTORY))
+                tls.soTimeout = 600
+                assertThrows(java.net.SocketTimeoutException::class.java) { io.receive() }
+                repeat(4) {
+                    changeSignal.value = it + 1L
+                    delay(40)
+                }
+                val lastEmit = System.nanoTime()
+                tls.soTimeout = 3_000
+                val notice = io.receive()
+                val elapsedMs = (System.nanoTime() - lastEmit) / 1_000_000L
+                assertEquals("syncNow",notice.text("kind"))
+                assertTrue("Notice arrived too early for debounce: ${elapsedMs}ms",elapsedMs >= 200L)
+                tls.soTimeout = 300
+                assertThrows(java.net.SocketTimeoutException::class.java) { io.receive() }
+                true
+            } finally { runCatching { raw.close() } }
+        }
+        val client = LinkClient(peer,mapOf(site.hash to site),java.net.Socket("127.0.0.1",serverSocket.localPort),
+            query = { _, _ -> CatalogPage(films = emptyList()) })
+        val job = launch(Dispatchers.IO) { runCatching { client.run(null,"QA",sync) {} } }
+        try { assertTrue(withTimeout(10_000) { server.await() }) }
+        finally {
+            client.close()
+            job.cancelAndJoin()
+            runCatching { serverSocket.close() }
+        }
+    }
+
+    @Test fun discoveryWindowIsShortAndIgnoresProbeEchoes() = runBlocking<Unit> {
+        val pin = "3".repeat(64)
+        val peer = Peer("192.168.1.99",pin,"PC","a".repeat(64))
+        val expected = "LGC1:" + pin.take(16)
+        assertTrue(LinkClient.isDiscoveryAnnouncement(expected.toByteArray(Charsets.US_ASCII),expected.length,expected))
+        val probe = "LGC1Q:" + pin.take(16)
+        assertFalse(LinkClient.isDiscoveryAnnouncement(probe.toByteArray(Charsets.US_ASCII),probe.length,expected))
+        assertFalse(LinkClient.isDiscoveryAnnouncement("LGC1:bad".toByteArray(Charsets.US_ASCII),8,expected))
+        val start = System.nanoTime()
+        LinkClient.discover(peer,timeoutMs = 450)
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+        assertTrue("Discovery empty wait should exit quickly, took ${elapsedMs}ms",elapsedMs < 1_500L)
     }
 
     @Test fun windowsSession() {

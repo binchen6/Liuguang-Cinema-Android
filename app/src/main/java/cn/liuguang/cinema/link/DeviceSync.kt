@@ -80,7 +80,7 @@ internal class DeviceSync(private val store: Vault, private val catalog: Catalog
         }
         if (newSites) {
             newSites = false
-            catalog.generation.value++
+            catalog.linkedRevision.value++
         }
     }
 
@@ -115,17 +115,19 @@ internal class DeviceSync(private val store: Vault, private val catalog: Catalog
             val remote = items.objects().map(SyncRow::read).filter { it.valid(scopes,now) && !sensitive(it) }
                 .groupBy { it.key }.mapValues { it.value.maxBy(SyncRow::at) }
             val seen = store.json("link.seen")
-            val known = catalog.entries.value.mapTo(mutableSetOf()) { linkAddress(it.origin) }
-            val missing = remote.values.filter { it.scope == REPOS && linkAddress(it.id) !in known && !seen.has(it.identity) }
-            val selected = rotateRows(missing,store.string("link.importCursor"),3)
+            val plan = planSyncImports(recent, remote.values, seen, store.string("link.importCursor")) {
+                catalog.entries.value.mapTo(mutableSetOf()) { linkAddress(it.origin) }
+            }
+            val missingCount = plan.missingCount
+            val selected = plan.selected
             // Save the attempted cursor before I/O: failed roots and catalog-triggered
             // reconnects must not keep the same first three subscriptions forever.
             if (selected.isNotEmpty() && !store.flag("private")) synchronized(store) {
                 checkCurrent()
                 store.put("link.importCursor",selected.last().identity)
             }
-            val imports = coroutineScope {
-                selected.map { async { readSharedRepository(it) } }.awaitAll().filterNotNull()
+            val imports = if (selected.isEmpty()) emptyList() else coroutineScope {
+                selected.map { async { readSharedRepositories(it) } }.awaitAll().flatten()
             }
             checkCurrent()
             currentCoroutineContext().ensureActive()
@@ -138,7 +140,8 @@ internal class DeviceSync(private val store: Vault, private val catalog: Catalog
             val result = synchronized(store) {
                 context.ensureActive()
                 checkCurrent()
-                merge(scopes, remote, seen, candidateSites, repos, added, missing.size - added,
+                merge(scopes, remote, seen, candidateSites, repos, added,
+                    skipped = if (recent) 0 else (missingCount - added).coerceAtLeast(0),
                     sendRows = grant.send && !request.optBoolean("skipReplyRows"), recent = recent)
             }
             store.flush()
@@ -265,6 +268,16 @@ internal class DeviceSync(private val store: Vault, private val catalog: Catalog
     }
 
     companion object {
+        internal data class ImportPlan(val missingCount: Int, val selected: List<SyncRow>)
+
+        internal fun planSyncImports(recent: Boolean, rows: Collection<SyncRow>, seen: JSONObject,
+                                     cursor: String, known: () -> Set<String>): ImportPlan {
+            if (recent) return ImportPlan(0, emptyList())
+            val knownOrigins = known()
+            val missing = rows.filter { it.scope == REPOS && linkAddress(it.id) !in knownOrigins && !seen.has(it.identity) }
+            return ImportPlan(missing.size, rotateRows(missing, cursor, 3))
+        }
+
         fun selected(store: Vault) = SyncOptions.selected(store.string("link.scopes"),store.string("link.peer").isNotEmpty())
         private fun active(store: Vault) = synchronized(store) {
             val local = selected(store)

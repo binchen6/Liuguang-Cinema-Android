@@ -297,6 +297,23 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         promoteSyncedRepository(repo, openAuth = false, preferSiteKey = site.key, reload = true)
     }
 
+    internal fun promoteSyncedRepositories(repos: List<Repository>, onDone: (List<Repository>) -> Unit = {}) {
+        if (repos.isEmpty()) return
+        work {
+            val promoted = mutableListOf<Repository>()
+            for (repo in repos) {
+                try { promoted += catalog.promoteSyncedRepository(repo) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { }
+            }
+            afterCatalogChange(promoted.flatMap { it.sites }.firstOrNull() ?: selected)
+            catalog.prewarmLocal(promoted)
+            prepareDirectories(promoted, imported = true)
+            alert(if (promoted.isNotEmpty()) "已将 ${promoted.size} 个同步仓库转为本机并启用" else "未能转换仓库，请稍后重试")
+            onDone(promoted)
+        }
+    }
+
     private val settingsCardTitle = Regex("查看|状态|配置|设置|管理|清除|清理|删除|解绑|退出|重置|清空")
     private val settingsCardPayload = Regex("查看|状态|清除|清理|删除|解绑|退出|重置|清空")
     private fun detectCloudLogin(site: Site, title: String, payload: String, lineName: String = "", rawUrl: String = ""): LoginSite? {

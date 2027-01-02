@@ -1,6 +1,9 @@
 package cn.liuguang.cinema.ui
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,9 +19,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import cn.liuguang.cinema.CinemaModel
+import cn.liuguang.cinema.MainActivity
 import cn.liuguang.cinema.data.*
 import cn.liuguang.cinema.link.*
 import com.google.zxing.BarcodeFormat
@@ -50,7 +55,14 @@ private fun PhoneSyncReport.summary(): String {
         (if (deferred > 0) "。待补齐项可稍后重试或手动导入对应公开仓库" else "")
 }
 
+private tailrec fun Context.mainActivity(): MainActivity? = when (this) {
+    is MainActivity -> this
+    is ContextWrapper -> baseContext.mainActivity()
+    else -> null
+}
+
 @Composable internal fun PhoneSyncDialog(model: CinemaModel, dismiss: () -> Unit) {
+    val context = LocalContext.current
     val contextScope = rememberCoroutineScope()
     val manager = remember { PhoneSyncSessionManager() }
     val backend = remember { VaultPhoneSyncBackend(model.store, model.catalog) }
@@ -73,6 +85,7 @@ private fun PhoneSyncReport.summary(): String {
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var hostHandle by remember { mutableStateOf<PhoneSyncHostHandle?>(null) }
     var guestJob by remember { mutableStateOf<Job?>(null) }
+    var promotableRepos by remember { mutableStateOf<List<Repository>>(emptyList()) }
 
     fun stopResources() {
         activeSid.set("")
@@ -88,12 +101,19 @@ private fun PhoneSyncReport.summary(): String {
         busy = false
         hostInvite = null
         qrBitmap = null
+        promotableRepos = emptyList()
         status = message
         error = ""
     }
 
     DisposableEffect(Unit) {
+        val activity = context.mainActivity()
+        val window = activity?.window
+        activity?.phoneSyncKeepScreenOn = true
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
+            activity?.phoneSyncKeepScreenOn = false
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             stopResources()
         }
     }
@@ -157,7 +177,7 @@ private fun PhoneSyncReport.summary(): String {
                     startPhoneSyncHost(
                         scope = contextScope, options = options, deviceName = android.os.Build.MODEL,
                         advertiseHost = address, backend = backend, manager = manager, cursors = cursors,
-                        bindHost = "0.0.0.0", port = 0,
+                        bindHost = "0.0.0.0", port = 0, candidateHosts = lanHosts.filter { it != address },
                         onProgress = { progress ->
                             contextScope.launch(Dispatchers.Main) {
                                 val sid = sidRef.get()
@@ -175,6 +195,7 @@ private fun PhoneSyncReport.summary(): String {
                                     hostHandle = null
                                     if (report != null && failure == null) {
                                         model.reloadPreferences()
+                                        promotableRepos = backend.importedRepositories().filter { it.fromPeer }
                                         status = (if (report.deferred > 0) "部分完成 · " else "同步完成 · ") + report.summary()
                                         model.alert(status)
                                     } else if (failure is CancellationException) {
@@ -194,7 +215,7 @@ private fun PhoneSyncReport.summary(): String {
                     hostInvite = handle.invite
                     sidRef.set(handle.invite.sid)
                     activeSid.set(handle.invite.sid)
-                    status = "二维码已就绪，等待另一台手机扫码（一次性有效）"
+                    status = "二维码已就绪，有效期内等待配对或断线重连"
                 } else {
                     handle.close()
                 }
@@ -211,7 +232,9 @@ private fun PhoneSyncReport.summary(): String {
 
     fun beginGuest(invite: PhoneSyncInvite) {
         if (privateMode) { error = "请先退出隐私模式再进行手机同步"; return }
-        if (invite.isExpired(System.currentTimeMillis())) { error = "二维码已过期，请让对方重新生成"; return }
+        if (invite.expiresAt + PHONE_SYNC_CLOCK_TOLERANCE_MS <= System.currentTimeMillis()) {
+            error = "二维码已过期，请让对方重新生成"; return
+        }
         stopResources()
         val options = PhoneSyncOptions(include, localDirection())
         busy = true
@@ -219,7 +242,10 @@ private fun PhoneSyncReport.summary(): String {
         status = "正在连接 ${invite.host}:${invite.port} 并验证证书…"
         val sid = invite.sid
         val job = contextScope.launch(Dispatchers.IO) {
-            val guard = manager.start(sid, invite.expiresAt + PhoneSyncTiming().sessionWindowMs)
+            val timing = PhoneSyncTiming()
+            val initialWindow = PhoneSyncTiming.MAX_INVITE_TTL_MS + PHONE_SYNC_CLOCK_TOLERANCE_MS + timing.sessionWindowMs
+            val guard = manager.start(sid, System.currentTimeMillis() + initialWindow)
+            guard.boundRemaining(initialWindow)
             try {
                 val report = PhoneSyncWire.runGuest(invite, options, android.os.Build.MODEL, backend, guard, cursors,
                     onProgress = { progress ->
@@ -233,6 +259,7 @@ private fun PhoneSyncReport.summary(): String {
                         busy = false
                         guestInvite = null
                         model.reloadPreferences()
+                        promotableRepos = backend.importedRepositories().filter { it.fromPeer }
                         status = (if (report.deferred > 0) "部分完成 · " else "同步完成 · ") + report.summary()
                         model.alert(status)
                     }
@@ -340,7 +367,7 @@ private fun PhoneSyncReport.summary(): String {
                             ?: CircularProgressIndicator()
                     }
                     Text("6 位核对码：${invite.sas.take(3)} ${invite.sas.takeLast(3)}", style = typography.titleMedium)
-                    Text("地址 ${invite.host}:${invite.port} · 有效期剩余 ${remainingSeconds} 秒 · 仅限一次连接",
+                    Text("地址 ${invite.host}:${invite.port} · 有效期剩余 ${remainingSeconds} 秒 · 有效期内可重连",
                         style = typography.bodySmall, color = palette.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Action("复制链接给对方粘贴", Icons.Outlined.ContentCopy, enabled = !busy) {
@@ -396,6 +423,18 @@ private fun PhoneSyncReport.summary(): String {
             }
         }
         if (status.isNotEmpty()) Text(status, style = typography.bodyMedium)
+        if (promotableRepos.isNotEmpty()) {
+            Action("将本次同步仓库转为本机并启用（${promotableRepos.size} 个）", Icons.Outlined.CheckCircle,
+                primary = true, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                val targets = promotableRepos
+                model.promoteSyncedRepositories(targets) { promoted ->
+                    val doneOrigins = promoted.mapTo(mutableSetOf()) { it.origin }
+                    promotableRepos = promotableRepos.filter { it.origin !in doneOrigins }
+                }
+            }
+            Text("转换后目录组件可自动启用并立即加载片源；转换会更新本地目录共享状态。",
+                style = typography.bodySmall, color = palette.onSurfaceVariant)
+        }
         if (error.isNotEmpty()) Text(error, style = typography.bodySmall, color = palette.error)
     }
 }

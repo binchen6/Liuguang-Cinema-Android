@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
         private set
     var multiWindow by mutableStateOf(false)
         private set
+    var phoneSyncKeepScreenOn by mutableStateOf(false)
     val canRotate: Boolean get() = !multiWindow && !isInMultiWindowMode && !inPip && resources.configuration.smallestScreenWidthDp < 600
     var returningFromFiles = false
         set(value) { field = value; refreshPip() }
@@ -123,7 +124,8 @@ class MainActivity : ComponentActivity() {
                 val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
                 val inline = !player && model.playingVisible && model.playback?.audio==false &&
                     remember(settings) { model.store.flag("player.inline",true) }
-                LaunchedEffect(player,inline,split,theatre,multiWindow,inPip,light,awake,darkHeader,focused) {
+                val phoneSyncAwake = phoneSyncKeepScreenOn
+                LaunchedEffect(player,inline,split,theatre,multiWindow,inPip,light,awake,darkHeader,focused,phoneSyncAwake) {
                     val bars = WindowCompat.getInsetsController(window, window.decorView)
                     bars.isAppearanceLightNavigationBars = light && (!player || split == true)
                     bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -135,7 +137,7 @@ class MainActivity : ComponentActivity() {
                     // Set the final contrast after a show/hide, including a direct
                     // return from the fullscreen player into the light search page.
                     bars.isAppearanceLightStatusBars = light && !player && !darkHeader
-                    if ((player || inline) && awake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    if ((player || inline) && awake || phoneSyncAwake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
                 CompositionLocalProvider(LocalHeaderSurface provides header) {

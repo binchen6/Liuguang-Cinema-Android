@@ -128,6 +128,40 @@ class ProgressSyncTest {
         assertEquals(6_000L,seeks.take(next,2,2,3))
     }
 
+    @Test fun progressRoundPlanNeverSelectsRepositoriesOrReadsCatalog() {
+        val seen = JSONObject()
+        val repos = (1..8).map { SyncRow(REPOS,"https://example.org/box$it.json",10,title="仓$it") }
+        val known = mutableSetOf("https://example.org/box1.json")
+        val evaluated = java.util.concurrent.atomic.AtomicBoolean(false)
+        val progressPlan = DeviceSync.planSyncImports(true,repos,seen,"",{
+            evaluated.set(true)
+            error("progress round must not enumerate or import repositories")
+        })
+        assertFalse(evaluated.get())
+        assertEquals(0,progressPlan.missingCount)
+        assertTrue(progressPlan.selected.isEmpty())
+
+        val fullPlan = DeviceSync.planSyncImports(false,repos,seen,"",{ known })
+        assertEquals(7,fullPlan.missingCount)
+        assertEquals(3,fullPlan.selected.size)
+        assertTrue(fullPlan.selected.none { it.id == "https://example.org/box1.json" })
+        seen.put(fullPlan.selected.first().identity,fullPlan.selected.first().at)
+        val afterSeen = DeviceSync.planSyncImports(false,repos,seen,"",{ known })
+        assertTrue(afterSeen.selected.none { it.identity == fullPlan.selected.first().identity })
+    }
+
+    @Test fun publicRepositoryMatchesDesktopHundredCharacterSegmentRuleAndKeepsUrlGuards() {
+        assertTrue(SyncRow.publicRepository("https://example.org/" + "a".repeat(100)))
+        assertFalse(SyncRow.publicRepository("https://example.org/" + "a".repeat(101)))
+        for (url in listOf(
+            "https://example.org/box.json?token=x",
+            "https://example.org/box.json?id=42",
+            "https://example.org:8443/box.json",
+            "https://example.org/token/value",
+            "https://user:pass@example.org/box.json"
+        )) assertFalse(url,SyncRow.publicRepository(url))
+    }
+
     @Test fun failedCancelledOrPendingControllerCommandsNeverSaveTheRequestedPosition() {
         val seeks = UserSeekProgress()
         val cancelled = FutureTask { 0 }

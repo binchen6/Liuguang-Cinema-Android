@@ -36,6 +36,7 @@ class PhoneSyncSessionTest {
         private var historyItems: List<JSONObject> = emptyList()
         private var favItems: List<JSONObject> = emptyList()
         private val progress = JSONObject()
+        @Volatile private var clockOffset: Long = 0L
         @Volatile var mergeCalls = 0
         @Volatile var snapshotCalls = 0
         val received = mutableListOf<SyncRow>()
@@ -59,6 +60,8 @@ class PhoneSyncSessionTest {
             return source.filter { it.scope and scopes != 0 }
         }
 
+        override fun setClockOffset(offsetMs: Long) { clockOffset = offsetMs }
+
         override suspend fun merge(incoming: List<SyncRow>, scopes: Int, guard: () -> Unit): PhoneSyncMergeResult {
             guard()
             mergeGate?.invoke()
@@ -75,7 +78,7 @@ class PhoneSyncSessionTest {
                         applied++
                     }
                 }
-                val now = System.currentTimeMillis()
+                val now = System.currentTimeMillis() + clockOffset
                 val h = mergeBookmarkBatch(HISTORY, historyItems, progress, incoming.filter { it.scope == HISTORY }, now) {
                     PhoneSyncSite(localSiteHash, false)
                 }
@@ -179,7 +182,7 @@ class PhoneSyncSessionTest {
     private fun cursorLedger(values: MutableMap<String, String>) =
         PhoneSyncCursorLedger({ values[it].orEmpty() }, { k, v -> values[k] = v })
 
-    @Test fun realTlsBidirectionalSyncMergesAllCategoriesAndKeepsPcStateUntouched() = runBlocking {
+    @Test fun realTlsBidirectionalSyncMergesAllCategoriesAndKeepsPcStateUntouched() = runBlocking<Unit> {
         val now = System.currentTimeMillis()
         val hostPrefs = mapOf("motion" to ChoiceRecord("true", now - 1_000))
         val guestPrefs = mapOf("motion" to ChoiceRecord("false", now - 500))
@@ -219,7 +222,7 @@ class PhoneSyncSessionTest {
         assertEquals(beforeHostPc, guestStore.filterKeys { it.startsWith("link.") })
     }
 
-    @Test fun oneWayDirectionMapsByExplicitRoleOnEachSide() = runBlocking {
+    @Test fun oneWayDirectionMapsByExplicitRoleOnEachSide() = runBlocking<Unit> {
         val now = System.currentTimeMillis()
         val hostBackend = TestBackend(listOf(SyncRow(HISTORY, "host-to-guest", now - 1_000, siteHash, "只发给客人")))
         val guestBackend = TestBackend(listOf(SyncRow(HISTORY, "guest-private", now - 1_000, siteHash, "客人本地片")))
@@ -248,7 +251,7 @@ class PhoneSyncSessionTest {
         assertEquals(0, reports2.second.received)
     }
 
-    @Test fun multiPageLibrarySyncsEveryRowWithoutReplayingCompletedSweep() = runBlocking {
+    @Test fun multiPageLibrarySyncsEveryRowWithoutReplayingCompletedSweep() = runBlocking<Unit> {
         val now = System.currentTimeMillis()
         val pageCount = MAX_ROWS
         assertEquals("", SyncPage(emptyList(), 0).nextCursor)
@@ -266,7 +269,7 @@ class PhoneSyncSessionTest {
         assertTrue(reports.first.rounds >= 3)
     }
 
-    @Test fun disjointScopesOrOppositeDirectionsFailWithoutFakeSuccess() = runBlocking {
+    @Test fun disjointScopesOrOppositeDirectionsFailWithoutFakeSuccess() = runBlocking<Unit> {
         for ((hostOpt, guestOpt) in listOf(
             PhoneSyncOptions(HISTORY, PhoneSyncDirection.HOST_TO_GUEST) to PhoneSyncOptions(HISTORY, PhoneSyncDirection.GUEST_TO_HOST),
             PhoneSyncOptions(HISTORY, PhoneSyncDirection.BOTH) to PhoneSyncOptions(FAVORITES, PhoneSyncDirection.BOTH)
@@ -283,12 +286,14 @@ class PhoneSyncSessionTest {
                         catch (e: Throwable) { e }
                         finally { mg.finish(gg) }
                     }
-                    val hr = host.result.await()
-                    val ge = gd.await()
-                    (hr.exceptionOrNull() to ge)
+                    val ge = withTimeout(5_000) { gd.await() }
+                    val listening = host.result.isActive
+                    host.manager.cancel()
+                    withTimeout(3_000) { host.result.await() }
+                    listening to ge
                 } finally { host.closeHost() }
             }
-            assertNotNull(failures.first)
+            assertTrue(failures.first)
             assertNotNull(failures.second)
             assertTrue(failures.second!!.message.orEmpty().contains("没有交集"))
             assertEquals(0, hb.mergeCalls)
@@ -297,7 +302,7 @@ class PhoneSyncSessionTest {
         }
     }
 
-    @Test fun plaintextHttpAndBadProofCannotReadOrWriteAndDoNotConsumeInvite() = runBlocking {
+    @Test fun plaintextHttpAndBadProofCannotReadOrWriteAndDoNotConsumeInvite() = runBlocking<Unit> {
         val backend = TestBackend(listOf(SyncRow(HISTORY, "secret-local", System.currentTimeMillis(), siteHash, "本机历史")))
         val host = testHost(backend)
         try {
@@ -343,7 +348,7 @@ class PhoneSyncSessionTest {
         } finally { host.closeHost() }
     }
 
-    @Test fun wrongCodeAndWrongCertificatePinFailClosed() = runBlocking {
+    @Test fun wrongCodeAndWrongCertificatePinFailClosed() = runBlocking<Unit> {
         val backend = TestBackend(listOf(SyncRow(HISTORY, "w", 10, siteHash, "W")))
         val host = testHost(backend)
         try {
@@ -375,7 +380,7 @@ class PhoneSyncSessionTest {
         } finally { pinHost.closeHost() }
     }
 
-    @Test fun consumedSessionRejectsBadSidUnscopedRowsPcFieldsAndNeverReopensListener() = runBlocking {
+    @Test fun consumedSessionRejectsBadSidUnscopedRowsPcFieldsAndNeverReopensListener() = runBlocking<Unit> {
         val badFrames: List<(String, PhoneSyncGrant) -> JSONObject> = listOf(
             { _, g -> basePsync("", g).put("sid", "9".repeat(32)) },
             { sid, g -> basePsync(sid, g).put("syncDirection", 3) },
@@ -412,7 +417,7 @@ class PhoneSyncSessionTest {
         }
     }
 
-    @Test fun replayedAuthFromOlderSessionCannotAuthenticateAgainstFreshNonceOrSid() = runBlocking {
+    @Test fun replayedAuthFromOlderSessionCannotAuthenticateAgainstFreshNonceOrSid() = runBlocking<Unit> {
         val code = "4".repeat(64)
         val backend1 = TestBackend(emptyList())
         val host1 = testHost(backend1, code = code)
@@ -433,6 +438,9 @@ class PhoneSyncSessionTest {
             io.send(auth1)
             assertEquals("phoneReady", io.receive().text("kind"))
             tls.close()
+            delay(200)
+            assertTrue("Host stays available for authenticated reconnect within invite window", host1.result.isActive)
+            host1.manager.cancel()
             withTimeout(3_000) { host1.result.await() }
         } finally { host1.closeHost() }
 
@@ -462,7 +470,7 @@ class PhoneSyncSessionTest {
         }
     }
 
-    @Test fun supersessionClosesOldServerWithoutCancellingNewSession() = runBlocking {
+    @Test fun supersessionClosesOldServerWithoutCancellingNewSession() = runBlocking<Unit> {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val manager = PhoneSyncSessionManager()
         try {
@@ -493,7 +501,7 @@ class PhoneSyncSessionTest {
         }
     }
 
-    @Test fun cancellationDuringMergePreventsLateCommitAndClosesSockets() = runBlocking {
+    @Test fun cancellationDuringMergePreventsLateCommitAndClosesSockets() = runBlocking<Unit> {
         val entered = CompletableDeferred<Unit>()
         val now = System.currentTimeMillis()
         val hostBackend = TestBackend(listOf(SyncRow(HISTORY, "cancel-me", now, siteHash, "触发接收")))
@@ -513,6 +521,8 @@ class PhoneSyncSessionTest {
             withTimeout(2_000) { entered.await() }
             mg.cancel()
             withTimeout(3_000) { guestJob.cancelAndJoin() }
+            assertTrue("Host remains listening for same-session reconnect after transport drop", host.result.isActive)
+            host.manager.cancel()
             withTimeout(4_000) { host.result.await() }
             assertFalse(guestJob.isActive)
             assertEquals(0, guestBackend.committed.size)
@@ -523,7 +533,7 @@ class PhoneSyncSessionTest {
         }
     }
 
-    @Test fun stalledTlsPeerTimesOutAndHostKeepsAcceptingValidGuestAfterwards() = runBlocking {
+    @Test fun stalledTlsPeerTimesOutAndHostKeepsAcceptingValidGuestAfterwards() = runBlocking<Unit> {
         // Guest read timeout against a TLS server that never sends phoneChallenge.
         val silentIdentity = PhoneSyncTls.generate()
         val silentServer = PhoneSyncTls.serverSocket(silentIdentity, "127.0.0.1", 0)
@@ -613,7 +623,7 @@ class PhoneSyncSessionTest {
 
     private fun repoFixture(url: String) = Repository(url, "仓库", JSONObject().put("vod", "[]"), emptyList(), emptyList())
 
-    @Test fun hostStarterInvokesOnFinishedOnSuccessAndFailureAndSilentOnManualClose() = runBlocking {
+    @Test fun hostStarterInvokesOnFinishedOnSuccessAndFailureAndSilentOnManualClose() = runBlocking<Unit> {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val manager = PhoneSyncSessionManager()
@@ -670,7 +680,7 @@ class PhoneSyncSessionTest {
         } finally { scope.cancel() }
     }
 
-    @Test fun wireAcksStayFastWhenDeferredRepoFetchExceedsRoundTimeout() = runBlocking {
+    @Test fun wireAcksStayFastWhenDeferredRepoFetchExceedsRoundTimeout() = runBlocking<Unit> {
         val urlA = "https://example.org/fast-box.json"
         val urlB = "https://example.org/slow-b-box.json"
         val urlC = "https://example.org/slow-c-box.json"
@@ -699,6 +709,173 @@ class PhoneSyncSessionTest {
     private fun basePsync(sid: String, g: PhoneSyncGrant) = JSONObject().put("kind", "psync").put("v", 1)
         .put("sid", sid).put("seq", 1).put("scopes", g.scopes).put("dir", g.direction.wire)
         .put("clock", System.currentTimeMillis()).put("rows", JSONArray()).put("remaining", 0).put("done", true)
+
+    @Test fun ninetySecondClockSkewStillSyncsFreshRowsAndRejectsBeyondTolerance() = runBlocking<Unit> {
+        val guestClock = { System.currentTimeMillis() + 90_000L }
+        val skewedRow = SyncRow(HISTORY, "skewed-90s-row", guestClock(), siteHash, "偏快设备新片", "主线", "第1集", 20_000, 90_000)
+        val hostBackend = TestBackend(emptyList())
+        val guestBackend = TestBackend(listOf(skewedRow))
+        val host = testHost(hostBackend, PhoneSyncOptions(HISTORY, PhoneSyncDirection.BOTH))
+        try {
+            val managerG = PhoneSyncSessionManager()
+            val guardG = managerG.start(host.invite.sid, System.currentTimeMillis() + 180_000L)
+            guardG.boundRemaining(60_000L)
+            val guestReport = PhoneSyncWire.runGuest(host.invite, PhoneSyncOptions(HISTORY, PhoneSyncDirection.BOTH),
+                "偏快访客", guestBackend, guardG, timing = timing(), clock = guestClock)
+            val hostReport = withTimeout(5_000) { host.result.await() }
+            assertTrue(hostReport.isSuccess)
+            assertTrue(hostBackend.historyIds().contains("skewed-90s-row"))
+            assertEquals(1, guestReport.sent)
+            managerG.finish(guardG)
+        } finally { host.closeHost() }
+
+        val tooFarBackend = TestBackend(emptyList())
+        val tooFarHost = testHost(tooFarBackend, PhoneSyncOptions(HISTORY, PhoneSyncDirection.BOTH))
+        try {
+            val managerG = PhoneSyncSessionManager()
+            val guardG = managerG.start(tooFarHost.invite.sid, System.currentTimeMillis() + 180_000L)
+            val error = try {
+                PhoneSyncWire.runGuest(tooFarHost.invite, PhoneSyncOptions(HISTORY, PhoneSyncDirection.BOTH),
+                    "超容差访客", TestBackend(emptyList()), guardG, timing = timing(),
+                    clock = { System.currentTimeMillis() + 150_000L })
+                null
+            } catch (e: Throwable) { e } finally { managerG.finish(guardG) }
+            assertTrue("150s skew must fail handshake, got $error", error is SecurityException || error is UserProblem || error is IOException)
+            assertEquals(0, tooFarBackend.mergeCalls)
+            tooFarHost.manager.cancel()
+            withTimeout(3_000) { tooFarHost.result.await() }
+        } finally { tooFarHost.closeHost() }
+    }
+
+    @Test fun malformedIndividualRowsAreSkippedAndCountedWithoutKillingSession() = runBlocking<Unit> {
+        val now = System.currentTimeMillis()
+        val good = SyncRow(HISTORY, "good-kept", now - 500, siteHash, "正常影片", "主线", "第1集", 1_000, 10_000)
+        val credentialTitle = SyncRow(HISTORY, "bad-cookie", now - 400, siteHash, "Cookie: secret", "主线", "1", 0, 100)
+        val tooFuture = SyncRow(HISTORY, "bad-future", now + 90_000, siteHash, "远超时间", "主线", "1", 0, 100)
+        val backend = TestBackend(emptyList())
+        val hostOptions = PhoneSyncOptions(HISTORY, PhoneSyncDirection.GUEST_TO_HOST)
+        val host = testHost(backend, hostOptions)
+        try {
+            val tls = PhoneSyncTls.clientSocket(host.invite, timing())
+            val mg = PhoneSyncSessionManager()
+            val gg = mg.start(host.invite.sid, host.invite.expiresAt + 20_000)
+            val (io, grant) = PhoneSyncWire.clientHandshake(tls, host.invite, hostOptions, "测试客", timing(), gg)
+            fun frame(seq: Int, rows: JSONArray, remaining: Int, done: Boolean) = JSONObject()
+                .put("kind", "psync").put("v", 1).put("sid", host.invite.sid).put("seq", seq)
+                .put("scopes", grant.scopes).put("dir", grant.direction.wire).put("clock", System.currentTimeMillis())
+                .put("rows", rows).put("remaining", remaining).put("done", done)
+            tls.soTimeout = 5_000
+            io.send(frame(1, JSONArray().put(good.json()).put(credentialTitle.json()).put(tooFuture.json()), 1, false))
+            val ack1 = io.receive()
+            assertEquals("psyncAck", ack1.text("kind"))
+            io.send(frame(2, JSONArray(), 0, true))
+            val ack2 = io.receive()
+            assertTrue(ack2.optBoolean("done"))
+            tls.close()
+            mg.finish(gg)
+
+            val hr = withTimeout(5_000) { host.result.await() }
+            assertTrue("Host should complete after skipping invalid rows, got ${hr.exceptionOrNull()}", hr.isSuccess)
+            assertEquals(1, backend.received.size)
+            assertEquals("good-kept", backend.received.single().id)
+            assertEquals(1, hr.getOrThrow().received)
+            assertTrue("Expected skipped rows in report, got $hr", hr.getOrThrow().skipped >= 2)
+        } finally { host.closeHost() }
+    }
+
+    @Test fun badProofNoiseAboveOldThreeFailureCapDoesNotCloseListener() = runBlocking<Unit> {
+        val backend = TestBackend(listOf(SyncRow(HISTORY, "survives-noise", System.currentTimeMillis(), siteHash, "噪声后同步")))
+        val host = testHost(backend)
+        try {
+            repeat(6) {
+                val tls = PhoneSyncTls.clientSocket(host.invite, timing())
+                val io = LinkFrames(tls.inputStream, tls.outputStream)
+                io.receive()
+                io.send(JSONObject().put("kind", "phoneAuth").put("v", 1).put("sid", host.invite.sid)
+                    .put("nonce", "6".repeat(64)).put("name", "杂包").put("scopes", HISTORY)
+                    .put("dir", "both").put("clock", System.currentTimeMillis()).put("proof", "0".repeat(64)))
+                runCatching { io.receive() }
+                tls.close()
+            }
+            assertTrue(host.result.isActive)
+            assertEquals(PhoneSyncWire.MAX_UNAUTH_FAILURES, 15)
+            val guestBackend = TestBackend(emptyList())
+            pairRunOnHost(host, guestBackend)
+            assertTrue(withTimeout(5_000) { host.result.await() }.isSuccess)
+            assertTrue(guestBackend.historyIds().contains("survives-noise"))
+        } finally { host.closeHost() }
+    }
+
+    private suspend fun pairRunOnHost(host: TestHost, guestBackend: TestBackend): PhoneSyncReport {
+        val mg = PhoneSyncSessionManager()
+        val gg = mg.start(host.invite.sid, host.invite.expiresAt + 20_000)
+        return try {
+            PhoneSyncWire.runGuest(host.invite, PhoneSyncOptions(HISTORY, PhoneSyncDirection.BOTH), "正常访客", guestBackend, gg, timing = timing())
+        } finally { mg.finish(gg) }
+    }
+
+    @Test fun authenticatedDropReconnectsWithSameSidAndResumesCursor() = runBlocking<Unit> {
+        val now = System.currentTimeMillis()
+        val hostRows = (1..490).map { SyncRow(FAVORITES, "fav-$it", now - 1_000, siteHash, "收藏$it") }
+        val values = mutableMapOf<String, String>()
+        val hostLedger = cursorLedger(values)
+        val hostBackend = TestBackend(hostRows)
+        val hostOptions = PhoneSyncOptions(FAVORITES, PhoneSyncDirection.HOST_TO_GUEST)
+        val host = testHost(hostBackend, hostOptions, cursors = hostLedger)
+        try {
+            val firstTls = PhoneSyncTls.clientSocket(host.invite, timing())
+            val mg1 = PhoneSyncSessionManager()
+            val gg1 = mg1.start(host.invite.sid, host.invite.expiresAt + 20_000)
+            val (io1, grant1) = PhoneSyncWire.clientHandshake(firstTls, host.invite, hostOptions, "先掉线访客", timing(), gg1)
+            firstTls.soTimeout = 5_000
+            io1.send(JSONObject().put("kind", "psync").put("v", 1).put("sid", host.invite.sid).put("seq", 1)
+                .put("scopes", grant1.scopes).put("dir", grant1.direction.wire).put("clock", System.currentTimeMillis())
+                .put("rows", JSONArray()).put("remaining", 0).put("done", true))
+            val firstAck = io1.receive()
+            assertEquals("psyncAck", firstAck.text("kind"))
+            assertEquals(MAX_ROWS, firstAck.getJSONArray("rows").length())
+            withTimeout(3_000) {
+                while (hostLedger.load(host.invite.sid).isEmpty()) delay(20)
+            }
+            val cursorBeforeDrop = hostLedger.load(host.invite.sid)
+            firstTls.close()
+            mg1.cancel()
+
+            val guestReconnectBackend = TestBackend(emptyList())
+            val mg2 = PhoneSyncSessionManager()
+            val gg2 = mg2.start(host.invite.sid, host.invite.expiresAt + 20_000)
+            val guestReport = PhoneSyncWire.runGuest(host.invite, hostOptions, "重连访客", guestReconnectBackend, gg2, null, timing())
+            mg2.finish(gg2)
+            val hostReport = withTimeout(5_000) { host.result.await() }
+
+            assertTrue("Host reconnect report should succeed: ${hostReport.exceptionOrNull()}", hostReport.isSuccess)
+            assertEquals(490 - MAX_ROWS, guestReport.received)
+            assertEquals(10, guestReconnectBackend.favIds().size)
+            assertEquals(10, hostReport.getOrThrow().sent)
+            assertNotEquals(cursorBeforeDrop, hostLedger.load(host.invite.sid))
+        } finally { host.closeHost() }
+    }
+
+    @Test fun guestFallsBackToCandidateIpWhenPrimaryAddressFails() = runBlocking<Unit> {
+        val hostBackend = TestBackend(listOf(SyncRow(HISTORY, "candidate-ok", System.currentTimeMillis(), siteHash, "备用地址片")))
+        val host = testHost(hostBackend)
+        val guestBackend = TestBackend(emptyList())
+        try {
+            val candidateInvite = host.invite.copy(host = "10.255.255.1", candidates = listOf("127.0.0.1"))
+            assertEquals(listOf("10.255.255.1", "127.0.0.1"), candidateInvite.candidateHosts())
+            val fastTiming = PhoneSyncTiming(inviteTtlMs = 30_000L, sessionWindowMs = 20_000L,
+                connectTimeoutMs = 800, authTimeoutMs = 4_000, roundTimeoutMs = 5_000)
+            val mg = PhoneSyncSessionManager()
+            val gg = mg.start(host.invite.sid, host.invite.expiresAt + 20_000)
+            val report = try {
+                PhoneSyncWire.runGuest(candidateInvite, PhoneSyncOptions(HISTORY, PhoneSyncDirection.BOTH),
+                    "候选回退客", guestBackend, gg, timing = fastTiming)
+            } finally { mg.finish(gg) }
+            assertTrue(guestBackend.historyIds().contains("candidate-ok"))
+            assertTrue(report.received >= 1)
+            assertTrue(withTimeout(5_000) { host.result.await() }.isSuccess)
+        } finally { host.closeHost() }
+    }
 
     private fun testProof(code: String, message: String): String {
         val key = code.chunked(2).map { it.toInt(16).toByte() }.toByteArray()

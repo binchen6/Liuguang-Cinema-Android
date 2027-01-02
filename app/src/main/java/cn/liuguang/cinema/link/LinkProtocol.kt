@@ -18,7 +18,10 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
 
 /** Transport selection is explicit. A saved LAN address may be retained for switching back
  * to LAN, but is never dialled in the USB or Bluetooth-only modes. */
@@ -234,7 +237,8 @@ internal fun linkErrorCode(ex: Throwable): String = when (ex) {
     else -> "read-failed"
 }
 
-/** Transport is bound to a single catalog revision. The service closes it on repository or trust changes. */
+/** Transport keeps its handshake identity while additive repository imports refresh sites live;
+ * revocations are enforced per request and by the service's authorization signals. */
 internal class LinkClient(
     private val peer: Peer,
     private val sites: Map<String, Site>,
@@ -245,7 +249,8 @@ internal class LinkClient(
     private val relay: LinkedMedia? = null,
     private val selected: (suspend (Site, CatalogRequest, Film) -> CatalogPage)? = null,
     private val verification: ((Site, String, String) -> Boolean)? = null,
-    private val query: suspend (Site, CatalogRequest) -> CatalogPage
+    private val query: suspend (Site, CatalogRequest) -> CatalogPage,
+    private val sitesProvider: (() -> Map<String, Site>)? = null
 ) : Closeable {
     @Volatile private var closing = false
     override fun close() { closing = true; runCatching { socket.close() } }
@@ -307,15 +312,42 @@ internal class LinkClient(
             loop(io, sync, grant, play, split, interactive, browse, ranges, localEntry)
         }
     }
+    @OptIn(FlowPreview::class)
     private suspend fun loop(io: LinkFrames, sync: SyncEndpoint?, grant: SyncGrant,
                              play: Boolean, split: Boolean, interactive: Set<String>, browse: LinkedBrowse?,
                              ranges: Set<String>, localEntry: Boolean) = coroutineScope {
-        var exchange: Job? = null
         var lastSync = 0L
+        val syncQueue = Channel<JSONObject>(capacity = 16)
+        val exchange: Job? = if (sync != null && grant.enabled) launch {
+            try {
+                for (request in syncQueue) {
+                    val id = request.optLong("id", -1L)
+                    val response = try {
+                        grant.checkRequest(request)
+                        sync.accept(request)
+                    }
+                        catch (ex: CancellationException) { close(); throw ex }
+                        catch (_: Exception) { JSONObject().put("error", "sync") }
+                    ensureActive()
+                    try {
+                        sync.checkCurrent()
+                        if (!grant.legacy) response.put("syncDirection", grant.direction.bits)
+                        val recent = grant.progress && request.opt("progress") == true
+                        if (recent) response.put("progress",true).put("clock",System.currentTimeMillis())
+                        io.send(response.put("id", id).put("kind", "synced")
+                            .put("scopes", if (recent) HISTORY else grant.scopes))
+                        ensureActive()
+                        if (!response.has("error")) sync.delivered()
+                    } catch (cancelled: CancellationException) { close(); throw cancelled }
+                    catch (_: Exception) { close(); break }
+                }
+            } finally {
+                syncQueue.close()
+            }
+        } else null
         val progress = if (sync != null && grant.history) launch {
             try {
-                sync.progressChanges.collect {
-                    delay(180)
+                sync.progressChanges.debounce(300).collect {
                     sync.checkCurrent()
                     val message = JSONObject().put("kind","syncNow")
                     if (grant.progress) message.put("progress",true)
@@ -329,10 +361,7 @@ internal class LinkClient(
         } else null
         val changed = if (sync != null && grant.enabled) launch {
             try {
-                var first = true
-                sync.changes.collect {
-                    if (first) { first = false; return@collect }
-                    delay(300)
+                sync.changes.drop(1).debounce(300).collect {
                     sync.checkCurrent()
                     io.send(JSONObject().put("kind", "syncNow"))
                 }
@@ -354,27 +383,18 @@ internal class LinkClient(
                 when (frame.text("kind")) {
                     "pong" -> Unit
                     "sync" -> {
-                        val id = frame.getLong("id")
-                        require(sync != null && grant.enabled && id > lastSync && exchange?.isActive != true)
-                        lastSync = id
-                        exchange = launch {
-                            val response = try {
-                                grant.checkRequest(frame)
-                                sync.accept(frame)
-                            }
-                                catch (ex: CancellationException) { close(); throw ex }
-                                catch (_: Exception) { JSONObject().put("error", "sync") }
-                            ensureActive()
-                            try {
-                                sync.checkCurrent()
-                                if (!grant.legacy) response.put("syncDirection", grant.direction.bits)
+                        val id = frame.optLong("id", -1L)
+                        if (id > 0L && id <= lastSync) continue
+                        if (sync == null || !grant.enabled || id <= 0L) {
                             val recent = grant.progress && frame.opt("progress") == true
-                            if (recent) response.put("progress",true).put("clock",System.currentTimeMillis())
-                            io.send(response.put("id", id).put("kind", "synced")
-                                .put("scopes", if (recent) HISTORY else grant.scopes))
-                                ensureActive()
-                                if (!response.has("error")) sync.delivered()
-                            } catch (_: Exception) { close() }
+                            val rejected = JSONObject().put("error", "sync").put("id", id)
+                                .put("kind", "synced").put("scopes", if (recent) HISTORY else grant.scopes)
+                            if (!grant.legacy) rejected.put("syncDirection", grant.direction.bits)
+                            if (recent) rejected.put("progress", true)
+                            io.send(rejected)
+                        } else {
+                            lastSync = id
+                            syncQueue.trySend(frame)
                         }
                     }
                     "cancel" -> pending.remove(frame.getLong("id"))?.cancel()
@@ -386,8 +406,9 @@ internal class LinkClient(
                             val result = JSONObject().put("kind", "result").put("id", id).put("hash", hash)
                             var search = ""
                             var video = ""
+                            val site = sites[hash] ?: sitesProvider?.invoke()?.get(hash)
                             try {
-                                val site = sites[hash] ?: throw UserProblem("unsupported")
+                                if (site == null) throw UserProblem("unsupported")
                                 val operation = frame.opt("op") as? String ?: throw UserProblem("unsupported")
                                 val value = frame.opt("value") as? String ?: throw UserProblem("unsupported")
                                 val opts = frame.optJSONObject("filters")
@@ -452,7 +473,6 @@ internal class LinkClient(
                             catch (ex: CancellationException) { throw ex }
                             catch (_: BiliVerificationNeeded) {
                                 ensureActive()
-                                val site = sites[hash]
                                 val op = frame.opt("op")
                                 if (op == "play" && site != null && playback != null) {
                                     video = runCatching { playback.request(site,frame.getString("value")).film.id }.getOrDefault("")
@@ -481,7 +501,7 @@ internal class LinkClient(
                             ensureActive()
                             try {
                                 result.optJSONObject("data")?.let { data ->
-                                    interaction?.validate(sites.getValue(hash), data, relay)
+                                    if (site != null) interaction?.validate(site, data, relay)
                                 }
                                 ensureActive()
                                 io.send(result)
@@ -500,6 +520,7 @@ internal class LinkClient(
             }
         } finally {
             close()
+            syncQueue.close()
             heartbeat.cancel()
             exchange?.cancel()
             changed?.cancel()
@@ -511,28 +532,53 @@ internal class LinkClient(
         const val PORT = 41765
         const val CABLE_PORT = 41767
         const val USB_PROBE_MS = 900
-        suspend fun discover(peer: Peer): String? = withContext(Dispatchers.IO) {
+        const val DISCOVER_WINDOW_MS = 1_800L
+        internal fun isDiscoveryAnnouncement(data: ByteArray, length: Int, expected: String) =
+            length == expected.length && String(data, 0, length, Charsets.US_ASCII) == expected
+
+        private fun subnetBroadcast(host: String): String? {
+            val octets = host.split(".")
+            if (octets.size != 4 || octets.any { it.toIntOrNull() !in 0..255 }) return null
+            return "${octets[0]}.${octets[1]}.${octets[2]}.255"
+        }
+
+        private fun sendDiscoveryProbe(peer: Peer, payload: ByteArray) {
+            runCatching {
+                DatagramSocket().use { sender ->
+                    sender.broadcast = true
+                    val targets = setOf("255.255.255.255", listOfNotNull(subnetBroadcast(peer.host)).firstOrNull().orEmpty())
+                    for (address in targets.filter { it.isNotEmpty() }) {
+                        sender.send(DatagramPacket(payload, payload.size, InetAddress.getByName(address), PORT + 1))
+                    }
+                }
+            }
+        }
+
+        suspend fun discover(peer: Peer, timeoutMs: Long = DISCOVER_WINDOW_MS): String? = withContext(Dispatchers.IO) {
             val expected = "LGC1:" + peer.pin.take(16)
-            val deadline = System.nanoTime() + 5_500_000_000L
+            val probe = ("LGC1Q:" + peer.pin.take(16)).toByteArray(Charsets.US_ASCII)
+            val window = timeoutMs.coerceIn(200L, 5_500L)
+            val deadline = System.nanoTime() + window * 1_000_000L
             runCatching {
                 DatagramSocket(null).use { udp ->
                     udp.reuseAddress = true
                     udp.bind(InetSocketAddress(PORT + 1))
                     val cancel = currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { udp.close() } }
                     try {
+                        sendDiscoveryProbe(peer, probe)
                         val buffer = ByteArray(64)
                         while (isActive) {
                             val remainingMs = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
                             if (remainingMs <= 0) return@use null
-                            udp.soTimeout = remainingMs.coerceAtLeast(1)
+                            udp.soTimeout = minOf(remainingMs, 300).coerceAtLeast(1)
                             val packet = DatagramPacket(buffer, buffer.size)
                             try {
                                 udp.receive(packet)
                             } catch (_: SocketTimeoutException) {
-                                return@use null
+                                continue
                             }
                             val ip = packet.address.hostAddress.orEmpty()
-                            if (localV4(ip) && String(packet.data, 0, packet.length, Charsets.US_ASCII) == expected) {
+                            if (localV4(ip) && isDiscoveryAnnouncement(packet.data, packet.length, expected)) {
                                 return@use ip
                             }
                         }

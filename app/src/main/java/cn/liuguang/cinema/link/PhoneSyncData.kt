@@ -9,9 +9,21 @@ import java.io.Closeable
 internal class VaultPhoneSyncBackend(private val store: Vault, private val catalog: Catalog) : PhoneSyncBackend {
     private val privacy by lazy { LinkedPrivacy(store.linkSensitiveValues()) }
     private val deferredLibrary = PhoneSyncDeferredLibrary()
+    private val importedOrigins = mutableSetOf<String>()
+    @Volatile private var clockOffset: Long = 0L
     private fun sensitive(row: SyncRow) = row.scope == HISTORY && row.confidential(privacy)
 
-    override fun beginSession() = deferredLibrary.clear()
+    override fun beginSession() {
+        deferredLibrary.clear()
+        synchronized(importedOrigins) { importedOrigins.clear() }
+    }
+
+    override fun setClockOffset(offsetMs: Long) { clockOffset = offsetMs }
+
+    fun importedRepositories(): List<Repository> {
+        val origins = synchronized(importedOrigins) { importedOrigins.toSet() }
+        return catalog.entries.value.filter { linkAddress(it.origin) in origins }
+    }
 
     override fun snapshot(scopes: Int): List<SyncRow> {
         if (store.flag("private")) throw UserProblem("隐私模式下不能同步本机数据")
@@ -35,7 +47,7 @@ internal class VaultPhoneSyncBackend(private val store: Vault, private val catal
     override suspend fun merge(incoming: List<SyncRow>, scopes: Int, guard: () -> Unit): PhoneSyncMergeResult {
         guard()
         if (store.flag("private")) throw SecurityException("隐私模式已开启")
-        val now = System.currentTimeMillis()
+        val now = System.currentTimeMillis() + clockOffset
         val clean = incoming.filter { row ->
             row.scope and scopes != 0 && row.valid(scopes, now) && !sensitive(row) &&
                 (row.scope != PREFERENCES || PortableLibrary.preferenceAllowed(row.id))
@@ -68,7 +80,8 @@ internal class VaultPhoneSyncBackend(private val store: Vault, private val catal
             fetch = { row -> readSharedRepository(row) },
             append = { repos, check ->
                 val added = catalog.appendLinked(repos, announce = false, authorize = check)
-                if (added > 0) catalog.generation.value++
+                synchronized(importedOrigins) { importedOrigins.addAll(repos.map { linkAddress(it.origin) }) }
+                if (added > 0) catalog.linkedRevision.value++
                 added
             },
             applyBookmarks = { rows ->
@@ -77,7 +90,9 @@ internal class VaultPhoneSyncBackend(private val store: Vault, private val catal
                 val (applied, deferred) = applyBookmarkRows(rows, HISTORY or FAVORITES, freshSites, guard)
                 PhoneSyncMergeResult(applied = applied, deferred = deferred)
             },
-            guard = guard
+            guard = guard,
+            fetchMany = { row -> readSharedRepositories(row, timeoutSeconds = 8L) },
+            hasBookmarkSite = { row -> catalog.linkedSites().incoming(row.site) != null }
         )
     }
 
@@ -85,7 +100,7 @@ internal class VaultPhoneSyncBackend(private val store: Vault, private val catal
         rows: List<SyncRow>, mask: Int, sites: LinkedSiteIndex, guard: () -> Unit
     ): Pair<Int, Int> {
         if (rows.isEmpty()) return 0 to 0
-        val now = System.currentTimeMillis()
+        val now = System.currentTimeMillis() + clockOffset
         var applied = 0
         var deferred = 0
         var changed = false
@@ -135,16 +150,18 @@ internal suspend fun startPhoneSyncHost(
     backend: PhoneSyncBackend, manager: PhoneSyncSessionManager,
     cursors: PhoneSyncCursorLedger? = null, timing: PhoneSyncTiming = PhoneSyncTiming(),
     bindHost: String = "0.0.0.0", port: Int = 0,
-    onProgress: (String) -> Unit = {}, onFinished: (PhoneSyncReport?, Throwable?) -> Unit = { _, _ -> }
+    onProgress: (String) -> Unit = {}, onFinished: (PhoneSyncReport?, Throwable?) -> Unit = { _, _ -> },
+    candidateHosts: List<String> = emptyList()
 ): PhoneSyncHostHandle = withContext(Dispatchers.IO) {
     val identity = PhoneSyncTls.generate()
     val server = PhoneSyncTls.serverSocket(identity, bindHost, port)
     val boundPort = try { server.localPort } catch (ex: Exception) { server.close(); throw ex }
     val invite = try {
         PhoneSyncInvite.create(advertiseHost, boundPort, identity.pin, name = deviceName,
-            now = System.currentTimeMillis(), ttlMs = timing.inviteTtlMs)
+            now = System.currentTimeMillis(), ttlMs = timing.inviteTtlMs, candidates = candidateHosts)
     } catch (ex: Exception) { server.close(); throw ex }
     val guard = manager.start(invite.sid, invite.expiresAt + timing.sessionWindowMs)
+    guard.boundRemaining(timing.inviteTtlMs + timing.sessionWindowMs)
     val job = scope.launch(Dispatchers.IO) {
         var report: PhoneSyncReport? = null
         var failure: Throwable? = null

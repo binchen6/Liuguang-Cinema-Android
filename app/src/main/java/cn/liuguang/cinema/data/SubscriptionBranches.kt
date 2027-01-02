@@ -9,6 +9,7 @@ internal object SubscriptionBranches {
     internal const val MAX_CATALOG = 64L * 1024 * 1024
 
     suspend fun read(roots: List<String>,raw: String?,name: String,originals: Map<String,Repository>,
+                     forcePublicOnly: Boolean = false, fromPeer: Boolean = false,
                      fetch: suspend (String,Boolean,Long) -> WebResult = RepositoryTransport::fetchImport
     ): ImportResult = coroutineScope {
         data class Document(val address: String, val inline: String?, val title: String,
@@ -18,7 +19,7 @@ internal object SubscriptionBranches {
         // A refresh of a synchronized subscription must retain its network boundary.
         val linkedOrigins = originals.values.filter { it.fromPeer }.map { it.origin }.toHashSet()
         roots.forEachIndexed { index,address ->
-            pending.add(Document(address,raw,name,index+1,address in linkedOrigins))
+            pending.add(Document(address,raw,name,index+1,fromPeer || address in linkedOrigins))
         }
         val seen = roots.toMutableSet()
         val unread = mutableListOf<Int>()
@@ -43,12 +44,12 @@ internal object SubscriptionBranches {
                     val parentIsPublic = item.parent.isNotBlank() && Net.isPublicEndpoint(item.parent)
                     // Public parent repos can never pivot to LAN children (SSRF).
                     // An explicitly imported private/LAN parent repo may reference its own LAN children.
-                    val publicOnly = linked || (nested && (item.parent.isBlank() || parentIsPublic))
+                    val publicOnly = forcePublicOnly || linked || (nested && (item.parent.isBlank() || parentIsPublic))
                     val importTimeout = if (roots.size > 1 || nested) 12L else 23L
                     val choices = listOf(address) + item.mirrors
                     for ((index,target) in choices.withIndex()) {
                         try {
-                            val localFile = !linked && LocalRepositoryStorage.isManagedFile(target)
+                            val localFile = !forcePublicOnly && !linked && LocalRepositoryStorage.isManagedFile(target)
                             val reply = if (inline == null && !localFile) fetch(target,publicOnly,importTimeout) else null
                             val base = reply?.url ?: target
                             val rawText = when {

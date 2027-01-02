@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -74,9 +73,6 @@ class LinkService : Service() {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) { wakeNetwork() }
                 override fun onLost(network: Network) { wakeNetwork() }
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                    if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) wakeNetwork()
-                }
             }
             try {
                 connectivity.registerDefaultNetworkCallback(callback)
@@ -207,7 +203,8 @@ class LinkService : Service() {
                         selected = { site, request, film -> catalog.queryShared(site,request,film) },
                         query = { site, request -> catalog.queryShared(site, request) },
                         playback = playback,
-                        resolve = { site, token, split -> playback.resolve(catalog,site,token,split) })
+                        resolve = { site, token, split -> playback.resolve(catalog,site,token,split) },
+                        sitesProvider = { catalog.linkedSites().announce(catalog.sharedSites()) })
                     active = connection
                     val current = currentCoroutineContext()
                     val blocker = CoroutineScope(current).launch(start = CoroutineStart.UNDISPATCHED) {
@@ -280,9 +277,12 @@ class LinkService : Service() {
                     current.ensureActive()
                     if (wake?.isClosed==true) return@collectLatest
                     if (wake?.isSuccess==true) {
-                        failures = 0
-                        while (networkSignal.tryReceive().isSuccess) { /* Drain coalesced callbacks. */ }
+                        while (networkSignal.tryReceive().isSuccess) { /* Drain coalesced callbacks without clearing failures. */ }
                     }
+                }
+                if (!store.flag("link.enabled")) {
+                    CinemaData.catalog.stopRelaying()
+                    stopEarly()
                 }
             }
         }

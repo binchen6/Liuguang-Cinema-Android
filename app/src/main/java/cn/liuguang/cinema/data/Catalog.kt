@@ -215,6 +215,7 @@ class Catalog(context: Context, private val store: Vault) {
     internal val playbackRevision get() = lookupRevision
     val entries = MutableStateFlow<List<Repository>>(emptyList())
     val generation = MutableStateFlow(0L)
+    val linkedRevision = MutableStateFlow(0L)
     @Volatile private var initialized = false
     suspend fun load() = withContext(Dispatchers.IO) {
         lock.withLock {

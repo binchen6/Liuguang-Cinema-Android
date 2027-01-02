@@ -2,6 +2,9 @@ package cn.liuguang.cinema.link
 
 import cn.liuguang.cinema.data.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -137,8 +140,10 @@ internal class PhoneSyncCursorLedger(
 ) {
     fun begin(sid: String) = synchronized(lock) {
         PhoneSyncNamespace.encodeCursor(sid, "")
-        write(PhoneSyncNamespace.KEY_ACTIVE_SID, sid)
-        write(PhoneSyncNamespace.KEY_CURSOR, PhoneSyncNamespace.encodeCursor(sid, ""))
+        if (read(PhoneSyncNamespace.KEY_ACTIVE_SID) != sid) {
+            write(PhoneSyncNamespace.KEY_ACTIVE_SID, sid)
+            write(PhoneSyncNamespace.KEY_CURSOR, PhoneSyncNamespace.encodeCursor(sid, ""))
+        }
     }
 
     fun advance(sid: String, position: String): Boolean = synchronized(lock) {
@@ -168,12 +173,24 @@ internal class PhoneSyncSessionGuard(
     private val lock = Any()
     private val resources = mutableSetOf<Closeable>()
     private var closed = false
+    @Volatile private var effectiveDeadlineMs: Long = deadlineMs
+    @Volatile private var monotonicDeadlineNanos: Long = Long.MAX_VALUE
+
+    private fun expired(): Boolean = clock() > effectiveDeadlineMs || System.nanoTime() > monotonicDeadlineNanos
+
+    fun reviseDeadline(newDeadlineMs: Long) {
+        effectiveDeadlineMs = newDeadlineMs
+    }
+
+    fun boundRemaining(remainingMs: Long) {
+        monotonicDeadlineNanos = System.nanoTime() + remainingMs.coerceAtLeast(1L) * 1_000_000L
+    }
 
     fun alive(): Boolean {
         synchronized(lock) {
             if (closed) return false
         }
-        return isCurrentFn() && clock() <= deadlineMs
+        return isCurrentFn() && !expired()
     }
 
     fun isOpen(): Boolean = synchronized(lock) { !closed } && isCurrentFn()
@@ -181,11 +198,11 @@ internal class PhoneSyncSessionGuard(
     fun check() {
         val externallyCancelled = synchronized(lock) { closed } || !isCurrentFn()
         if (externallyCancelled) throw CancellationException("同步会话已取消或被新会话替代")
-        if (clock() > deadlineMs) throw SocketTimeoutException("同步会话超时")
+        if (expired()) throw SocketTimeoutException("同步会话超时")
     }
 
     fun attach(resource: Closeable) {
-        if (!isCurrentFn() || clock() > deadlineMs) {
+        if (!isCurrentFn() || expired()) {
             runCatching { resource.close() }
             throw CancellationException("同步会话已结束")
         }
@@ -256,15 +273,19 @@ internal class PhoneSyncSessionManager(private val clock: () -> Long = { System.
     }
 }
 
+internal const val PHONE_SYNC_CLOCK_TOLERANCE_MS = 120_000L
+
 internal data class PhoneSyncInvite(
     val host: String, val port: Int, val pin: String, val code: String,
-    val sid: String, val expiresAt: Long, val name: String
+    val sid: String, val expiresAt: Long, val name: String,
+    val candidates: List<String> = emptyList()
 ) {
     init {
         require(host == "127.0.0.1" || localV4(host))
         require(port in 1..65535)
         require(pin.isKey() && code.isKey() && sid.matches(Regex("[0-9a-f]{32}")))
         require(name.length in 1..40 && name.none(Char::isISOControl))
+        require(candidates.size <= 8 && candidates.all { it == "127.0.0.1" || localV4(it) } && candidates.distinct().size == candidates.size)
     }
 
     val sas: String get() = ((("$sid:$code:$pin").sha256().take(8).toLong(16) % 1_000_000L + 1_000_000L) % 1_000_000L)
@@ -272,10 +293,13 @@ internal data class PhoneSyncInvite(
 
     fun isExpired(now: Long) = now >= expiresAt
 
+    fun candidateHosts(): List<String> = (listOf(host) + candidates).distinct()
+
     fun uri(): String {
         fun enc(value: String) = URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
-        return "liuguang://phone-sync/v1?host=${enc(host)}&port=$port&pin=${enc(pin)}&code=${enc(code)}" +
+        val base = "liuguang://phone-sync/v1?host=${enc(host)}&port=$port&pin=${enc(pin)}&code=${enc(code)}" +
             "&sid=${enc(sid)}&exp=$expiresAt&name=${enc(name)}"
+        return if (candidates.isEmpty()) base else base + "&ips=" + enc(candidates.joinToString(","))
     }
 
     companion object {
@@ -285,10 +309,11 @@ internal data class PhoneSyncInvite(
 
         fun create(host: String, port: Int, pin: String, code: String = randomHex(32), sid: String = randomHex(16),
                    name: String = "Android", now: Long = System.currentTimeMillis(),
-                   ttlMs: Long = 120_000L): PhoneSyncInvite {
+                   ttlMs: Long = 120_000L, candidates: List<String> = emptyList()): PhoneSyncInvite {
             val cleanName = name.filter { it.isLetterOrDigit() || it in " .-_()" }.trim().take(40).ifEmpty { "Android" }
+            val cleanCandidates = candidates.filter { (it == "127.0.0.1" || localV4(it)) && it != host }.distinct().take(8)
             return PhoneSyncInvite(host, port, pin, code, sid.takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: randomHex(16),
-                now + ttlMs, cleanName)
+                now + ttlMs, cleanName, cleanCandidates)
         }
 
         fun parse(raw: String, now: Long = System.currentTimeMillis()): PhoneSyncInvite {
@@ -304,7 +329,7 @@ internal data class PhoneSyncInvite(
                     pair.substringBefore("=") to URLDecoder.decode(pair.substringAfter("="), "UTF-8")
                 }
                 require(values.size == pairs.size)
-                require(values.keys.all { it in setOf("host", "port", "pin", "code", "sid", "exp", "name") })
+                require(values.keys.all { it in setOf("host", "port", "pin", "code", "sid", "exp", "name", "ips") })
                 val host = values.getValue("host")
                 val port = values.getValue("port").let { it.toIntOrNull() ?: 0 }
                 val pin = values.getValue("pin")
@@ -314,8 +339,13 @@ internal data class PhoneSyncInvite(
                 val name = values.getValue("name")
                 require((host == "127.0.0.1" || localV4(host)) && port in 1..65535)
                 require(pin.isKey() && code.isKey() && sid.matches(Regex("[0-9a-f]{32}")))
-                require(exp > now && exp <= now + PhoneSyncTiming.MAX_INVITE_TTL_MS + 60_000L)
-                PhoneSyncInvite(host, port, pin, code, sid, exp, name)
+                require(exp > now && exp <= now + PhoneSyncTiming.MAX_INVITE_TTL_MS + PHONE_SYNC_CLOCK_TOLERANCE_MS)
+                val candidates = values["ips"]?.takeIf { it.isNotEmpty() }?.let { rawIps ->
+                    val list = rawIps.split(",")
+                    require(list.size <= 8 && list.all { it == "127.0.0.1" || localV4(it) } && list.distinct().size == list.size)
+                    list
+                }.orEmpty()
+                PhoneSyncInvite(host, port, pin, code, sid, exp, name, candidates)
             } catch (_: Exception) { throw invalid }
         }
     }
@@ -454,27 +484,42 @@ internal object PhoneSyncTls {
         }
     }
 
+    fun prioritizeLanAddresses(addresses: List<String>): List<String> = addresses
+        .filter { localV4(it) }
+        .distinct()
+        .sortedWith(compareBy(
+            { addr: String -> when {
+                addr.startsWith("192.168.") -> 0
+                addr.startsWith("10.") -> 2
+                else -> 1
+            } },
+            { addr: String -> addr }
+        ))
+
     fun lanAddresses(): List<String> = runCatching {
-        Collections.list(NetworkInterface.getNetworkInterfaces()).asSequence()
-            .filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
-            .flatMap { Collections.list(it.inetAddresses).asSequence() }
-            .filterIsInstance<Inet4Address>()
-            .map { it.hostAddress.orEmpty() }
-            .filter { localV4(it) }
-            .distinct().sorted()
-            .toList()
+        prioritizeLanAddresses(
+            Collections.list(NetworkInterface.getNetworkInterfaces()).asSequence()
+                .filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
+                .flatMap { Collections.list(it.inetAddresses).asSequence() }
+                .filterIsInstance<Inet4Address>()
+                .map { it.hostAddress.orEmpty() }
+                .filter { localV4(it) }
+                .distinct().toList()
+        )
     }.getOrDefault(emptyList())
 }
 
 internal data class PhoneSyncMergeResult(val applied: Int = 0, val deferred: Int = 0, val skipped: Int = 0)
 internal data class PhoneSyncReport(
-    val applied: Int, val deferred: Int, val sent: Int, val received: Int, val rounds: Int, val durationMs: Long
+    val applied: Int, val deferred: Int, val sent: Int, val received: Int, val rounds: Int, val durationMs: Long,
+    val skipped: Int = 0
 )
 
 internal interface PhoneSyncBackend {
     fun snapshot(scopes: Int): List<SyncRow>
     suspend fun merge(incoming: List<SyncRow>, scopes: Int, guard: () -> Unit): PhoneSyncMergeResult
     fun beginSession() {}
+    fun setClockOffset(offsetMs: Long) {}
     /** Runs after the TLS data exchange and socket close. Non-null result adds applied and supplies final deferred. */
     suspend fun finishDeferred(guard: () -> Unit): PhoneSyncMergeResult? = null
 }
@@ -517,7 +562,9 @@ internal class PhoneSyncDeferredLibrary(
         fetch: suspend (SyncRow) -> Repository?,
         append: suspend (List<Repository>, () -> Unit) -> Int,
         applyBookmarks: suspend (List<SyncRow>) -> PhoneSyncMergeResult,
-        guard: () -> Unit
+        guard: () -> Unit,
+        fetchMany: (suspend (SyncRow) -> List<Repository>)? = null,
+        hasBookmarkSite: ((SyncRow) -> Boolean)? = null
     ): PhoneSyncMergeResult {
         guard()
         val candidates: List<SyncRow>
@@ -530,38 +577,84 @@ internal class PhoneSyncDeferredLibrary(
         val allMissing = candidates.filter { linkAddress(it.id) !in initialExisting }
             .distinctBy { linkAddress(it.id) }.sortedBy { it.identity }
         val toFetch = allMissing.take(maxReposPerSession)
-        val loaded = java.util.Collections.synchronizedList(mutableListOf<Repository>())
-        // Timed-out fetches only leave unconfirmed repos in deferred; completed siblings stay importable.
-        // Plain CancellationException from guard() propagates through withTimeoutOrNull unchanged.
+        var added = 0
+        var bookApplied = 0
+        var bookDeferred = 0
+        var usedBytes = 0L
+        val appendedAddresses = mutableSetOf<String>()
+        var allBookmarksApplied = false
+
+        if (bookmarks.isNotEmpty() && hasBookmarkSite != null) {
+            val ready = bookmarks.filter { hasBookmarkSite.invoke(it) }
+            if (ready.isNotEmpty()) bookApplied += applyBookmarks(ready).applied
+        }
+
+        val loadedChannel = Channel<List<Repository>>(Channel.BUFFERED)
+        val fetchCancel = java.util.concurrent.atomic.AtomicReference<CancellationException?>()
         withTimeoutOrNull(fetchBudgetMs) {
-            for (group in toFetch.chunked(3)) {
-                guard()
-                currentCoroutineContext().ensureActive()
-                val jobs = group.map { row ->
-                    async {
-                        val repo = fetch(row) ?: return@async
-                        if (repo.catalogBytes > maxRepoBytes) return@async
-                        synchronized(loaded) {
-                            val used = loaded.sumOf { it.catalogBytes }
-                            if (used + repo.catalogBytes <= maxRepoBytes && loaded.none { linkAddress(it.origin) == linkAddress(repo.origin) })
-                                loaded.add(repo)
+            coroutineScope {
+                val producer = launch {
+                    val permits = Semaphore(4)
+                    try {
+                        coroutineScope {
+                            for (row in toFetch) {
+                                launch {
+                                    permits.withPermit {
+                                        guard()
+                                        val repos = try {
+                                            fetchMany?.invoke(row) ?: fetch(row)?.let(::listOf).orEmpty()
+                                        } catch (cancelled: CancellationException) {
+                                            if (!currentCoroutineContext().isActive) throw cancelled
+                                            fetchCancel.compareAndSet(null, cancelled)
+                                            loadedChannel.close()
+                                            return@withPermit
+                                        } catch (_: Exception) { emptyList() }
+                                        val bounded = repos.filter { it.catalogBytes in 1..maxRepoBytes }
+                                        if (bounded.isNotEmpty()) loadedChannel.send(bounded)
+                                    }
+                                }
+                            }
                         }
+                    } finally {
+                        loadedChannel.close()
                     }
                 }
-                jobs.awaitAll()
+                try {
+                    for (batch in loadedChannel) {
+                        guard()
+                        currentCoroutineContext().ensureActive()
+                        val fresh = batch.filter {
+                            val address = linkAddress(it.origin)
+                            address !in appendedAddresses && usedBytes + it.catalogBytes <= maxRepoBytes
+                        }
+                        if (fresh.isNotEmpty()) {
+                            usedBytes += fresh.sumOf { it.catalogBytes }
+                            fresh.forEach { appendedAddresses += linkAddress(it.origin) }
+                            added += append(fresh, guard)
+                        }
+                        val bm = applyBookmarks(bookmarks)
+                        bookApplied += bm.applied
+                        bookDeferred = bm.deferred
+                        allBookmarksApplied = true
+                    }
+                    producer.join()
+                } finally {
+                    producer.cancel()
+                }
             }
         }
+        fetchCancel.get()?.let { throw it }
         guard()
         currentCoroutineContext().ensureActive()
-        val appendList = synchronized(loaded) { loaded.distinctBy { linkAddress(it.origin) }.toList() }
-        val added = if (appendList.isEmpty()) 0 else append(appendList, guard)
-        guard()
-        currentCoroutineContext().ensureActive()
-        val bm = applyBookmarks(bookmarks)
+        if (!allBookmarksApplied) {
+            val bm = applyBookmarks(bookmarks)
+            bookApplied += bm.applied
+            bookDeferred = bm.deferred
+        }
         guard()
         val afterAddresses = existingAddresses()
         val unconfirmedRepos = allMissing.count { linkAddress(it.id) !in afterAddresses }
-        return PhoneSyncMergeResult(applied = added + bm.applied, deferred = bm.deferred + unconfirmedRepos)
+        return PhoneSyncMergeResult(applied = added + bookApplied, deferred = bookDeferred + unconfirmedRepos)
     }
 }
 
@@ -617,10 +710,15 @@ internal fun mergeBookmarkBatch(
 
 private class PhoneSyncNoOverlap : IOException("no-overlap")
 
+internal data class AuthenticatedPhoneSync(
+    val io: LinkFrames, val grant: PhoneSyncGrant, val clockOffset: Long
+)
+
 internal object PhoneSyncWire {
     const val MAX_ROW_BYTES = 64 * 1024
     private const val MAX_ROUNDS = 64
-    private const val CLOCK_TOLERANCE_MS = 120_000L
+    private const val CLOCK_TOLERANCE_MS = PHONE_SYNC_CLOCK_TOLERANCE_MS
+    internal const val MAX_UNAUTH_FAILURES = 15
     private val protocols = listOf("TLSv1.3", "TLSv1.2")
 
     private fun hmac(code: String, message: String): String {
@@ -650,7 +748,7 @@ internal object PhoneSyncWire {
     internal suspend fun hostAuthenticate(
         tls: SSLSocket, invite: PhoneSyncInvite, options: PhoneSyncOptions, deviceName: String,
         timing: PhoneSyncTiming, guard: PhoneSyncSessionGuard, clock: () -> Long = { System.currentTimeMillis() }
-    ): Pair<LinkFrames, PhoneSyncGrant> = withContext(Dispatchers.IO) {
+    ): AuthenticatedPhoneSync = withContext(Dispatchers.IO) {
         guard.attach(tls)
         tls.tcpNoDelay = true
         tls.soTimeout = timing.authTimeoutMs
@@ -671,8 +769,9 @@ internal object PhoneSyncWire {
         val name = auth.optString("name")
         val wireOptions = PhoneSyncOptions(scopes.coerceAtLeast(0), dir)
         val authClock = auth.optLong("clock", 0L)
+        val hostNow = clock()
         val valid = nonceG.isKey() && scopes >= 0 && dir != PhoneSyncDirection.NONE &&
-            name.length <= 40 && name.none(Char::isISOControl) && kotlin.math.abs(clock() - authClock) <= CLOCK_TOLERANCE_MS &&
+            name.length <= 40 && name.none(Char::isISOControl) && kotlin.math.abs(hostNow - authClock) <= CLOCK_TOLERANCE_MS &&
             proofMatches(invite.code, "guest|${invite.sid}|$nonceG|$nonceH|$scopes|${dir.wire}|${invite.pin}", auth.text("proof"))
         if (!valid) {
             sendError(io, invite.sid, "auth")
@@ -688,19 +787,20 @@ internal object PhoneSyncWire {
             sendError(io, invite.sid, "no-overlap")
             throw PhoneSyncNoOverlap()
         }
+        val readyClock = clock()
         io.send(JSONObject().put("kind", "phoneReady").put("v", 1).put("sid", invite.sid)
             .put("scopes", agreed.first).put("dir", agreed.second.wire)
-            .put("name", cleanName(deviceName))
+            .put("name", cleanName(deviceName)).put("clock", readyClock)
             .put("proof", serverProof(invite, nonceG, nonceH, agreed)))
         val grant = PhoneSyncGrant(agreed.first, agreed.second, PhoneSyncRole.HOST)
-        Pair(io, grant)
+        AuthenticatedPhoneSync(io, grant, authClock - hostNow)
     }
 
     /** Guest handshake. Returns the verified TLS socket's frame stream and negotiated phone grant. */
     internal suspend fun clientHandshake(
         tls: SSLSocket, invite: PhoneSyncInvite, options: PhoneSyncOptions, deviceName: String,
         timing: PhoneSyncTiming, guard: PhoneSyncSessionGuard, clock: () -> Long = { System.currentTimeMillis() }
-    ): Pair<LinkFrames, PhoneSyncGrant> = withContext(Dispatchers.IO) {
+    ): AuthenticatedPhoneSync = withContext(Dispatchers.IO) {
         guard.attach(tls)
         tls.soTimeout = timing.authTimeoutMs
         val io = openClientIO(tls)
@@ -725,12 +825,16 @@ internal object PhoneSyncWire {
             throw SecurityException("未完成认证")
         val scopes = ready.opt("scopes") as? Int ?: throw SecurityException("无效范围")
         val dir = PhoneSyncDirection.fromWire(ready.text("dir"))
+        val readyClock = ready.optLong("clock", 0L)
+        val guestNow = clock()
+        if (readyClock <= 0L || kotlin.math.abs(guestNow - readyClock) > CLOCK_TOLERANCE_MS)
+            throw SecurityException("服务端时钟偏差过大")
         val agreed = scopes to dir
         if (scopes !in 1..options.scopes || dir == PhoneSyncDirection.NONE || !dir.subsetOf(options.direction) ||
             !proofMatches(invite.code, "host|${invite.sid}|$nonceG|$nonceH|$scopes|${dir.wire}|${invite.pin}", ready.text("proof"))) {
             throw SecurityException("服务端授权证明不匹配")
         }
-        Pair(io, PhoneSyncGrant(scopes, dir, PhoneSyncRole.GUEST))
+        AuthenticatedPhoneSync(io, PhoneSyncGrant(scopes, dir, PhoneSyncRole.GUEST), readyClock - guestNow)
     }
 
     suspend fun runHost(
@@ -741,8 +845,10 @@ internal object PhoneSyncWire {
     ): PhoneSyncReport = withContext(Dispatchers.IO) {
         guard.attach(server)
         var active: SSLSocket? = null
+        backend.beginSession()
         try {
             var failures = 0
+            var sessionCursor = ""
             while (guard.alive() && clock() <= invite.expiresAt) {
                 guard.check()
                 server.soTimeout = 500
@@ -752,36 +858,53 @@ internal object PhoneSyncWire {
                 guard.attach(tls)
                 var authenticated = false
                 try {
-                    val (io, grant) = hostAuthenticate(tls, invite, options, deviceName, timing, guard, clock)
+                    val auth = hostAuthenticate(tls, invite, options, deviceName, timing, guard, clock)
                     authenticated = true
+                    val (io, grant, clockOffset) = auth
+                    val remainingMs = invite.expiresAt - clock() + timing.sessionWindowMs
+                    guard.reviseDeadline(clock() + remainingMs)
+                    guard.boundRemaining(remainingMs)
+                    backend.setClockOffset(clockOffset)
                     cursors?.begin(invite.sid)
+                    sessionCursor = cursors?.load(invite.sid) ?: sessionCursor
                     tls.soTimeout = timing.roundTimeoutMs
                     onProgress("已验证对方身份，正在核对数据")
-                    val report = exchange(tls, io, grant, backend, guard, cursors, clock, onProgress)
-                    guard.closeTransport()
+                    val report = exchange(tls, io, grant, backend, guard, cursors, clock, clockOffset, onProgress,
+                        sessionCursor) { sessionCursor = it }
+                    runCatching { tls.close() }
+                    guard.detach(tls)
                     active = null
+                    runCatching { server.close() }
+                    guard.detach(server)
                     return@withContext finishDeferredWork(backend, report, guard, cursors, invite.sid, clock, onProgress)
                 } catch (cancel: CancellationException) {
                     runCatching { tls.close() }
+                    guard.detach(tls)
                     throw cancel
                 } catch (ex: Exception) {
                     runCatching { tls.close() }
-                    if (authenticated || !guard.alive() || clock() > invite.expiresAt) throw ex
-                    if (ex is PhoneSyncNoOverlap) {
-                        onProgress("对方同步范围或方向与本机无交集，仍在等待新的配对")
-                        continue
+                    guard.detach(tls)
+                    if (active === tls) active = null
+                    if (!guard.alive() || clock() > invite.expiresAt) throw ex
+                    if (!authenticated) {
+                        if (ex is PhoneSyncNoOverlap) {
+                            onProgress("对方同步范围或方向与本机无交集，仍在等待新的配对")
+                            continue
+                        }
+                        failures++
+                        if (failures >= MAX_UNAUTH_FAILURES) throw UserProblem("配对验证多次失败，请重新生成二维码")
+                        onProgress("忽略未通过身份验证的连接")
+                    } else if (ex is IOException) {
+                        onProgress("连接中断，等待对方在有效期内重连续传…")
+                    } else {
+                        throw ex
                     }
-                    failures++
-                    if (failures >= 3) throw UserProblem("配对验证多次失败，请重新生成二维码")
-                    onProgress("忽略未通过身份验证的连接")
                 }
             }
             guard.check()
             throw UserProblem("配对超时，二维码已失效，请重新生成")
         } catch (ex: Exception) {
-            if (!guard.alive()) {
-                guard.check()
-            }
+            if (!guard.alive()) guard.check()
             throw ex
         } finally {
             active?.let { runCatching { it.close() } }
@@ -796,26 +919,106 @@ internal object PhoneSyncWire {
         timing: PhoneSyncTiming = PhoneSyncTiming(), clock: () -> Long = { System.currentTimeMillis() },
         onProgress: (String) -> Unit = {}
     ): PhoneSyncReport = withContext(Dispatchers.IO) {
-        val tls = PhoneSyncTls.clientSocket(invite, timing, guard)
-        guard.attach(tls)
+        val hosts = invite.candidateHosts()
+        var lastError: Exception? = null
+        var tls: SSLSocket? = null
+        var session: AuthenticatedPhoneSync? = null
+        for (candidate in hosts) {
+            guard.check()
+            val candidateInvite = invite.copy(host = candidate)
+            val connected = try { PhoneSyncTls.clientSocket(candidateInvite, timing, guard) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (ex: Exception) { lastError = ex; continue }
+            try {
+                val handshaked = clientHandshake(connected, candidateInvite, options, deviceName, timing, guard, clock)
+                tls = connected
+                session = handshaked
+                break
+            } catch (cancel: CancellationException) {
+                runCatching { connected.close() }
+                guard.detach(connected)
+                throw cancel
+            } catch (ex: Exception) {
+                runCatching { connected.close() }
+                guard.detach(connected)
+                lastError = ex
+                if (ex is SecurityException) throw ex
+            }
+        }
+        var currentTls = tls ?: throw (lastError ?: IOException("无法连接配对地址"))
+        var currentSession = session!!
         try {
-            val (io, grant) = clientHandshake(tls, invite, options, deviceName, timing, guard, clock)
+            backend.beginSession()
+            if (clock() + currentSession.clockOffset >= invite.expiresAt)
+                throw UserProblem("配对二维码已过期，请重新生成")
+            val initialRemaining = invite.expiresAt - (clock() + currentSession.clockOffset) + timing.sessionWindowMs
+            guard.reviseDeadline(clock() + initialRemaining)
+            guard.boundRemaining(initialRemaining)
+            backend.setClockOffset(currentSession.clockOffset)
             cursors?.begin(invite.sid)
-            tls.soTimeout = timing.roundTimeoutMs
+            var cursorState = cursors?.load(invite.sid) ?: ""
             onProgress("已建立加密通道，正在核对数据")
-            val report = exchange(tls, io, grant, backend, guard, cursors, clock, onProgress)
+            var report: PhoneSyncReport? = null
+            var reconnects = 0
+            while (true) {
+                try {
+                    currentTls.soTimeout = timing.roundTimeoutMs
+                    report = exchange(currentTls, currentSession.io, currentSession.grant, backend, guard, cursors, clock,
+                        currentSession.clockOffset, onProgress, cursorState) { cursorState = it }
+                    break
+                } catch (cancel: CancellationException) {
+                    runCatching { currentTls.close() }
+                    guard.detach(currentTls)
+                    throw cancel
+                } catch (ex: Exception) {
+                    runCatching { currentTls.close() }
+                    guard.detach(currentTls)
+                    guard.check()
+                    if (ex !is IOException || reconnects >= 1 || clock() + currentSession.clockOffset >= invite.expiresAt)
+                        throw ex
+                    reconnects++
+                    onProgress("连接中断，正在自动重连续传…")
+                    var reconnected = false
+                    var reconnectError: Exception = ex
+                    for (candidate in hosts) {
+                        val nextTls = try { PhoneSyncTls.clientSocket(invite.copy(host = candidate), timing, guard) }
+                            catch (cancel: CancellationException) { throw cancel }
+                            catch (e: Exception) { reconnectError = e; continue }
+                        try {
+                            val nextSession = clientHandshake(nextTls, invite, options, deviceName, timing, guard, clock)
+                            currentTls = nextTls
+                            currentSession = nextSession
+                            backend.setClockOffset(nextSession.clockOffset)
+                            reconnected = true
+                            break
+                        } catch (cancel: CancellationException) {
+                            runCatching { nextTls.close() }
+                            guard.detach(nextTls)
+                            throw cancel
+                        } catch (e: Exception) {
+                            runCatching { nextTls.close() }
+                            guard.detach(nextTls)
+                            reconnectError = e
+                        }
+                    }
+                    if (!reconnected) throw reconnectError
+                    val remaining = invite.expiresAt - (clock() + currentSession.clockOffset) + timing.sessionWindowMs
+                    guard.reviseDeadline(clock() + remaining)
+                    guard.boundRemaining(remaining)
+                }
+            }
             guard.closeTransport()
-            finishDeferredWork(backend, report, guard, cursors, invite.sid, clock, onProgress)
+            finishDeferredWork(backend, report!!, guard, cursors, invite.sid, clock, onProgress)
         } catch (cancel: CancellationException) {
-            runCatching { tls.close() }
+            runCatching { currentTls.close() }
             throw cancel
         } catch (ex: Exception) {
-            runCatching { tls.close() }
+            runCatching { currentTls.close() }
             guard.check()
             throw ex
         } finally {
-            guard.detach(tls)
-            runCatching { tls.close() }
+            guard.detach(currentTls)
+            runCatching { currentTls.close() }
             guard.closeTransport()
         }
     }
@@ -827,12 +1030,12 @@ internal object PhoneSyncWire {
         guard.check()
         currentCoroutineContext().ensureActive()
         onProgress("数据已核对，正在完成收尾…")
-        val tailStart = System.currentTimeMillis()
+        val tailStart = System.nanoTime()
         val tail = backend.finishDeferred { guard.check() }
         guard.check()
         val finalReport = if (tail != null) report.copy(
             applied = report.applied + tail.applied, deferred = tail.deferred,
-            durationMs = report.durationMs + (System.currentTimeMillis() - tailStart)
+            durationMs = report.durationMs + (System.nanoTime() - tailStart) / 1_000_000L
         ) else report
         cursors?.finish(sid, JSONObject().put("sid", sid).put("at", clock())
             .put("applied", finalReport.applied).put("sent", finalReport.sent)
@@ -843,12 +1046,12 @@ internal object PhoneSyncWire {
     private suspend fun exchange(
         tls: SSLSocket, io: LinkFrames, grant: PhoneSyncGrant, backend: PhoneSyncBackend,
         guard: PhoneSyncSessionGuard, cursors: PhoneSyncCursorLedger?,
-        clock: () -> Long, onProgress: (String) -> Unit
+        clock: () -> Long, clockOffset: Long, onProgress: (String) -> Unit,
+        initialCursor: String = "", onCursor: (String) -> Unit = {}
     ): PhoneSyncReport {
-        backend.beginSession()
-        val startedAt = System.currentTimeMillis()
+        val startedAt = System.nanoTime()
         val sid = guard.sid
-        var cursor = cursors?.load(sid).orEmpty()
+        var cursor = if (cursors != null) cursors.load(sid) else initialCursor
         val now = clock()
         val snapshot = if (grant.send) backend.snapshot(grant.scopes)
             .asSequence()
@@ -860,6 +1063,7 @@ internal object PhoneSyncWire {
         var deferred = 0
         var sent = 0
         var received = 0
+        var skipped = 0
         var round = 0
         try {
             while (round < MAX_ROUNDS) {
@@ -876,37 +1080,45 @@ internal object PhoneSyncWire {
                     sent += page.rows.size
                     val reply = receive(io, sid, PhoneSyncFrame.PSYNC_ACK)
                     requireFrameHeader(reply, sid, round, grant)
-                    val incoming = readIncomingRows(reply, grant, clock())
-                    if (!guestEmpty && reply.optBoolean("done", false)) throw IOException("过早完成")
+                    val parsed = readIncomingRows(reply, grant, clock() + clockOffset)
+                    val incoming = parsed.rows
+                    skipped += parsed.skipped
+                    if (!guestEmpty && reply.optBoolean("done", false)) throw SecurityException("过早完成")
                     if (grant.receive && incoming.isNotEmpty()) {
                         val merged = backend.merge(incoming, grant.scopes) { guard.check() }
                         applied += merged.applied
                         deferred += merged.deferred
+                        skipped += merged.skipped
                     }
                     received += incoming.size
                     cursor = page.rows.lastOrNull()?.identity ?: cursor
                     cursors?.advance(sid, cursor)
+                    onCursor(cursor)
                     val done = reply.optBoolean("done", false)
                     onProgress(if (done) "同步已完成，正在保存" else "双向核对中（第 $round 批）")
-                    if (done) return PhoneSyncReport(applied, deferred, sent, received, round, System.currentTimeMillis() - startedAt)
+                    if (done) return PhoneSyncReport(applied, deferred, sent, received, round,
+                        (System.nanoTime() - startedAt) / 1_000_000L, skipped)
                 } else {
                     val frame = receive(io, sid, PhoneSyncFrame.PSYNC)
                     requireFrameHeader(frame, sid, round, grant)
-                    if (frame.optLong("clock", 0L).let { kotlin.math.abs(clock() - it) > CLOCK_TOLERANCE_MS })
+                    if (frame.optLong("clock", 0L).let { kotlin.math.abs(clock() + clockOffset - it) > CLOCK_TOLERANCE_MS })
                         throw SecurityException("对方时钟偏差过大")
-                    val remainingIn = frame.opt("remaining") as? Int ?: throw IOException("无效分页")
-                    if (remainingIn !in 0..100_000) throw IOException("无效分页")
-                    val guestDone = frame.opt("done") as? Boolean ?: throw IOException("无效完成标记")
-                    val guestRowsJson = frame.getJSONArray("rows")
+                    val remainingIn = frame.opt("remaining") as? Int ?: throw SecurityException("无效分页")
+                    if (remainingIn !in 0..100_000) throw SecurityException("无效分页")
+                    val guestDone = frame.opt("done") as? Boolean ?: throw SecurityException("无效完成标记")
+                    val guestRowsJson = frame.optJSONArray("rows") ?: throw SecurityException("缺少记录数组")
                     if (guestDone != (guestRowsJson.length() == 0 && remainingIn == 0))
                         throw SecurityException("分页完成标记不一致")
-                    val guestRows = readIncomingRows(frame, grant, clock())
+                    val parsed = readIncomingRows(frame, grant, clock() + clockOffset)
+                    val guestRows = parsed.rows
+                    skipped += parsed.skipped
                     if (!grant.receive && guestRows.isNotEmpty()) throw SecurityException("对方发送了未授权的数据")
                     var localMerged = PhoneSyncMergeResult()
                     if (grant.receive && guestRows.isNotEmpty()) {
                         localMerged = backend.merge(guestRows, grant.scopes) { guard.check() }
                         applied += localMerged.applied
                         deferred += localMerged.deferred
+                        skipped += localMerged.skipped
                     }
                     received += guestRows.size
                     val hostPage = if (grant.send) batchRows(snapshot, cursor) else SyncPage(emptyList(), 0)
@@ -914,19 +1126,22 @@ internal object PhoneSyncWire {
                     val done = guestDone && hostEmpty
                     io.send(JSONObject().put("kind", "psyncAck").put("v", 1).put("sid", sid)
                         .put("seq", round).put("scopes", grant.scopes).put("dir", grant.direction.wire)
+                        .put("clock", clock())
                         .put("rows", JSONArray(hostPage.rows.map { it.json() }))
                         .put("remaining", hostPage.remaining).put("done", done)
                         .put("merged", localMerged.applied).put("deferred", localMerged.deferred))
                     sent += hostPage.rows.size
                     cursor = hostPage.rows.lastOrNull()?.identity ?: cursor
                     cursors?.advance(sid, cursor)
+                    onCursor(cursor)
                     onProgress(if (done) "同步已完成，正在保存" else "双向核对中（第 $round 批）")
-                    if (done) return PhoneSyncReport(applied, deferred, sent, received, round, System.currentTimeMillis() - startedAt)
+                    if (done) return PhoneSyncReport(applied, deferred, sent, received, round,
+                        (System.nanoTime() - startedAt) / 1_000_000L, skipped)
                 }
             }
             throw IOException("同步批次超过上限")
         } catch (ex: Exception) {
-            if (ex !is CancellationException) sendError(io, sid, if (ex is SecurityException) "auth" else "sync-failed")
+            if (ex is SecurityException) sendError(io, sid, "auth")
             throw ex
         }
     }
@@ -947,17 +1162,22 @@ internal object PhoneSyncWire {
             throw SecurityException("同步帧授权或序号不匹配")
     }
 
-    private fun readIncomingRows(frame: JSONObject, grant: PhoneSyncGrant, now: Long): List<SyncRow> {
-        val array = frame.getJSONArray("rows")
-        if (array.length() > MAX_ROWS) throw IOException("单页记录过多")
+    private data class ParsedRows(val rows: List<SyncRow>, val skipped: Int)
+
+    private fun readIncomingRows(frame: JSONObject, grant: PhoneSyncGrant, now: Long): ParsedRows {
+        val array = frame.optJSONArray("rows") ?: throw SecurityException("缺少记录数组")
+        if (array.length() > MAX_ROWS) throw SecurityException("单页记录过多")
         if (!grant.receive && array.length() > 0) throw SecurityException("收到未授权的写入记录")
-        return (0 until array.length()).map { index ->
-            val json = array.getJSONObject(index)
-            val row = SyncRow.read(json)
-            if (!row.valid(grant.scopes, now) || row.json().toString().toByteArray(Charsets.UTF_8).size > MAX_ROW_BYTES)
-                throw SecurityException("记录不符合安全同步范围")
-            row
+        val rows = ArrayList<SyncRow>(array.length())
+        var skipped = 0
+        for (index in 0 until array.length()) {
+            val json = array.optJSONObject(index)
+            val row = if (json != null) runCatching { SyncRow.read(json) }.getOrNull() else null
+            if (row == null || !row.valid(grant.scopes, now) ||
+                row.json().toString().toByteArray(Charsets.UTF_8).size > MAX_ROW_BYTES) skipped++
+            else rows.add(row)
         }
+        return ParsedRows(rows, skipped)
     }
 
     private fun sendError(io: LinkFrames, sid: String, code: String) {

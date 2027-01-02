@@ -23,8 +23,11 @@ internal object RepositoryTransport {
     // newer generic clients to a different, single-repository landing document.
     private val headers = mapOf("User-Agent" to "okhttp/3.12.11")
 
+    internal const val PLAIN_HTTP_LIMIT = 6 * 1024 * 1024
+    internal const val IMAGE_HTTP_LIMIT = 32 * 1024 * 1024
+
     suspend fun fetch(address: String, publicOnly: Boolean, timeoutSeconds: Long = 23) =
-        Net.read(address,headers,publicOnly=publicOnly,timeoutSeconds=timeoutSeconds,allowAnyPort=true)
+        Net.read(address,headers,limit=IMAGE_HTTP_LIMIT,publicOnly=publicOnly,timeoutSeconds=timeoutSeconds,allowAnyPort=true)
 
     /** Only a DNS failure on an explicitly typed public server may switch the
      * existing retry to the configured public client. LAN imports keep their route. */
@@ -57,48 +60,55 @@ internal object RepositoryTransport {
         }
     }
 
-    fun content(response: WebResult): String = content(response.bytes,response.headers["Content-Type"].orEmpty())
+    fun content(response: WebResult): String {
+        val contentType = response.headers["Content-Type"].orEmpty()
+        if (response.bytes.size <= PLAIN_HTTP_LIMIT) return content(response.bytes,contentType)
+        val payload = imagePayload(response.bytes) ?: throw UserProblem("单次响应过大")
+        if (payload.size > RepositoryInput.LIMIT) throw UserProblem("文件超过容量限制")
+        return RepositoryInput.text(payload,"",RepositoryInput.LIMIT)
+    }
 
     /** Keep the binary prefix out of charset detection. Image-disguised TVBox configs
      * (JPEG, PNG, GIF, WebP, BMP) append JSON, AES envelope, or "**" + Base64 after the image. */
     fun content(bytes: ByteArray, hint: String = ""): String {
         if (bytes.size > RepositoryInput.LIMIT) throw UserProblem("文件超过容量限制")
-        if (bytes.size > 8) {
-            // JPEG: payload after last FFD9 marker.
-            if (bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()) {
-                for (i in bytes.size - 3 downTo 2) {
-                    if (bytes[i] == 0xff.toByte() && bytes[i + 1] == 0xd9.toByte())
-                        return RepositoryInput.text(bytes.copyOfRange(i + 2, bytes.size))
-                }
+        imagePayload(bytes)?.let { return RepositoryInput.text(it) }
+        return RepositoryInput.text(bytes,hint)
+    }
+
+    private fun imagePayload(bytes: ByteArray): ByteArray? {
+        if (bytes.size <= 8) return null
+        if (bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()) {
+            for (i in bytes.size - 3 downTo 2) {
+                if (bytes[i] == 0xff.toByte() && bytes[i + 1] == 0xd9.toByte())
+                    return bytes.copyOfRange(i + 2, bytes.size)
             }
-            // PNG: payload after IEND chunk (4-byte length + "IEND" + 4-byte CRC).
-            val isPng = bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
-                bytes[2] == 0x4e.toByte() && bytes[3] == 0x47.toByte()
-            if (isPng) {
-                for (i in bytes.size - 9 downTo 8) {
-                    if (bytes[i] == 0x49.toByte() && bytes[i + 1] == 0x45.toByte() &&
-                        bytes[i + 2] == 0x4e.toByte() && bytes[i + 3] == 0x44.toByte()) {
-                        val after = i + 8
-                        if (after < bytes.size) return RepositoryInput.text(bytes.copyOfRange(after, bytes.size))
-                    }
-                }
-            }
-            // GIF / WebP / BMP: locate trailing "**" Base64 marker.
-            val isGif = bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() &&
-                bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte()
-            val isWebp = bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
-                bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() && bytes[8] == 0x57.toByte() &&
-                bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
-            val isBmp = bytes[0] == 0x42.toByte() && bytes[1] == 0x4d.toByte()
-            if (isPng || isGif || isWebp || isBmp) {
-                for (i in bytes.size - 3 downTo 4) {
-                    if (bytes[i] == '*'.code.toByte() && bytes[i + 1] == '*'.code.toByte()) {
-                        return RepositoryInput.text(bytes.copyOfRange(i + 2, bytes.size))
-                    }
+        }
+        val isPng = bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4e.toByte() && bytes[3] == 0x47.toByte()
+        if (isPng) {
+            for (i in bytes.size - 9 downTo 8) {
+                if (bytes[i] == 0x49.toByte() && bytes[i + 1] == 0x45.toByte() &&
+                    bytes[i + 2] == 0x4e.toByte() && bytes[i + 3] == 0x44.toByte()) {
+                    val after = i + 8
+                    if (after < bytes.size) return bytes.copyOfRange(after, bytes.size)
                 }
             }
         }
-        return RepositoryInput.text(bytes,hint)
+        val isGif = bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte()
+        val isWebp = bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() && bytes[8] == 0x57.toByte() &&
+            bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+        val isBmp = bytes[0] == 0x42.toByte() && bytes[1] == 0x4d.toByte()
+        if (isPng || isGif || isWebp || isBmp) {
+            for (i in bytes.size - 3 downTo 4) {
+                if (bytes[i] == '*'.code.toByte() && bytes[i + 1] == '*'.code.toByte()) {
+                    return bytes.copyOfRange(i + 2, bytes.size)
+                }
+            }
+        }
+        return null
     }
 
     /** TVBox data envelope, not authentication. Both parameters are in the document.

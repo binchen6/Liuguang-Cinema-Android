@@ -32,8 +32,8 @@ internal data class PortableLibrary(val rows: List<SyncRow>,val choices: Map<Str
         var used = 0L
         for (group in missing.chunked(3)) {
             if (used >= 24_000_000L) break
-            val loaded = group.map { row -> async { readSharedRepository(row) } }.awaitAll()
-            for (repo in loaded.filterNotNull()) {
+            val loaded = group.map { row -> async { readSharedRepositories(row) } }.awaitAll().flatten()
+            for (repo in loaded) {
                 if (used + repo.catalogBytes > 24_000_000L) continue
                 used += repo.catalogBytes
                 imports += repo
@@ -202,14 +202,30 @@ internal data class PortableLibrary(val rows: List<SyncRow>,val choices: Map<Str
     }
 }
 
-internal suspend fun readSharedRepository(row: SyncRow): Repository? {
-    if (row.scope != REPOS || !SyncRow.publicRepository(row.id)) return null
+internal suspend fun readSharedRepositories(
+    row: SyncRow,
+    timeoutSeconds: Long = 8L,
+    fetch: (suspend (String, Boolean, Long) -> WebResult)? = null
+): List<Repository> {
+    if (row.scope != REPOS || !SyncRow.publicRepository(row.id)) return emptyList()
+    val transport: suspend (String, Boolean, Long) -> WebResult = fetch ?: { target, _, seconds ->
+        RepositoryTransport.fetch(target,publicOnly = true,timeoutSeconds = minOf(seconds,timeoutSeconds))
+    }
     return try {
-        val answer = RepositoryTransport.fetch(row.id,publicOnly = true,timeoutSeconds = 9)
-        require(SyncRow.publicRepository(answer.url))
-        val config = RepositoryInput.document(RepositoryTransport.content(answer),answer.url)
-        val repo = CatalogCodec.repository(row.id,row.title,config,fromPeer = true,address = answer.url)
-        repo.takeIf { it.hasContent }
+        val result = SubscriptionBranches.read(
+            listOf(row.id),null,row.title,emptyMap(),
+            forcePublicOnly = true, fromPeer = true,
+            fetch = { target, _, seconds ->
+                require(SyncRow.publicRepository(target))
+                val reply = transport(target,true,seconds)
+                require(SyncRow.publicRepository(reply.url))
+                reply
+            }
+        )
+        result.entries.filter { it.hasContent && it.fromPeer && Net.isPublicEndpoint(it.base) }
     } catch (e: CancellationException) { throw e }
-    catch (_: Exception) { null }
+    catch (_: Exception) { emptyList() }
 }
+
+internal suspend fun readSharedRepository(row: SyncRow): Repository? =
+    readSharedRepositories(row).firstOrNull()

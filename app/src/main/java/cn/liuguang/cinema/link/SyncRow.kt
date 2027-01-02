@@ -93,7 +93,7 @@ internal data class SyncRow(val scope: Int, val id: String, val at: Long,
             if (url.length !in 9..512 || !url.web() || url.any { it in "?#@\\" }) return false
             val parsed = url.toHttpUrlOrNull() ?: return false
             return Net.publicTarget(parsed) && parsed.pathSegments.all { segment ->
-                segment.length < 100 && listOf("token","password","apikey").none { segment.contains(it,true) }
+                segment.trimEnd('/').length <= 100 && listOf("token","password","apikey").none { segment.contains(it,true) }
             }
         }
         private fun String.safe(limit: Int) = length <= limit && none(Char::isISOControl) && "://" !in this && portableContent()
