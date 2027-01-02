@@ -413,7 +413,7 @@ class PlaybackService : MediaSessionService() {
     internal fun selectVideoTrack(item: Playback, group: Tracks.Group, track: Int): Boolean {
         val active = exo ?: return false
         if (closing || current !== item || group.type != C.TRACK_TYPE_VIDEO ||
-            group !in active.currentTracks.groups || track !in 0 until group.length || !group.isTrackSupported(track)) return false
+            group !in active.currentTracks.groups || track !in 0 until group.length || !group.isTrackSupported(track, true)) return false
         lockVideoTrack(item)
         val atEnd = !active.isCurrentMediaItemLive && active.duration > 0 && active.bufferedPosition >= active.duration-50
         if (!atEnd && videoSwitch.pin(group,track)) return true
@@ -463,6 +463,10 @@ class PlaybackService : MediaSessionService() {
     private var retriedOpen = false
     private var attemptedEngine = false
     private var recoveredDecoder = false
+    private var audioCompatFallback = false
+    private var audioCompatSinkApplied = false
+    private val audioFallbackPolicy = AudioCompatFallbackPolicy()
+    private var lastAudioLogSig = ""
     private val health = DecoderHealth()
     private val nativeHealth = NativeVideoHealth()
     private var screenRate = 0f
@@ -630,6 +634,8 @@ class PlaybackService : MediaSessionService() {
                     }
                 }) nativeSurface = true
             current?.let { handleMusicExtensionTracks(it, tracks) }
+            logAudioTracks(tracks)
+            maybeRecoverSilentAudio(tracks, fromReady = false)
         }
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
@@ -683,6 +689,7 @@ class PlaybackService : MediaSessionService() {
                 failure = ""
                 recovery?.cancel(); recovery = null
                 current?.let { handleMusicExtensionTracks(it, player.currentTracks) }
+                maybeRecoverSilentAudio(player.currentTracks, fromReady = true)
             } else if (ended) {
                 captions.stop()
                 persist()
@@ -771,6 +778,7 @@ class PlaybackService : MediaSessionService() {
                 2 -> if (item.cacheId.isNotBlank()) "离线分片不完整，请重新下载" else "未能读取媒体，请检查网络、登录状态或文件权限"
                 3 -> "媒体格式不受支持，请尝试其他线路"
                 4 -> "当前解码器不支持此格式，请在设置里更换解码方式"
+                5 -> "音频输出不可用，兼容模式仍异常，请检查扬声器或耳机后重试"
                 6 -> "媒体需要有效的版权授权"
                 else -> "播放中断，请重试或换源"
                 } + " · " + error.errorCode
@@ -913,6 +921,8 @@ class PlaybackService : MediaSessionService() {
 
     private fun buildExo(): ExoPlayer {
         val config = options
+        val audioFallback = audioCompatFallback
+        audioCompatSinkApplied = audioFallback
         val effects = if (omitEffects || (!config.clarity && !config.restoreColor) || config.tunnel ||
             getSystemService(android.app.ActivityManager::class.java).isLowRamDevice ||
             getSystemService(android.os.PowerManager::class.java).isPowerSaveMode) null
@@ -949,9 +959,23 @@ class PlaybackService : MediaSessionService() {
                         (out[i] as? androidx.media3.exoplayer.video.MediaCodecVideoRenderer)?.setRenderTimeLimitMs(5)
                 }
             }
+            @Suppress("DEPRECATION")
             override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean,
-                                        enableAudioTrackPlaybackParams: Boolean) =
-                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                                        enableAudioTrackPlaybackParams: Boolean):
+                    androidx.media3.exoplayer.audio.AudioSink {
+                if (audioFallback) {
+                    // Compat mode: PCM-only capabilities, 16-bit output, stereo fold-down before Tee,
+                    // default safe PCM buffer and no tunneling.
+                    return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(false)
+                        .setAudioCapabilities(androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                        .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(arrayOf<androidx.media3.common.audio.AudioProcessor>(
+                            AudioCompatPolicy.stereoDownmixProcessor(),
+                            androidx.media3.exoplayer.audio.TeeAudioProcessor(captions)))
+                        .build()
+                }
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .apply {
                         // PCM already queued at the old tempo must play out before Sonic can switch.
@@ -963,7 +987,9 @@ class PlaybackService : MediaSessionService() {
                     }
                     .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
                     .setAudioProcessors(arrayOf(androidx.media3.exoplayer.audio.TeeAudioProcessor(captions))).build()
-        }.setEnableDecoderFallback(true)
+            }
+        }.setEnableDecoderFallback(true).setExtensionRendererMode(
+            AudioCompatPolicy.extensionRendererMode(config.decoder, audioFallback))
         renderers.setMediaCodecSelector { mime, secure, tunnel ->
             val list = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnel)
             when (config.decoder) {
@@ -974,8 +1000,11 @@ class PlaybackService : MediaSessionService() {
         }
         val control = plan.loadControl()
         loadPolicy = control as? StreamLoadControl
+        val selectorOptions = if (audioFallback) config.copy(tunnel = false) else options
+        AudioCompatPolicy.debugLog(
+            "buildExo mode=${if (audioFallback) "PREFER(兼容软解+降混回退)" else "ON(原生硬解优先)"} audioFallback=$audioFallback tunnel=${selectorOptions.tunnel}")
         val created = ExoPlayer.Builder(this, renderers)
-            .setLoadControl(control).setTrackSelector(plan.selector(this, options,videoSwitch)).setBandwidthMeter(meter)
+            .setLoadControl(control).setTrackSelector(plan.selector(this, selectorOptions,videoSwitch)).setBandwidthMeter(meter)
             .setAudioAttributes(AudioAttributes.DEFAULT, !options.mix)
             .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build()
         created.addAnalyticsListener(object : AnalyticsListener {
@@ -993,6 +1022,14 @@ class PlaybackService : MediaSessionService() {
             }
             override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
                 if (owned === created && current != null) PlaybackHealth.rendered()
+            }
+            override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, name: String,
+                                                   initializedTimestampMs: Long, initializationDurationMs: Long) {
+                if (owned !== created) return
+                val fmt = created.audioFormat
+                val soft = name.contains("ffmpeg", ignoreCase = true) || name.contains("Ffmpeg", ignoreCase = true)
+                AudioCompatPolicy.debugLog(
+                    "audioDecoder name=$name mime=${fmt?.sampleMimeType} codecs=${fmt?.codecs} ch=${fmt?.channelCount} sr=${fmt?.sampleRate} path=${AudioCompatPolicy.pathLabel(audioCompatFallback, soft, false)}")
             }
             override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, name: String, initializedTimestampMs: Long,
                                                     initializationDurationMs: Long) {
@@ -1300,6 +1337,7 @@ class PlaybackService : MediaSessionService() {
             CloudPlayback.isCloud(store, item))
         // A previous EXO graph must never carry over from SDR to HDR or another title.
         if (options.copy(ratio = effective.ratio) == effective && plan == nextPlan &&
+            audioCompatSinkApplied == audioCompatFallback &&
             (ijk != null) == (effective.engine == "ijk") &&
             (ijk != null || !effective.clarity && !effective.restoreColor)) {
             if (options != effective) options = effective
@@ -1579,8 +1617,71 @@ class PlaybackService : MediaSessionService() {
         return catalog.playbackRevision == recoveryRevision && catalog.find(site.hash) === site && catalog.authorized(site)
     }
 
+    private fun logAudioTracks(tracks: Tracks) {
+        if (!cn.liuguang.cinema.BuildConfig.DEBUG) return
+        val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (groups.isEmpty()) return
+        val rows = mutableListOf<String>()
+        for (group in groups) {
+            for (i in 0 until group.length) {
+                val f = group.getTrackFormat(i)
+                rows.add("${AudioCompatPolicy.audioFormatName(f.sampleMimeType, f.codecs)}(${f.sampleMimeType},${f.codecs},ch=${f.channelCount},sr=${f.sampleRate},support=${group.getTrackSupport(i)},sel=${group.isTrackSelected(i)})")
+            }
+        }
+        val softActive = decoderName.contains("ffmpeg", ignoreCase = true) ||
+            rows.any { it.contains("sel=true") } && current?.let { options.decoder == "soft" } == true
+        val corrected = groups.any { g -> (0 until g.length).any { g.getTrackSupport(it) == C.FORMAT_EXCEEDS_CAPABILITIES && g.isTrackSelected(it) } }
+        val path = AudioCompatPolicy.pathLabel(audioCompatFallback, softActive, corrected)
+        val sig = rows.joinToString("|") + "#path=$path"
+        if (sig == lastAudioLogSig) return
+        lastAudioLogSig = sig
+        AudioCompatPolicy.debugLog("tracks ${rows.joinToString("; ")} path=$path")
+    }
+
+    private fun maybeRecoverSilentAudio(tracks: Tracks, fromReady: Boolean) {
+        val active = exo ?: return
+        if (closing || current == null || audioCompatFallback) return
+        val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (groups.isEmpty()) return
+        val selected = groups.sumOf { g -> (0 until g.length).count { g.isTrackSelected(it) } }
+        val disabled = active.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
+        val ready = fromReady || active.playbackState == Player.STATE_READY
+        if (AudioCompatPolicy.isSilentTrackCondition(groups.size, selected, disabled, ready, active.volume, audioCompatFallback)) {
+            triggerAudioCompatFallback("silent_unselected_audio")
+        }
+    }
+
+    private fun triggerAudioCompatFallback(reason: String): Boolean {
+        val active = exo ?: return false
+        val item = current ?: return false
+        if (closing) return false
+        if (audioCompatFallback) return true // already in compat pipeline; never loop rebuilds
+        if (!audioFallbackPolicy.tryAutoFallback(reason)) {
+            AudioCompatPolicy.debugLog("fallback_skip reason=$reason cause=already_used_once")
+            return false
+        }
+        val mark = handoffPosition(item).coerceAtLeast(0L)
+        val playNow = active.playWhenReady
+        audioCompatFallback = true
+        AudioCompatPolicy.debugLog(
+            "fallback_start trigger=$reason posMs=$mark playWhenReady=$playNow renderer=EXTENSION_RENDERER_MODE_PREFER sink=PCM_STEREO path=${AudioCompatPolicy.PATH_SOFT_MIX}")
+        explanation = "已切换音频兼容模式（软解与立体声输出）"
+        open(item.copy(start = mark), force = true, overrideEngine = "exo", recovering = true, playNow = playNow)
+        return true
+    }
+
     private fun attemptRecovery(item: Playback, error: PlaybackException): Boolean {
-        if (closing || options.routes == "manual" || recovery?.isActive == true || item.cacheId.isNotEmpty()) return false
+        if (closing) return false
+        val rMime = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType
+        val code = error.errorCode
+        if (AudioCompatPolicy.isAudioTrackFailureCode(code) ||
+            AudioCompatPolicy.isAudioDecoderFailureCode(code, rMime)) {
+            if (!audioCompatFallback && triggerAudioCompatFallback("error_code_$code")) {
+                AudioCompatPolicy.debugLog("recover errorCode=$code path=${AudioCompatPolicy.PATH_SOFT_MIX}")
+                return true
+            }
+        }
+        if (options.routes == "manual" || recovery?.isActive == true || item.cacheId.isNotEmpty()) return false
         val reason = error.errorCode / 1000
         val position = handoffPosition(item)
         val sessionId = selection
@@ -1842,6 +1943,10 @@ class PlaybackService : MediaSessionService() {
             stalls = 0
             biliRefreshTried = false
             driveRefreshTried = false
+        }
+        if (!recovering || current?.historyKey != item.historyKey) {
+            audioCompatFallback = false
+            audioFallbackPolicy.resetForNewItem()
         }
         attempted += item.unavailableLines
         attempted += item.line

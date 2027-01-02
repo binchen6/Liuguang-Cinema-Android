@@ -47,6 +47,14 @@
 -keep class org.libtorrent4j.** { *; }
 
 # Media3 & Coil ServiceLoader / reflection factories
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+-keepclasseswithmembers class androidx.media3.decoder.ffmpeg.** {
+    native <methods>;
+}
+-keep,includedescriptorclasses class androidx.media3.decoder.ffmpeg.FfmpegAudioDecoder {
+    private java.nio.ByteBuffer growOutputBuffer(androidx.media3.decoder.SimpleDecoderOutputBuffer, int);
+}
+-dontwarn androidx.media3.decoder.ffmpeg.**
 -keep class androidx.media3.exoplayer.rtsp.** { *; }
 -keep class androidx.media3.exoplayer.dash.** { *; }
 -keep class androidx.media3.exoplayer.hls.** { *; }

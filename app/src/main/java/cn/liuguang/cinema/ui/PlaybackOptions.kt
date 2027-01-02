@@ -723,12 +723,20 @@ internal object QualityMenu {
                                     if (PicturePolicy.nativeSignal(fmt)) PicturePolicy.signal(fmt).title else null,
                                     when (fmt.channelCount) { 1 -> "单声道"; 2 -> "立体声"; in 3..64 -> "${fmt.channelCount} 声道"; else -> null },
                                     if (fmt.bitrate > 0) "${fmt.bitrate / 1000} kbps" else null).distinct().joinToString(" · ")
-                                val supported = group.isTrackSupported(i)
+                                val supportCode = group.getTrackSupport(i)
+                                val supported = if (type == C.TRACK_TYPE_AUDIO)
+                                    (group.isTrackSupported(i, true) || cn.liuguang.cinema.player.AudioCompatPolicy.isTrackSelectable(supportCode, type)) &&
+                                        cn.liuguang.cinema.player.AudioCompatPolicy.isTrackSelectable(supportCode, type)
+                                else group.isTrackSupported(i)
                                 val selected = !disabled && !automatic &&
                                     (trackParameters.overrides[group.mediaTrackGroup]?.trackIndices?.contains(i) == true ||
                                         type == C.TRACK_TYPE_VIDEO && service.videoSwitch.selected(group.mediaTrackGroup,i))
-                                val description = if (!supported) "设备不支持此轨道" else
-                                    listOf(if (automatic && group.isTrackSelected(i)) "自动选中" else "", when (val mime = fmt.sampleMimeType) {
+                                val hint = if (type == C.TRACK_TYPE_AUDIO)
+                                    cn.liuguang.cinema.player.AudioCompatPolicy.trackSupportHint(supportCode)
+                                    else if (!supported) "设备不支持此轨道" else null
+                                val description = hint ?: listOf(if (automatic && group.isTrackSelected(i)) "自动选中" else "",
+                                    if (type == C.TRACK_TYPE_AUDIO) cn.liuguang.cinema.player.AudioCompatPolicy.audioFormatName(fmt.sampleMimeType, fmt.codecs)
+                                    else when (val mime = fmt.sampleMimeType) {
                                         "audio/mp4a-latm" -> "AAC"
                                         "audio/flac" -> "FLAC"
                                         "audio/eac3" -> "Dolby Digital Plus"

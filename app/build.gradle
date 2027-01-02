@@ -131,6 +131,9 @@ dependencies {
     ['exoplayer', 'exoplayer-hls', 'exoplayer-dash', 'exoplayer-rtsp', 'ui', 'session', 'effect', 'datasource-okhttp'].each {
         implementation "androidx.media3:media3-${it}:${media3}"
     }
+    // Prebuilt audio-only FFmpeg extension (libffmpegJNI for arm64-v8a/armeabi-v7a/x86_64).
+    // Loaded via DefaultRenderersFactory reflection; resolved to media3 1.9.3 by Gradle.
+    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20250517'
     testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
