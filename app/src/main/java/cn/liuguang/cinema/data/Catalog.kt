@@ -236,7 +236,7 @@ class Catalog(context: Context, private val store: Vault) {
 
     @Synchronized internal fun automatic(enabled: Boolean) {
         store.put("local.directory.automatic",enabled)
-        invalidate()
+        invalidate(resetSessions = false, reason = "auto_pref_changed")
     }
 
     private fun playbackKey(site: Site) = "local.playback.files." + site.hash
@@ -838,7 +838,7 @@ class Catalog(context: Context, private val store: Vault) {
             store.put(actionKey(site),null)
         }
         store.put("share." + site.hash, enabled)
-        invalidate()
+        invalidate(resetSessions = false, reason = "share_pref_changed")
     }
     internal suspend fun publicBili(site: Site, request: Playback, page: BiliWebPage? = null): Playback {
         val previous = store.biliRevision.value
@@ -878,7 +878,7 @@ class Catalog(context: Context, private val store: Vault) {
             bili.clearCache(keepVerification=true)
             BiliClient.clearCache()
         }
-        host.clearSessions()
+        host.clearSessions("account_changed")
         memo.invalidate()
     }
 
@@ -890,18 +890,21 @@ class Catalog(context: Context, private val store: Vault) {
         }
         clearLookupCache()
     }
-    @Synchronized internal fun clearLookupCache(keepVerification: Boolean = false) {
+    @Synchronized internal fun clearLookupCache(keepVerification: Boolean = false,
+                                                resetSessions: Boolean = false,
+                                                sessionReason: String = "cache_only") {
         lookupRevision++
         autoFlights.clear()
-        host.clearSessions()
+        if (resetSessions) host.clearSessions(sessionReason)
+        else RepoInitLifecycle.debugLog("caller=catalog op=clearLookupCache IDEMPOTENT_SKIP(幂等跳过) resetSessions=false reason=$sessionReason")
         bili.clearCache(keepVerification)
         BiliClient.clearCache()
         ParserHealth.clear()
         memo.invalidate()
     }
-    @Synchronized private fun invalidate() {
+    @Synchronized private fun invalidate(reason: String = "config_changed", resetSessions: Boolean = true) {
         generation.value++
-        clearLookupCache(keepVerification=true)
+        clearLookupCache(keepVerification=true, resetSessions=resetSessions, sessionReason=reason)
     }
     private fun accountRevision(site: Site) = when {
         site.bili -> store.biliRevision.value

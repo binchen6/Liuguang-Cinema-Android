@@ -26,7 +26,7 @@ import org.json.JSONObject
 import java.io.IOException
 
 /** Small LRU of per-session runtimes with an independent lock per entry. */
-internal class RuntimeLru<T : Any>(private val limit: Int = 6, private val dispose: (T) -> Unit) {
+internal class RuntimeLru<T : Any>(private val limit: Int = 24, private val dispose: (T) -> Unit) {
     init { require(limit > 0) }
     class Entry<T>(val value: T) {
         private val namedLanes = java.util.concurrent.ConcurrentHashMap<String, ReentrantLock>()
@@ -394,7 +394,7 @@ open class DirectoryService : Service() {
     private val executor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "directory-worker").apply { isDaemon = true }
     }
-    private val runtimes = RuntimeLru<DirectoryRuntime>(12) { runtime ->
+    private val runtimes = RuntimeLru<DirectoryRuntime>(24) { runtime ->
         // onUnbind may run while another connection is being established.
         // Retire its entries synchronously, but never call a provider's
         // destroy/close callback on Android's UI thread.
@@ -458,6 +458,7 @@ open class DirectoryService : Service() {
                 var window: DirectoryWindow? = null
                 var networkScope: DirectoryTransport.Scope? = null
                 var editing = false
+                var edits: DirectoryOptions.Edits? = null
                 var nativeCreds: DirectoryNativeCredentials.Edits? = null
                 var fileSnapshot: Map<String, String> = emptyMap()
                 var snapshotFiles = false
@@ -476,7 +477,7 @@ open class DirectoryService : Service() {
                     com.github.catvod.utils.Path.setAllFilesAllowed(allowAllFiles)
                     val captureCreds = !isolated && (request.optBoolean("_writeOptions") || request.optBoolean("_captureNativeCreds"))
                     snapshotFiles = captureCreds && request.optBoolean("_snapshotFiles")
-                    val edits = if (!isolated && request.optBoolean("_writeOptions")) DirectoryOptions.Edits() else null
+                    edits = if (!isolated && request.optBoolean("_writeOptions")) DirectoryOptions.Edits() else null
                     nativeCreds = if (captureCreds) DirectoryNativeCredentials.Edits() else null
                     runtime.cookieBridge(if (mapped) network else null)
                     runtime.nativeSink(if (captureCreds) network else null)
@@ -554,12 +555,17 @@ open class DirectoryService : Service() {
                     }
                     if (window != null && window.openFailed && json.isBlank())
                         throw DirectoryWindowException("原生窗口未能完成打开")
-                    val value = when (val operation = request.optString("op")) {
+                    val note = com.github.catvod.utils.Notify.consumeLast()
+                    val searchNotice = if (op == "search") {
+                        val interactive = window?.presented == true || request.optString("_window").isNotEmpty()
+                        val repoKey = "${request.optString("jar")}:${request.optString("_storage")}"
+                        note.takeIf { RepoInitLifecycle.processNotices.shouldDeliver(repoKey, it, interactive) }.orEmpty()
+                    } else note
+                    val value = when (op) {
                         "detail" -> DirectoryDetailResult.encode(json,window?.presented == true)
-                        "action" -> DirectoryDetailResult.action(json,window?.presented == true,
-                            com.github.catvod.utils.Notify.consumeLast())
-                        "player","search" -> DirectoryGap.encode(spider,operation,json,window?.presented == true,
-                            com.github.catvod.utils.Notify.consumeLast())
+                        "action" -> DirectoryDetailResult.action(json,window?.presented == true,note)
+                        "player","search" -> DirectoryGap.encode(spider,op,json,window?.presented == true,
+                            if (op == "search") searchNotice else note)
                         else -> json
                     }
                     require(value.isNotBlank())
@@ -573,13 +579,13 @@ open class DirectoryService : Service() {
                     if (valid) {
                         edits?.changes()?.let { runCatching { network.stageSettings(it) } }
                     }
-                    else if (editing) lease.discard()
+                    else if (editing && edits?.changes() != null) lease.discard()
                     ParcelFileDescriptor.AutoCloseOutputStream(result).use { it.write(data) }
                 } catch (error: Throwable) {
-                    // SharedPreferences were visible inside the worker while
-                    // the gesture ran. Discard uncommitted values before the
-                    // host can receive the error and retry.
-                    if (editing) lease?.discard()
+                    // Only discard the cached ClassLoader when this request actually
+                    // mutated SharedPreferences in memory and could not commit them.
+                    // Cancellation or ordinary query faults leave a clean runtime intact.
+                    if (editing && edits?.changes() != null) lease?.discard()
                     // Only a closed set of codes may cross the boundary, never a provider message or URL.
                     if (error is DirectoryWindowException) {
                         runCatching {
@@ -598,10 +604,14 @@ open class DirectoryService : Service() {
                         ParcelFileDescriptor.AutoCloseOutputStream(result).use { it.write(tag) }
                     }
                 } finally {
+                    val closedWindowActivity = window?.activity
                     runCatching { networkScope?.close() }
                     work.leave()
                     pending.remove(requestId,work)
                     window?.close()
+                    com.github.catvod.Init.clearActivity(closedWindowActivity)
+                    com.github.catvod.Init.clearActiveWindowContext(closedWindowActivity)
+                    com.github.catvod.Init.clearStaleActivity()
                     if (!isolated && runtime != null && nativeCreds != null) {
                         // Ensure credential edits written right before cancel/throw/window close still stage,
                         // and reconcile any disk file whose content differs from Vault-persisted hashes.

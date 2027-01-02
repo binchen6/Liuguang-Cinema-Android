@@ -56,6 +56,9 @@ internal class SpiderActionRequest(
         scriptRevision = revision
     }
 
+    // Stable identity for Compose keys: independent of lambda fields such as onAuthorized.
+    val sessionToken: String = java.util.UUID.randomUUID().toString()
+
     // Retained with this one model request across a dialog recreation (for
     // example after PiP). Never keep a reply, form value or request copy.
     var resume: SiteActionStop? = null
@@ -460,7 +463,7 @@ internal object SpiderActionParser {
 }
 
 @Composable
-internal fun SpiderActionSheet(model: CinemaModel, request: SpiderActionRequest) = key(request) {
+internal fun SpiderActionSheet(model: CinemaModel, request: SpiderActionRequest) = key(request.sessionToken) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }

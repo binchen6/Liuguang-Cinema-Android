@@ -24,7 +24,8 @@ internal class DirectoryBootstrapWatch {
         if (active) DirectoryFault.INIT_INTERRUPTED else otherwise
 }
 
-private class DirectoryPipeException(val fault: DirectoryFault, cause: Throwable? = null) : IOException(fault.text, cause)
+internal class DirectoryPipeException(val fault: DirectoryFault, cause: Throwable? = null) :
+    IOException(fault.text, cause), DirectorySessionFatal
 
 internal class DirectoryReadProblem(val fault: DirectoryFault, detail: String? = null) :
     UserProblem(if (detail == null) fault.text else "${fault.text}（$detail）")
@@ -169,7 +170,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
         folder.listFiles()?.filter { it.isFile && it !in keep && it.name.length == 64 }?.forEach { it.delete() }
     }
 
-    fun clearSessions() = sessions.clear()
+    fun clearSessions(reason: String = "explicit") = sessions.clear(reason)
     fun warmNative() = sessions.warmNative()
 
     suspend fun read(site: Site, request: CatalogRequest, linked: Boolean = false): String {
@@ -315,9 +316,11 @@ class DirectoryHost internal constructor(private val context: Context, private v
                 throw UserProblem("账号或授权已变化，请重新选择")
         }
         if (bindings.isNotEmpty()) query.put("_cookieMap",true)
+        // Drive token refreshes must not fragment sessions: per-request bridges rebind
+        // on every call, while accountScope/accessRevision/proof still isolate accounts.
         val key = "${if (native) "native.$dns" else scope}.${grant(site)}.${file.name}" + when {
             privateMode -> ".private"
-            accessRevision != null -> ".$accountScope.$accessRevision.${proof ?: 0L}.${store.driveCredentialRevision.value}.${store.biliRevision.value}"
+            accessRevision != null -> ".$accountScope.$accessRevision.${proof ?: 0L}"
             else -> ""
         }
         val optionGroup = settings?.let { "${grant(site)}:${file.name}" }
@@ -373,7 +376,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                             if (optionGroup != null) sessions.optionsChanged(optionGroup,token.takeIf { operation == "player" || windowed })
                             optionsChanged(site)
                         }
-                    } ?: throw UserProblem("目录响应超时，请重试或更换站点")
+                    } ?: throw DirectorySessionCallTimeoutException()
                 }
                 if (!clearedInCall && !committedInCall) checkAccount()
                 val op = query.optString("op")

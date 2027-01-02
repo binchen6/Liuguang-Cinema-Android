@@ -468,7 +468,11 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
     private var malformedLibraries: Set<String> = emptySet()
     private var stableExtras: File? = null
     private var classes: ClassLoader? = null
-    private val spiders = LinkedHashMap<String,Spider>(8,1f,true)
+    private val spiders = LinkedHashMap<String,Spider>(32,1f,true)
+    private val repoInit = RepoInitLifecycle()
+    @Volatile var lastObtainRanArchiveInit: Boolean = false
+        private set
+    fun loaderReady(): Boolean = classes != null
     @Volatile private var initFault: DirectoryFault? = null
     @Volatile private var initError: Throwable? = null
     private val active = java.util.IdentityHashMap<Spider,Int>()
@@ -484,9 +488,16 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         val token = request.getString("session")
         val digest = request.getString("jar")
         val storage = if (isolated) "" else request.optString("_storage")
+        val fingerprint = RepoInitLifecycle.configFingerprint(storage, mapped, isolated)
+        val op = request.optString("op")
         require(digest.matches(Regex("[0-9a-f]{64}")))
         check(session == null || session == token && archiveDigest == digest && storageScope == storage)
-        classes?.let { return it }
+        classes?.let {
+            repoInit.observeReady(digest, storage, fingerprint)
+            repoInit.decide(digest, storage, fingerprint, caller = "loader", op = op)
+            return it
+        }
+        repoInit.decide(digest, storage, fingerprint, caller = "loader", op = op)
         session = token
         archiveDigest = digest
         storageScope = storage
@@ -513,6 +524,7 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                 if (created is JarFirstClassLoader) app.setArchiveLoader(created.bootstrapParent())
                 Thread.currentThread().contextClassLoader = created
                 if (!isolated) network.initializing(true)
+                lastObtainRanArchiveInit = true
                 try {
                     transport.bootstrap { initialize(created) }
                 } finally {
@@ -531,10 +543,13 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                     storageScope = null
                     throw pendingError
                 }
+                repoInit.markReady(digest, storage, fingerprint)
                 app.setArchiveLoader(created)
                 classes = created
             }
         } catch (failure: Throwable) {
+            repoInit.markFailed(digest, storage, fingerprint)
+            RepoInitLifecycle.debugLog("caller=loader op=$op repo=${digest.take(12)} state=FAILED reason=${failure.javaClass.simpleName}")
             DirectoryTransport.clearNativeFallback(createdLoader ?: classes)
             releaseImage()
             app.setArchiveLoader(null)
@@ -550,9 +565,12 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                mapped: Boolean = false, snapshotFiles: Boolean = false): Spider {
         com.github.catvod.Init.init(app)
         phase = "archive"
+        lastObtainRanArchiveInit = false
         val api = request.getString("api")
         val name = DirectoryInitPolicy.className(api)
         val id = api + ":" + request.getString("site")
+        val jarTag = request.getString("jar").take(12)
+        val op = request.optString("op")
         val loader = loader(archive,request,network,mapped,snapshotFiles)
         if (!isolated && storageScope != null) app.restoreNativeCredentials(network.readNativeCredentials())
         app.syncSharedCredentialFiles(mapped)
@@ -561,8 +579,13 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         Thread.currentThread().contextClassLoader = loader
         phase = "query"
         synchronized(spiders) {
-            spiders[id]?.let { active[it] = (active[it] ?: 0)+1; return it }
+            spiders[id]?.let {
+                active[it] = (active[it] ?: 0)+1
+                RepoInitLifecycle.debugLog("caller=obtain op=$op repo=$jarTag IDEMPOTENT_SKIP(幂等跳过) scope=spider.init")
+                return it
+            }
         }
+        RepoInitLifecycle.debugLog("caller=obtain op=$op repo=$jarTag EXECUTE_INIT(执行初始化) scope=spider.init reason=first_init")
         phase = "class"
         val type = try {
             DirectoryInitPolicy.provider(name,loader) { owns(loader,it) }
@@ -624,10 +647,10 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         val retired = synchronized(spiders) {
             val count = active[spider] ?: return
             if (count > 1) active[spider] = count-1 else active.remove(spider)
-            if (spiders.size <= 32) return
+            if (spiders.size <= 128) return
             val idle = mutableListOf<Spider>()
             val iterator = spiders.values.iterator()
-            while (spiders.size > 32 && iterator.hasNext()) {
+            while (spiders.size > 128 && iterator.hasNext()) {
                 val value = iterator.next()
                 if (!active.containsKey(value)) {
                     iterator.remove()

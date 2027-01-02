@@ -110,6 +110,20 @@ internal fun shellMotion(from: Screen, fromDepth: Int, to: Screen, toDepth: Int,
 internal fun peerDirection(from: Screen,to: Screen): Int =
     if (Screen.primary.indexOf(to) < Screen.primary.indexOf(from)) -1 else 1
 
+/** Suppresses only immediate consecutive duplicates; different texts always pass. */
+internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
+    private var lastText: String = ""
+    private var lastAt: Long = Long.MIN_VALUE
+
+    @Synchronized fun accept(text: String, nowMs: Long): Boolean {
+        if (text.isBlank()) return false
+        if (text == lastText && nowMs - lastAt in 0 until repeatWindowMs) return false
+        lastText = text
+        lastAt = nowMs
+        return true
+    }
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable fun CinemaShell(model: CinemaModel, activity: MainActivity) {
     val layout = LocalLayout.current
@@ -164,14 +178,20 @@ internal fun peerDirection(from: Screen,to: Screen): Int =
         // Don't let an old page's confirmation cover buttons on the destination.
         if (noticePage != null && noticePage != model.screen) notices.currentSnackbarData?.dismiss()
     }
+    val snackbarGate = remember { SnackbarNoticeGate() }
     LaunchedEffect(model.message, message) {
-        val value = model.message.ifEmpty { message }
+        val fromModel = model.message.isNotEmpty()
+        val value = if (fromModel) model.message else message
         if (value.isNotEmpty()) {
-            notices.currentSnackbarData?.dismiss()
-            noticePage = if (message.isBlank()) model.screen else null
-            notices.showSnackbar(value, duration = SnackbarDuration.Short)
-            if (model.message == value) model.message = ""
+            // Consume atomically before suspending so screen changes or recomposition
+            // cannot re-enter with the same unconsumed state.
+            if (fromModel) model.message = ""
             if (message == value) model.store.errors.value = ""
+            if (snackbarGate.accept(value, android.os.SystemClock.elapsedRealtime())) {
+                notices.currentSnackbarData?.dismiss()
+                noticePage = if (!fromModel) null else model.screen
+                notices.showSnackbar(value, duration = SnackbarDuration.Short)
+            }
         }
     }
     var lastBackAt by remember { mutableLongStateOf(0L) }

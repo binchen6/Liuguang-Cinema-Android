@@ -25,6 +25,17 @@ private val envelopeKeys = setOf("data","result","status","code","success","mess
     "limit","total") + CatalogContainers.categories
 private val requestWords = listOf("请先","请登录","需登录","需要登录","未登录","扫码","配置","已过期","已失效","请授权")
 
+private fun JSONObject.nonBlankValue(key: String): Boolean {
+    if (isNull(key) || !has(key)) return false
+    return when (val value = opt(key)) {
+        is String -> value.isNotBlank()
+        is JSONObject -> value.length() > 0
+        is org.json.JSONArray -> value.length() > 0
+        null -> false
+        else -> value.toString().isNotBlank()
+    }
+}
+
 private fun JSONObject.hasContent(): Boolean {
     if (listOf("vod","vod_id","vod_name","vod_play_url","vod_play_list","vod_content").any(::has)) return true
     return (CatalogContainers.categories + CatalogContainers.lists).any {
@@ -54,7 +65,7 @@ private fun nestedPresentation(root: JSONObject): String? {
             "menu","select" -> listOf("options","option","msg").any { (child.optJSONArray(it)?.length() ?: 0) > 0 }
             "dialog" -> listOf("options","option","fields").any { (child.optJSONArray(it)?.length() ?: 0) > 0 }
             "edit","input" -> listOf("fields","msg").any { (child.optJSONArray(it)?.length() ?: 0) > 0 } ||
-                child.has("actionId") && (child.opt("msg") is String || child.opt("tip") is String)
+                child.nonBlankValue("actionId") && (child.opt("msg") is String || child.opt("tip") is String)
             "qrcode","qr","image","img" -> (presentationKeys + "msg").any {
                 (child.opt(it) as? String)?.isNotBlank() == true
             }
@@ -77,16 +88,21 @@ internal fun catalogPresentation(raw: String): String? {
         .getOrNull() ?: return null
     if (json.hasContent()) return null
     val type = json.text("type").lowercase()
-    // A bare type=msg is also used by SDK status toasts. Only actionable controls,
-    // an explicit command or a genuine sign-in request count as playback UI.
-    if (type == "msg" && listOf("actionId","action","poll","qrcode","qr","imageUrl","qrUrl","qrcodeUrl","qrcodeContent")
-            .none(json::has)) {
-        val notice = loginNotice(json)?.text("msg") ?: return null
-        if (requestWords.none(notice::contains) || listOf("成功","已登录","已完成").any(notice::contains)) return null
-        return notice.toString()
+    // A bare type=msg is also used by SDK status toasts and repository init progress.
+    // Only non-blank actionable controls or a genuine sign-in request count as UI.
+    if (type == "msg") {
+        val controlKeys = listOf("actionId","action","poll","qrcode","qr","imageUrl","image","img","qrUrl","qrcodeUrl","qrcodeContent")
+        val hasControl = controlKeys.any { json.nonBlankValue(it) } ||
+            listOf("options","option","fields").any { (json.optJSONArray(it)?.length() ?: 0) > 0 }
+        if (!hasControl) {
+            val notice = loginNotice(json)?.text("msg") ?: return null
+            if (requestWords.none(notice::contains) || listOf("成功","已登录","已完成").any(notice::contains)) return null
+            return notice.toString()
+        }
+        return if (raw.length <= 65536) raw else null
     }
     if (presentationKeys.any(json::has) || type in presentationTypes ||
-        json.has("actionId") && json.has("msg")) return raw
+        json.nonBlankValue("actionId") && json.has("msg")) return raw
     if (raw.length <= 65536 && (json.optJSONObject("data") != null || json.optJSONObject("result") != null))
         return nestedPresentation(json)
     // An informational banner next to a usable result isn't an access challenge.

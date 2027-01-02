@@ -147,7 +147,22 @@ internal object DoubanRecommendations {
     }
 }
 
+/** Once-per-(site, catalog generation) gate for extension usage notices. */
+internal class ExtensionNoticeTracker(private val maxEntries: Int = 64) {
+    private val seen = LinkedHashSet<String>()
+
+    @Synchronized fun claim(siteHash: String, generation: Long): Boolean {
+        val key = "$siteHash@$generation"
+        if (!seen.add(key)) return false
+        while (seen.size > maxEntries) seen.remove(seen.first())
+        return true
+    }
+
+    @Synchronized fun reset() = seen.clear()
+}
+
 class CinemaModel(app: Application) : AndroidViewModel(app) {
+    private val extensionNoticeTracker = ExtensionNoticeTracker()
     internal val updates by lazy { AndroidUpdates(app,viewModelScope) }
     internal val discovery = FilmDiscovery()
     internal val predictionCache = SearchPredictions()
@@ -1278,11 +1293,16 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (!more && !automatic && (result.extensionNotice || needHome && preferredHome.extensionNotice) &&
                     screen == Screen.Home && !picker && message.isEmpty() && DirectoryForeground.available() &&
-                    catalog.generation.value == revision && catalog.authorized(site) && !store.flag("private"))
+                    catalog.generation.value == revision && catalog.authorized(site) && !store.flag("private") &&
+                    extensionNoticeTracker.claim(site.hash, revision))
                     message = "此扩展有使用提示，请查看来源说明。"
             } catch (ex: CancellationException) { throw ex }
             catch (ex: SiteCatalogInteractionException) {
                 if (!isActive || selected !== site || catalog.find(site.hash) !== site) return@launch
+                if (automatic) {
+                    page = page.copy(loading = false, problem = "本站需要设置或授权，请手动刷新后继续")
+                    return@launch
+                }
                 page = page.copy(loading = false,problem = "本站需要设置或授权，请在弹窗中继续")
                 openSpiderAction(site,site.name,ex.payload,initialResponse = true)
             }
@@ -1305,7 +1325,7 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
         searchScope = ""
         predictionCache.clear()
         searchSubset = emptySet()
-        catalog.clearLookupCache()
+        catalog.clearLookupCache(resetSessions = true, sessionReason = "privacy_changed")
         store.put("private",enabled)
         if (enabled) {
             TmdbService.clearMemoryCache()

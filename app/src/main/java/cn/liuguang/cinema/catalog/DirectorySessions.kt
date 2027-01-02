@@ -16,8 +16,24 @@ import kotlinx.coroutines.sync.withPermit
 
 /** One service connection per verified repository / JAR and caller scope. Queries
  * for a single API are serial. Private and peer sessions serialize the entire JAR. */
+internal interface DirectorySessionFatal
+
+internal class DirectorySessionStartupException : UserProblem("目录组件启动超时，请重试"), DirectorySessionFatal
+
+internal class DirectorySessionCallTimeoutException : UserProblem("目录响应超时，请重试或更换站点"), DirectorySessionFatal
+
+/** Pure retention rule: cancelling a caller job (switch site / re-search) or a normal
+ * query/business exception never tears down a healthy initialized runtime. */
+internal fun shouldRetainSession(ephemeral: Boolean, failure: Throwable?, connectionAlive: Boolean = true): Boolean {
+    if (ephemeral || !connectionAlive) return false
+    if (failure == null) return true
+    if (failure is DirectorySessionFatal || failure is android.os.RemoteException) return false
+    if (failure is kotlinx.coroutines.CancellationException) return true
+    return true
+}
+
 internal class DirectorySessions(private val context: Context) {
-    private val limit = 12
+    private val limit = 24
     private val slots = Semaphore(limit)
     private val locks = Array(127) { Mutex() }
     private val byComponent = Array(59) { Semaphore(8) }
@@ -40,7 +56,7 @@ internal class DirectorySessions(private val context: Context) {
         if (bound) warmConn = conn
     }
 
-    fun clear() {
+    fun clear(reason: String = "explicit") {
         val warm: ServiceConnection?
         val active: List<Connection>
         synchronized(live) {
@@ -51,6 +67,7 @@ internal class DirectorySessions(private val context: Context) {
             active = live.values.toList()
             live.clear()
         }
+        RepoInitLifecycle.debugLog("caller=sessions op=clear count=${active.size} reason=$reason")
         warm?.let { conn -> runCatching { context.unbindService(conn) } }
         active.forEach { it.close() }
     }
@@ -61,6 +78,7 @@ internal class DirectorySessions(private val context: Context) {
             // Another lane may already have opened a new connection for this key.
             if (token != null && live[token]?.key == key) live.remove(token) else null
         }
+        RepoInitLifecycle.debugLog("caller=sessions op=invalidate hit=${target != null}")
         target?.close()
     }
 
@@ -77,6 +95,7 @@ internal class DirectorySessions(private val context: Context) {
             }
             removed
         }
+        if (toClose.isNotEmpty()) RepoInitLifecycle.debugLog("caller=sessions op=optionsChanged retired=${toClose.size}")
         toClose.forEach { it.close() }
     }
 
@@ -101,6 +120,7 @@ internal class DirectorySessions(private val context: Context) {
             coroutineScope {
                 // coroutineScope owns a child Job distinct from the caller's outer Job.
                 val job = currentCoroutineContext().job
+                var openedNew = false
                 val connection = synchronized(live) {
                     if (stamp != revision) throw UserProblem("片源或授权已变化，请重新选择")
                     // Index by token so a draining generation can coexist with its successor.
@@ -113,24 +133,28 @@ internal class DirectorySessions(private val context: Context) {
                                 ?: throw UserProblem("正在使用的目录过多，请关闭其他播放后重试")
                             live.remove(idle.key)?.close()
                         }
-                        Connection(native,key,optionGroup).also { it.open(); live[it.token] = it }
+                        Connection(native,key,optionGroup).also { it.open(); live[it.token] = it; openedNew = true }
                     }
                     current.expiry?.cancel()
                     current.expiry = null
                     current.active.add(job)
                     current
                 }
-                var reusable = false
+                if (openedNew) RepoInitLifecycle.debugLog("caller=sessions op=connect EXECUTE_INIT(执行初始化) scope=new_connection")
+                var failure: Throwable? = null
                 try {
-                    val result = withTimeoutOrNull(if (interactive) 198_000L else 68_000L) {
+                    withTimeoutOrNull(if (interactive) 198_000L else 68_000L) {
                         val remote = withTimeoutOrNull(12_000L) { connection.remote.await() }
-                            ?: throw UserProblem("目录组件启动超时，请重试")
+                            ?: throw DirectorySessionStartupException()
                         call(remote, connection.token)
-                    } ?: throw UserProblem("目录响应超时，请重试或更换站点")
-                    ensureActive()
-                    reusable = !ephemeral
-                    result
+                    } ?: throw DirectorySessionCallTimeoutException()
+                } catch (t: Throwable) {
+                    failure = t
+                    throw t
                 } finally {
+                    val reusable = shouldRetainSession(ephemeral, failure, connection.alive)
+                    if (failure != null) RepoInitLifecycle.debugLog(
+                        "caller=sessions op=release keepConnection=$reusable cause=${failure.javaClass.simpleName}")
                     val media = currentCoroutineContext()[ProxyStream]
                     synchronized(live) {
                         if (media != null && media.attached && media.lease.isActive) {

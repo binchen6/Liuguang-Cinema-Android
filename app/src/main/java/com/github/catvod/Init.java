@@ -30,6 +30,19 @@ public final class Init {
         else CURRENT.set(value.getApplicationContext() == null ? value : value.getApplicationContext());
     }
     public static void setActiveWindowContext(Context value) { ACTIVE_WINDOW_CONTEXT = value; }
+    public static void clearActiveWindowContext(Context expected) {
+        if (expected != null && ACTIVE_WINDOW_CONTEXT == expected) ACTIVE_WINDOW_CONTEXT = null;
+    }
+    public static void clearActivity(android.app.Activity expected) {
+        if (expected == null) return;
+        java.lang.ref.WeakReference<android.app.Activity> ref = CUSTOM_ACTIVITY;
+        if (ref != null && ref.get() == expected) CUSTOM_ACTIVITY = null;
+    }
+    public static void clearStaleActivity() {
+        java.lang.ref.WeakReference<android.app.Activity> ref = CUSTOM_ACTIVITY;
+        android.app.Activity value = ref != null ? ref.get() : null;
+        if (value == null || value.isFinishing() || value.isDestroyed()) CUSTOM_ACTIVITY = null;
+    }
     public static Context context() {
         Context local = CURRENT.get();
         return local != null ? local : ACTIVE_WINDOW_CONTEXT;
@@ -141,7 +154,10 @@ public final class Init {
     public static android.app.Activity getActivity() {
         ensureWindow();
         android.app.Activity active = cn.liuguang.cinema.catalog.DirectoryWindow.currentActivity();
+        clearStaleActivity();
         java.lang.ref.WeakReference<android.app.Activity> ref = CUSTOM_ACTIVITY;
-        return active != null ? active : (ref != null ? ref.get() : null);
+        android.app.Activity custom = ref != null ? ref.get() : null;
+        if (custom != null && (custom.isFinishing() || custom.isDestroyed())) custom = null;
+        return active != null ? active : custom;
     }
 }
