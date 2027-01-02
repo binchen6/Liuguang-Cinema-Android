@@ -28,6 +28,10 @@ import cn.liuguang.cinema.data.*
 import android.view.KeyEvent as NativeKey
 import kotlin.math.roundToInt
 
+internal const val TV_FOCUS_SCALE_TARGET = 1.028f
+internal val tvFocusScaleSpring: SpringSpec<Float> = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 820f)
+
 /** A TV shelf owns one moving border. TelevisionHome owns forward paging:
  * restoring this border near the end must never request another page. */
 @Composable internal fun TvShelf(model: CinemaModel, films: List<Film>, selected: Int, row: LazyListState,
@@ -51,8 +55,8 @@ import kotlin.math.roundToInt
     }
     BoxWithConstraints(modifier.onFocusChanged { reading = it.hasFocus }.focusGroup().testTag("vod-list")) {
         val edge = layout.safeTv
-        val gap = if (layout.width < 960.dp) 16.dp else 22.dp
-        val glow = 14.dp
+        val gap = if (layout.width < 960.dp) 18.dp else 22.dp
+        val glow = 16.dp
         val height = (maxHeight - glow * 2).coerceAtLeast(64.dp)
         val px = LocalDensity.current
         val visible = maxWidth - edge * 2
@@ -60,22 +64,27 @@ import kotlin.math.roundToInt
         val count = ((visible + gap) / (ideal + gap)).roundToInt().coerceIn(2, 5)
         val width = with(px) { ((visible.roundToPx() - (count - 1) * gap.roundToPx()) / count).toDp() }
         TvCellRow(glow) {
-            LazyRow(state = row, modifier = Modifier.padding(horizontal = edge - glow).fillMaxSize().testTag("tv-shelf-row"),
+            LazyRow(state = row, modifier = Modifier.padding(horizontal = (edge - glow).coerceAtLeast(0.dp)).fillMaxSize().testTag("tv-shelf-row"),
                 contentPadding = PaddingValues(horizontal = glow, vertical = glow),
                 horizontalArrangement = Arrangement.spacedBy(gap)) {
                 itemsIndexed(films, key = { _, movie -> movie.identity }) { index, movie ->
                     val resume = remember(revision, movie.identity) { model.store.resume(movie) }
                     val anchor = selected == index
                     val on = reading && anchor
+                    var cardFocused by remember { mutableStateOf(false) }
+                    val scaleSpec: AnimationSpec<Float> = if (layout.reduce) snap() else tvFocusScaleSpring
+                    val cardScale by animateFloatAsState(
+                        if (cardFocused) TV_FOCUS_SCALE_TARGET else 1f, scaleSpec, label = "TV海报弹性缩放")
                     val cardReq = cardRequesters.getOrPut(index) { FocusRequester() }
-                    Box(Modifier.size(width, height).zIndex(if (on) 2f else 0f)
+                    Box(Modifier.size(width, height).zIndex(if (cardFocused || on) 2f else 0f)
+                        .graphicsLayer { scaleX = cardScale; scaleY = cardScale }
                         .focusRequester(cardReq)
                         .then(if (anchor) Modifier.focusRequester(request) else Modifier)
                         .tvWrapKeys(index, films.size, horizontal = true, wrapStart = false, wrapEnd = canWrapRight) { target ->
                             choose(target)
                             scope.tvFocusLazyIndex(row, target, cardRequesters)
                         }
-                        .onFocusChanged { if (it.isFocused) choose(index) }
+                        .onFocusChanged { cardFocused = it.isFocused; if (it.isFocused) choose(index) }
                         .focusRing(controlRadius,Optic.Card,stationary=true)
                         .clip(controlRadius)
                         .semantics { this.selected = anchor }

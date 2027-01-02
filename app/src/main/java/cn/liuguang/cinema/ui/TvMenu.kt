@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
@@ -91,13 +92,13 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
 
 @Composable private fun MenuShortcut(button: Shortcut, tv: Boolean, modifier: Modifier, click: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val fill by animateColorAsState(
+    val fill = animateColorAsState(
         if (focused) palette.primary else if (tv) palette.primaryContainer else palette.onSurface.copy(.07f),
         tween(if (LocalLayout.current.reduce) 0 else 98),label="快捷菜单")
     val ink = if (focused) palette.onPrimary else if (tv) palette.onPrimaryContainer else palette.onSurface
     val target = modifier.testTag("shortcut-${button.page.name}").heightIn(min=if (tv) 66.dp else 74.dp)
         .onFocusChanged { focused=it.isFocused }.focusRing(controlRadius,Optic.Cinema)
-        .clip(controlRadius).background(fill).clickable(role=Role.Button,onClick=click)
+        .clip(controlRadius).drawBehind { drawRect(fill.value) }.clickable(role=Role.Button,onClick=click)
         .padding(horizontal=if (tv) 9.dp else 3.dp,vertical=9.dp)
     if (tv) {
         Row(target,horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally),

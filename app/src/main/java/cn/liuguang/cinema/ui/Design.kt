@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -310,19 +311,25 @@ internal fun Modifier.focusRing(shape: androidx.compose.ui.graphics.Shape = radi
         layout.tv -> if (day.light) palette.primary else day.brightTrack
         else -> palette.secondary
     }
-    val focusAlpha = if (layout.tv) animateFloatAsState(
+    val focusAlpha: State<Float>? = if (layout.tv) animateFloatAsState(
         if (focused) 1f else 0f,
         tween(if (layout.reduce) 0 else 90, easing = glide), label = "电视焦点"
-    ).value else 0f
+    ) else null
+    val ringFocused by rememberUpdatedState(focused)
     val tvRing = if (layout.tv) Modifier.drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
+        val halo = Stroke(9.dp.toPx())
         val outer = Stroke(5.5.dp.toPx())
         val inner = Stroke(2.5.dp.toPx())
         onDrawWithContent {
             drawContent()
-            if (focusAlpha > .002f) {
-                drawOutline(outline, Color.Black.copy(alpha = .42f * focusAlpha), style = outer)
-                drawOutline(outline, outerColor.copy(alpha = outerColor.alpha * focusAlpha), style = inner)
+            val glow = focusAlpha?.value ?: 0f
+            if (glow > .002f) {
+                drawOutline(outline, outerColor.copy(alpha = outerColor.alpha * .22f * glow), style = halo)
+            }
+            if (ringFocused) {
+                drawOutline(outline, Color.Black.copy(alpha = .42f), style = outer)
+                drawOutline(outline, outerColor.copy(alpha = outerColor.alpha), style = inner)
             }
         }
     } else if (focused) Modifier.border(2.dp, outerColor, shape) else Modifier
@@ -330,6 +337,27 @@ internal fun Modifier.focusRing(shape: androidx.compose.ui.graphics.Shape = radi
         .then(if (focused && layout.tv) Modifier.zIndex(2f) else Modifier)
         .then(tvRing)
     return if (stationary || profile == Optic.Rail || layout.tv) ring else ring.opticalTouch(shape,kind,focused)
+}
+
+internal fun headerLerpFraction(amount: Float): Float =
+    if (amount.isNaN()) 0f else amount.coerceIn(0f, 1f)
+
+internal fun headerForegroundColor(amount: Float, onSurface: Color, overPoster: Color): Color =
+    lerp(overPoster, onSurface, headerLerpFraction(amount))
+
+internal fun Modifier.headerBackdrop(amount: State<Float>, topFrom: Color, surface: Color): Modifier =
+    drawWithCache {
+        val fromBrush = Brush.verticalGradient(listOf(topFrom, surface.copy(alpha = 0f)))
+        val toBrush = Brush.verticalGradient(listOf(surface, surface))
+        onDrawBehind {
+            drawRect(fromBrush)
+            val t = headerLerpFraction(amount.value)
+            if (t > 0f) drawRect(toBrush, alpha = t)
+        }
+    }
+
+@Composable internal fun HeaderColorScope(color: State<Color>, content: @Composable (Color) -> Unit) {
+    content(color.value)
 }
 
 @Composable

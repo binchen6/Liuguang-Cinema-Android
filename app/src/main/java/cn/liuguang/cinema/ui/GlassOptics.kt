@@ -171,9 +171,14 @@ internal val LocalCinema = staticCompositionLocalOf { false }
     return lowRam || saving
 }
 
+/** When the caller already paints an opaque base underneath (for example via drawBehind),
+ * glass must not stack a second solid chipBase fill on top of it. */
+internal fun shouldSkipGlassChipBase(tint: Color, externalBase: Boolean = false): Boolean =
+    externalBase && tint.isSpecified && tint.alpha >= 0.99f
+
 // No backdrop capture or effects on a video surface. The fill and bevel share the desktop color stops.
 @Composable internal fun Modifier.glass(shape: Shape = largeRadius, profile: Optic = Optic.Standard,
-                                        tint: Color = Color.Unspecified): Modifier {
+                                        tint: Color = Color.Unspecified, externalBase: Boolean = false): Modifier {
     val style = LocalGlass.current
     val sky = LocalDaylight.current
     val tilt = LocalTilt.current
@@ -191,6 +196,7 @@ internal val LocalCinema = staticCompositionLocalOf { false }
     val stroke = if (profile == Optic.Cinema) Color.White.copy(.10f) else palette.outlineVariant
     val mode = style.tokens.ramps.getValue(if (profile == Optic.Cinema) "cinema" else if (style.light) "light" else "dark")
     val chipBase = base
+    val skipChipBase = shouldSkipGlassChipBase(tint, externalBase)
     return drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val w = size.width.coerceAtLeast(1f)
@@ -203,7 +209,7 @@ internal val LocalCinema = staticCompositionLocalOf { false }
             center = Offset(w*.25f,0f),radius = w*.25f)
         // Two fills at most and one combined rim stroke instead of five to seven outline ops per control.
         onDrawBehind {
-            drawOutline(outline, if (style.enabled) chipBase else chipBase.copy(alpha = 1f))
+            if (!skipChipBase) drawOutline(outline, if (style.enabled) chipBase else chipBase.copy(alpha = 1f))
             if (style.enabled) {
                 drawOutline(outline, fill,
                     alpha = if (profile == Optic.Control && tint.isSpecified && tint.alpha > .98f) .26f else profile.ambient)
@@ -271,19 +277,21 @@ internal fun opticsFresnel(cosine: Float): Float {
     val mode = style.tokens.ramps.getValue(if (profile == Optic.Cinema) "cinema" else if (light) "light" else "dark")
     val spot = remember(profile) { TouchLight(focused) }
     val hasFocus by rememberUpdatedState(focused)
-    if (spot.lastFocus != focused) {
-        spot.lastFocus = focused
-        if (focused) {
-            spot.point = Offset.Unspecified
-            spot.wake(opacityTarget = behavior.hover)
-            if (spec.formFactor == OpticsFormFactor.Tv) {
-                spot.focusSweep = 0f
-                spot.sweepStartNs = 0L
-                spot.sweeping = true
+    LaunchedEffect(focused, behavior.hover, spec.formFactor) {
+        if (spot.lastFocus != focused) {
+            spot.lastFocus = focused
+            if (focused) {
+                spot.point = Offset.Unspecified
+                spot.wake(opacityTarget = behavior.hover)
+                if (spec.formFactor == OpticsFormFactor.Tv) {
+                    spot.focusSweep = 0f
+                    spot.sweepStartNs = 0L
+                    spot.sweeping = true
+                }
+            } else {
+                if (!spot.hold) spot.wake(opacityTarget = 0f)
+                spot.sweeping = false
             }
-        } else {
-            if (!spot.hold) spot.wake(opacityTarget = 0f)
-            spot.sweeping = false
         }
     }
     if (spot.running) {

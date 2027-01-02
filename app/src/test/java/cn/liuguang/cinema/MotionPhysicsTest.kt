@@ -3,6 +3,7 @@ package cn.liuguang.cinema
 import androidx.compose.animation.core.Spring
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -12,6 +13,7 @@ import cn.liuguang.cinema.ui.CoverJourney
 import cn.liuguang.cinema.ui.MenuOrigin
 import cn.liuguang.cinema.ui.MenuOutline
 import cn.liuguang.cinema.ui.SharedArtworkKey
+import cn.liuguang.cinema.ui.TV_FOCUS_SCALE_TARGET
 import cn.liuguang.cinema.ui.TransitionStyle
 import cn.liuguang.cinema.ui.cardParentRecedeDepth
 import cn.liuguang.cinema.ui.coverFlight
@@ -19,9 +21,13 @@ import cn.liuguang.cinema.ui.drawerMergedOffset
 import cn.liuguang.cinema.ui.effectAlpha
 import cn.liuguang.cinema.ui.effectSpring
 import cn.liuguang.cinema.ui.emphasisSpring
+import cn.liuguang.cinema.ui.headerForegroundColor
+import cn.liuguang.cinema.ui.headerLerpFraction
 import cn.liuguang.cinema.ui.parentRecedeDepth
 import cn.liuguang.cinema.ui.parentRecedeScale
+import cn.liuguang.cinema.ui.shouldSkipGlassChipBase
 import cn.liuguang.cinema.ui.spatialSpring
+import cn.liuguang.cinema.ui.tvFocusScaleSpring
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -190,5 +196,73 @@ class MotionPhysicsTest {
             val fallback = drawerMergedOffset(Float.NaN, -25f, extent, wide)
             assertTrue(fallback.isFinite() && fallback >= 0f)
         }
+    }
+
+    @Test fun tvFocusScaleSpringIsCriticallyDampedFastAndOvershootFree() {
+        assertEquals(Spring.DampingRatioNoBouncy, tvFocusScaleSpring.dampingRatio, 0f)
+        assertEquals(820f, tvFocusScaleSpring.stiffness, 0f)
+        assertEquals(1.028f, TV_FOCUS_SCALE_TARGET, 1e-6f)
+
+        val mass = 1.0
+        val k = tvFocusScaleSpring.stiffness.toDouble()
+        val c = 2.0 * tvFocusScaleSpring.dampingRatio.toDouble() * kotlin.math.sqrt(k / mass)
+        val dt = 0.00025
+        var x = 1.0
+        var v = 0.0
+        var prev = x
+        var reach90Time = -1.0
+        val target = TV_FOCUS_SCALE_TARGET.toDouble()
+        val delta90 = 1.0 + (target - 1.0) * .9
+        repeat(2000) { step ->
+            val accel = (-k * (x - target) - c * v) / mass
+            v += accel * dt
+            x += v * dt
+            assertTrue("monotonic growth at step $step", x + 1e-6 >= prev)
+            assertTrue("no overshoot at step $step: $x", x <= target + 1e-5)
+            prev = x
+            if (reach90Time < 0.0 && x >= delta90) reach90Time = (step + 1) * dt
+        }
+        assertTrue("reaches 90% quickly, took $reach90Time s", reach90Time in 0.0..0.18)
+        assertEquals(target, x, 0.0002)
+    }
+
+    @Test fun headerForegroundColorLerpsContinuouslyWithoutThresholdJump() {
+        val overPoster = Color(0xFFFFF9F2)
+        val onSurface = Color(0xFF08151D)
+        assertEquals(overPoster, headerForegroundColor(0f, onSurface, overPoster))
+        assertEquals(onSurface, headerForegroundColor(1f, onSurface, overPoster))
+
+        var prev = headerForegroundColor(0f, onSurface, overPoster)
+        var maxStep = 0f
+        for (i in 1..1000) {
+            val amount = i / 1000f
+            val next = headerForegroundColor(amount, onSurface, overPoster)
+            val stepDelta = maxOf(abs(next.red - prev.red), abs(next.green - prev.green),
+                abs(next.blue - prev.blue), abs(next.alpha - prev.alpha))
+            maxStep = maxOf(maxStep, stepDelta)
+            prev = next
+        }
+        assertTrue("foreground color step delta $maxStep must stay smooth", maxStep < 0.005f)
+
+        val below = headerForegroundColor(.549f, onSurface, overPoster)
+        val above = headerForegroundColor(.551f, onSurface, overPoster)
+        val around55 = maxOf(abs(above.red - below.red), abs(above.green - below.green), abs(above.blue - below.blue))
+        assertTrue("no hard color jump around .55: $around55", around55 < .01f)
+
+        assertEquals(0f, headerLerpFraction(Float.NaN), 0f)
+        assertEquals(overPoster, headerForegroundColor(Float.NaN, onSurface, overPoster))
+        assertEquals(overPoster, headerForegroundColor(-.2f, onSurface, overPoster))
+        assertEquals(onSurface, headerForegroundColor(1.4f, onSurface, overPoster))
+    }
+
+    @Test fun glassOpticsSkipsRedundantBaseOnlyForOpaqueTintWithExternalBase() {
+        val solid = Color(0xFF123456)
+        assertTrue(shouldSkipGlassChipBase(solid, externalBase = true))
+        assertFalse("without an external base glass must still paint chipBase",
+            shouldSkipGlassChipBase(solid, externalBase = false))
+        assertTrue(shouldSkipGlassChipBase(Color(0xFD123456), externalBase = true))
+        assertFalse(shouldSkipGlassChipBase(Color(0xFC123456), externalBase = true))
+        assertFalse(shouldSkipGlassChipBase(solid.copy(alpha = .65f), externalBase = true))
+        assertFalse(shouldSkipGlassChipBase(Color.Unspecified, externalBase = true))
     }
 }

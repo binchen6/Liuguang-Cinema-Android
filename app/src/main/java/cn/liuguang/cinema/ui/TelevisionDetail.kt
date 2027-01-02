@@ -257,7 +257,7 @@ internal fun syncedTvEpisodeIndex(size: Int, stateIndex: Int, preferredIndex: In
                             var hot by remember { mutableStateOf(false) }
                             val marked = state.index==i
                             val day = LocalDaylight.current
-                            val bg by animateColorAsState(when {
+                            val bg = animateColorAsState(when {
                                 hot -> pearl
                                 marked -> day.choice
                                 else -> Color.White.copy(.15f)
@@ -280,7 +280,7 @@ internal fun syncedTvEpisodeIndex(size: Int, stateIndex: Int, preferredIndex: In
                                     episodeFocus=true; choice=i
                                     focusMemory.remember(focusBucket, "ep:${episode.name}", i, "episodes")
                                 } }
-                                .focusRing(controlRadius,Optic.Cinema).clip(controlRadius).background(bg)
+                                .focusRing(controlRadius,Optic.Cinema).clip(controlRadius).drawBehind { drawRect(bg.value) }
                                 .semantics { selected=marked; contentDescription=episode.name }
                                 .clickable(role=Role.Button) { start(i) },contentAlignment=Alignment.Center) {
                                 Text(name,Modifier.padding(horizontal=19.dp,vertical=9.dp),style=typography.titleLarge,textAlign=androidx.compose.ui.text.style.TextAlign.Center,

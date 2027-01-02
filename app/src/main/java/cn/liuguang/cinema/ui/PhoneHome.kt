@@ -44,19 +44,18 @@ import kotlinx.coroutines.*
     val site = model.selected
     val layout = LocalLayout.current
     val sky = LocalDaylight.current
-    val amount = collapse.value
-    // Finish the transition before the poster leaves the title. The last stop is
-    // exactly the tab surface so a pinned header and the categories read as one piece.
     val surface = sky.unifiedHeaderSurface
-    val top = lerp(ink.copy(.58f), surface, amount)
-    val floor = lerp(ink.copy(0f), surface, amount)
-    val onCanvas = if (sky.light) top.compositeOver(ink).luminance() > .20f else amount >= .55f
+    val onSurface = palette.onSurface
+    val onCanvas by remember(sky.light,surface) { derivedStateOf {
+        val t = headerLerpFraction(collapse.value)
+        if (sky.light) lerp(ink.copy(.58f),surface,t).compositeOver(ink).luminance() > .20f else t >= .55f
+    } }
     FollowHeader(model,Screen.Home,onCanvas)
-    val content = if (onCanvas) palette.onSurface else pearl
+    val contentColor: State<Color> = remember(onSurface) { derivedStateOf { headerForegroundColor(collapse.value,onSurface,pearl) } }
     val optic = if (onCanvas) Optic.Control else Optic.Cinema
     val button = if (onCanvas) palette.surfaceContainerHigh.copy(.72f) else sky.cinemaFill.copy(.48f)
     Row(modifier.fillMaxWidth().testTag("vod-title")
-        .background(Brush.verticalGradient(listOf(top,floor)))
+        .headerBackdrop(collapse,ink.copy(.58f),surface)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
         .padding(start = 16.dp,end = 9.dp,bottom = 3.dp).heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -64,10 +63,13 @@ import kotlinx.coroutines.*
             .clickable(role = Role.Button,onClickLabel = if (site == null) "片源管理" else "切换仓库或站点") {
                 if (site == null) model.go(Screen.Sources) else model.picker = true
             },verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CinemaMark(Modifier.size(27.dp),content)
-            Text(site?.name ?: "流光影院", Modifier.weight(1f,false),style = typography.titleLarge,
-                color = content,fontWeight = FontWeight.Bold,maxLines = 1,overflow = TextOverflow.Ellipsis)
-            if (site != null) Icon(Icons.Outlined.ExpandMore,null,Modifier.size(19.dp),tint = content)
+            val labelModifier = Modifier.weight(1f,false)
+            HeaderColorScope(contentColor) { content ->
+                CinemaMark(Modifier.size(27.dp),content)
+                Text(site?.name ?: "流光影院", labelModifier,style = typography.titleLarge,
+                    color = content,fontWeight = FontWeight.Bold,maxLines = 1,overflow = TextOverflow.Ellipsis)
+                if (site != null) Icon(Icons.Outlined.ExpandMore,null,Modifier.size(19.dp),tint = content)
+            }
         }
         Spacer(Modifier.width(4.dp))
         if (site != null) {
@@ -77,8 +79,10 @@ import kotlinx.coroutines.*
                 .menuAction(TransitionStyle.Pill, 24f) { model.go(Screen.Search) },contentAlignment = Alignment.Center) {
                 Row(Modifier.height(40.dp).glass(glassPill,optic,button).padding(horizontal = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Outlined.Search,null,Modifier.size(20.dp),tint = content)
-                    Text("搜索",style = typography.labelLarge,color = content)
+                    HeaderColorScope(contentColor) { content ->
+                        Icon(Icons.Outlined.Search,null,Modifier.size(20.dp),tint = content)
+                        Text("搜索",style = typography.labelLarge,color = content)
+                    }
                 }
             }
         }

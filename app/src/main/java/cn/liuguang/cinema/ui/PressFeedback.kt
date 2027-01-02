@@ -13,7 +13,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -81,8 +81,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
         val value = scale.value
         scaleX = value
         scaleY = value
-    }.drawWithContent {
-        drawContent()
+    }.drawBehind {
         if (pressed.value) drawRect(tint)
     }
 }

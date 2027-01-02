@@ -279,7 +279,7 @@ internal class TiltFilter(private val damping: Float = 8f) {
             }
         }
     })
-    if (moving && spec.tiltGain > 0f) Box(Modifier.matchParentSize().graphicsLayer().drawWithCache {
+    if (moving && spec.tiltGain > 0f) Box(Modifier.matchParentSize().drawWithCache {
         val radius = (size.minDimension * .52f * spec.ambientRadiusScale).coerceIn(180.dp.toPx(), 740.dp.toPx())
         val brush = Brush.radialGradient(0f to light.incident[0], .46f to light.incident[1],
             1f to light.incident[1].copy(0f),center = Offset(radius,radius),radius = radius)

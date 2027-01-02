@@ -5,20 +5,79 @@ import android.os.SystemClock
 import android.view.ViewTreeObserver
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.preferredFrameRate
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import cn.liuguang.cinema.MainActivity
 
 internal val LocalInteractiveFrames = staticCompositionLocalOf { false }
 
+private class FrameVoteActivity {
+    var lastActivityMs = 0L
+    var voting by mutableStateOf(false)
+    var poke: (() -> Unit)? = null
+}
+
+/** Android 15+ per-view frame rate vote is scoped to real touch/key/scroll bursts.
+ * Idle static screens drop the High vote so LTPO panels return to power-saving cadence. */
 @OptIn(ExperimentalComposeUiApi::class)
-@Composable internal fun Modifier.interactiveFrames(enabled: Boolean = LocalInteractiveFrames.current): Modifier =
-    if (enabled && Build.VERSION.SDK_INT >= 35) preferredFrameRate(FrameRateCategory.High) else this
+@Composable internal fun Modifier.interactiveFrames(enabled: Boolean = LocalInteractiveFrames.current): Modifier {
+    if (!enabled || Build.VERSION.SDK_INT < 35) return this
+    val view = LocalView.current
+    val tracker = remember { FrameVoteActivity() }
+    DisposableEffect(enabled, view) {
+        val idleTask = object : Runnable {
+            override fun run() {
+                val idleFor = SystemClock.uptimeMillis() - tracker.lastActivityMs
+                if (idleFor >= 1000L) {
+                    tracker.voting = false
+                } else {
+                    view.postDelayed(this, 1000L - idleFor)
+                }
+            }
+        }
+        tracker.poke = {
+            tracker.lastActivityMs = SystemClock.uptimeMillis()
+            if (!tracker.voting) tracker.voting = true
+            view.removeCallbacks(idleTask)
+            view.postDelayed(idleTask, 1000L)
+        }
+        onDispose {
+            tracker.poke = null
+            view.removeCallbacks(idleTask)
+            tracker.voting = false
+        }
+    }
+    val voteModifier = if (tracker.voting) Modifier.preferredFrameRate(FrameRateCategory.High) else Modifier
+    return this
+        .pointerInput(enabled) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Scroll || event.changes.any { it.pressed || it.previousPressed }) {
+                        tracker.poke?.invoke()
+                    }
+                }
+            }
+        }
+        .onPreviewKeyEvent { _: KeyEvent -> tracker.poke?.invoke(); false }
+        .then(voteModifier)
+}
 
 /** Hints only, never a display-mode switch or a synthetic frame generator. */
 internal fun fastDisplayRate(rates: List<Float>, adaptive: Boolean, previous: Float, explicitMode: Int): Float? =

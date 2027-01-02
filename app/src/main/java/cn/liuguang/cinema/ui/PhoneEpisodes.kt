@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -124,10 +125,11 @@ internal fun episodeShelfFocusPosition(shown: List<Int>, current: Int): Int {
                                       modifier: Modifier, enabled: Boolean = true, longClick: (() -> Unit)? = null, click: () -> Unit) {
     val shape = RoundedCornerShape(13.dp)
     val tv = LocalLayout.current.tv
-    val fill by animateColorAsState(if (current) LocalDaylight.current.choice else palette.surfaceContainerHigh.copy(.65f),
+    val fill = animateColorAsState(if (current) LocalDaylight.current.choice else palette.surfaceContainerHigh.copy(.65f),
         tween(if (LocalLayout.current.reduce) 0 else 170),label = "当前分集")
     Box(modifier.heightIn(min = 48.dp).focusRing(shape).clip(shape)
-        .glass(shape,Optic.Control,fill).semantics {
+        .drawBehind { drawRect(fill.value) }
+        .glass(shape,Optic.Control,Color.White,externalBase = true).semantics {
             selected = current
             if (progress > 0f) stateDescription = if (progress >= 1f) "已看完" else "已看 ${(progress*100).toInt()}%"
         }.then(if (tv) Modifier.tvConfirm(enabled = enabled,owner = title,click = click,hold = { longClick?.invoke() }) else Modifier)

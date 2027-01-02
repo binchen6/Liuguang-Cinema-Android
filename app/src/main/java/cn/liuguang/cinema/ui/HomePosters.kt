@@ -14,6 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
@@ -137,8 +140,19 @@ internal fun Modifier.stageEdge(enabled: Boolean = true): Modifier =
             horizontalArrangement = Arrangement.spacedBy(5.dp),verticalAlignment = Alignment.CenterVertically) {
             repeat(films.size) { index ->
                 val active = index == state.currentPage
-                val width by animateDpAsState(if (active) 17.dp else 5.dp,tween(if(layout.reduce) 0 else 180,easing = glide),label = "焦点图位置")
-                Box(Modifier.size(width,5.dp).background(if (active) pearl else Color.White.copy(.46f),CircleShape))
+                val progress = animateFloatAsState(if (active) 1f else 0f,tween(if(layout.reduce) 0 else 180,easing = glide),label = "焦点图位置")
+                Box(Modifier.size(17.dp,5.dp).drawWithCache {
+                    val full = size.width
+                    val compact = 5.dp.toPx()
+                    val h = size.height
+                    val radius = CornerRadius(h*.5f,h*.5f)
+                    val idleColor = Color.White.copy(.46f)
+                    onDrawBehind {
+                        val t = progress.value.coerceIn(0f,1f)
+                        val w = compact + (full - compact)*t
+                        drawRoundRect(lerp(idleColor,pearl,t),topLeft = Offset((full-w)*.5f,0f),size = Size(w,h),cornerRadius = radius)
+                    }
+                })
             }
         }
     }

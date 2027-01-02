@@ -1,7 +1,6 @@
 package cn.liuguang.cinema.ui
 
 import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -21,14 +20,12 @@ import kotlin.math.roundToInt
     val revision by store.revision.collectAsState()
     val current = remember(revision) { DanmakuStyle.read(store) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val reduce=LocalLayout.current.reduce
     val pages=listOf("样式","类型","匹配","屏蔽")
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             pages.forEachIndexed { i,name -> Tag(name,i==tab) { tab=i } }
         }
-        JoinedPages(tab,pages.indices.toList(),Modifier.fillMaxWidth()
-            .animateContentSize(tween(if (reduce) 0 else 165,easing=panelEase)),
+        JoinedPages(tab,pages.indices.toList(),Modifier.fillMaxWidth(),
             onSwipe={ tab=it },wrap=true) { selected ->
             Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 when(selected) {

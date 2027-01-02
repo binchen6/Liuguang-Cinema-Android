@@ -20,8 +20,8 @@ import androidx.compose.ui.unit.Dp
                 if (containerSize < size+gutter*2) return 0f
                 val start = offset-gutter
                 val end = offset+size+gutter-containerSize
-                // A focused card may grow by 4%. Do not chase the scale animation.
-                val slack = size*.035f + 1f
+                // A focused card grows by 2.8% plus its focus rim. Do not chase the scale animation.
+                val slack = size*.04f + 2f
                 return when {
                     start < -slack -> start
                     end > slack -> end

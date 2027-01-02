@@ -22,7 +22,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
@@ -36,28 +38,47 @@ import cn.liuguang.cinema.data.*
                                  solid: Boolean = true, actions: @Composable RowScope.(Boolean) -> Unit = {}) {
     val reduce = LocalLayout.current.reduce
     val sky = LocalDaylight.current
-    val shade by animateFloatAsState(if (solid) 1f else 0f,tween(if (reduce) 0 else 165),label = "顶栏遮罩")
+    val shade = animateFloatAsState(if (solid) 1f else 0f,tween(if (reduce) 0 else 165),label = "顶栏遮罩")
     val surface = sky.unifiedHeaderSurface
-    val top = lerp(ink.copy(.58f), surface, shade)
-    val onCanvas = if (sky.light) top.compositeOver(ink).luminance() > .20f else shade >= .55f
+    val onSurface = palette.onSurface
+    val onCanvas by remember(sky.light,surface) { derivedStateOf {
+        val t = headerLerpFraction(shade.value)
+        if (sky.light) lerp(ink.copy(.58f),surface,t).compositeOver(ink).luminance() > .20f else t >= .55f
+    } }
     FollowHeader(model,page,onCanvas)
     val divider = palette.outlineVariant
-    Row(Modifier.fillMaxWidth().drawBehind {
-        drawRect(Brush.verticalGradient(listOf(top, surface.copy(alpha = shade))))
-        if (shade > 0f) {
-            val depth = 12.dp.toPx()
-            drawRect(Brush.verticalGradient(listOf(surface.copy(alpha = shade * .80f), surface.copy(alpha = 0f))),
-                topLeft = Offset(0f, size.height), size = Size(size.width, depth))
-            drawRect(divider.copy(alpha = shade * .55f),
-                topLeft = Offset(0f, size.height - .5.dp.toPx()), size = Size(size.width, .5.dp.toPx()))
+    val titleColor: State<Color> = remember(onSurface) { derivedStateOf { headerForegroundColor(shade.value,onSurface,pearl) } }
+    val backOptic = if (onCanvas) Optic.Control else Optic.Cinema
+    Row(Modifier.fillMaxWidth().headerBackdrop(shade,ink.copy(.58f),surface).drawWithCache {
+        val depth = 12.dp.toPx()
+        val linePx = .5.dp.toPx()
+        val feather = Brush.verticalGradient(listOf(surface.copy(alpha = .80f),surface.copy(alpha = 0f)))
+        onDrawBehind {
+            val t = headerLerpFraction(shade.value)
+            if (t > 0f) {
+                drawRect(feather,alpha = t,topLeft = Offset(0f,size.height),size = Size(size.width,depth))
+                drawRect(divider,alpha = t * .55f,topLeft = Offset(0f,size.height - linePx),size = Size(size.width,linePx))
+            }
         }
     }
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
         .padding(start = 10.dp,end = 10.dp).heightIn(min = 58.dp),verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.tiny)) {
-        LensButton(Icons.AutoMirrored.Outlined.ArrowBack,"返回",onCanvas=onCanvas,action = back)
-        Text(title,Modifier.weight(1f),color = if (onCanvas) palette.onSurface else pearl,style = typography.titleMedium,
-            fontWeight = FontWeight.SemiBold, maxLines = 1,overflow = TextOverflow.Ellipsis)
+        Box(Modifier.size(48.dp).focusRing(CircleShape,backOptic,stationary=true).clip(CircleShape)
+            .menuAction(null,back),contentAlignment = Alignment.Center) {
+            Box(Modifier.size(40.dp).glass(CircleShape,backOptic,
+                if (onCanvas) palette.surfaceContainerHigh.copy(.72f) else sky.cinemaFill.copy(if (LocalCinema.current) .64f else .48f)),
+                contentAlignment = Alignment.Center) {
+                HeaderColorScope(titleColor) { c ->
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack,"返回",Modifier.size(21.dp),tint = c)
+                }
+            }
+        }
+        val titleModifier = Modifier.weight(1f)
+        HeaderColorScope(titleColor) { c ->
+            Text(title,titleModifier,color = c,style = typography.titleMedium,
+                fontWeight = FontWeight.SemiBold, maxLines = 1,overflow = TextOverflow.Ellipsis)
+        }
         actions(onCanvas)
     }
 }
@@ -232,12 +253,10 @@ import cn.liuguang.cinema.data.*
     val people = listOfNotNull(film.director.takeIf { it.isNotBlank() }?.let { "导演  $it" },
         film.actor.takeIf { it.isNotBlank() }?.let { "主演  $it" }).joinToString(if (expanded) "\n" else "   ·   ")
     if (film.description.isBlank() && people.isEmpty()) { DoubanLink(model,film); return }
-    val motion = if (LocalLayout.current.reduce) Modifier
-        else Modifier.animateContentSize(spring(dampingRatio = .88f,stiffness = 340f))
     Row(Modifier.fillMaxWidth().focusRing().clip(radius)
         .clickable(role = Role.Button,onClickLabel = if (expanded) "收起简介" else "展开简介") { expanded = !expanded }
         .padding(vertical = 8.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Column(Modifier.weight(1f).then(motion),verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(7.dp)) {
             if (expanded && people.isNotBlank()) Text(people,style = typography.bodySmall)
             if (film.description.isBlank() && !expanded) Text("演职人员",style = typography.bodyMedium)
             if (film.description.isNotBlank()) Text(film.description,style = typography.bodySmall,color = palette.onSurfaceVariant,

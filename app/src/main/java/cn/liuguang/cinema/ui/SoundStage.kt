@@ -204,10 +204,22 @@ import kotlinx.coroutines.delay
         else { lyrics = !showLyrics; state.showText = true }
     }
     Box(modifier.background(ink)) {
-        Backdrop(if (light.summer) "aurora" else "archive",Modifier.fillMaxSize().alpha(.68f))
-        if (art != null && android.os.Build.VERSION.SDK_INT >= 31)
-            AsyncImage(art,null,Modifier.fillMaxSize().alpha(.75f).blur(54.dp),contentScale = ContentScale.Crop)
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(ink.copy(.64f),ink.copy(.50f),ink.copy(.94f)))))
+        Box(Modifier.fillMaxSize().drawWithCache {
+            val baseBrush = Brush.verticalGradient(listOf(light.skyTop,ink))
+            val primaryGlow = Brush.radialGradient(
+                listOf(light.tint.copy(.30f),light.tint.copy(.10f),Color.Transparent),
+                center = Offset(size.width*.28f,size.height*.22f),radius = size.maxDimension*.72f)
+            val secondaryGlow = Brush.radialGradient(
+                listOf(light.incident[0].copy(alpha = .32f),Color.Transparent),
+                center = Offset(size.width*.82f,size.height*.68f),radius = size.maxDimension*.65f)
+            val scrim = Brush.verticalGradient(listOf(ink.copy(.46f),ink.copy(.38f),ink.copy(.92f)))
+            onDrawBehind {
+                drawRect(baseBrush)
+                drawRect(primaryGlow)
+                drawRect(secondaryGlow)
+                drawRect(scrim)
+            }
+        })
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp,vertical = 6.dp)) {
             val available = maxHeight
             val wide = maxWidth > maxHeight && maxWidth >= 470.dp

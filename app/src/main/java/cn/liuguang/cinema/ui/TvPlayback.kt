@@ -230,16 +230,19 @@ private fun Modifier.tvAnchor(state: Overlay, target: String) =
 
 @Composable private fun TvAction(state:Overlay,label:String,icon:ImageVector,modifier:Modifier=Modifier,onClick:()->Unit) {
     var over by remember { mutableStateOf(false) }
-    val active by animateFloatAsState(if(over) 1f else 0f,
-        tween(if(LocalLayout.current.reduce) 0 else 130,easing=glide),label="电视工具")
-    val color=lerp(pearl,ink,active)
+    val reduce = LocalLayout.current.reduce
+    val active = animateFloatAsState(if(over) 1f else 0f,
+        tween(if(reduce) 0 else 130,easing=glide),label="电视工具")
+    val fill = animateColorAsState(if(over) pearl else Color.White.copy(.115f),
+        tween(if(reduce) 0 else 130,easing=glide),label="电视工具底色")
     Row(modifier.tvAnchor(state,icon.name).onFocusChanged { over=it.isFocused }.heightIn(min=54.dp)
-        .clip(glassPill).background(lerp(Color.White.copy(.115f),pearl,active))
+        .clip(glassPill).drawBehind { drawRect(fill.value) }
         .clickable(role=Role.Button) {
             onClick()
             if(state.drawer!=null) state.tvTool=icon.name
         }.padding(horizontal=18.dp),
         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+        val color = lerp(pearl,ink,active.value)
         Icon(icon,null,Modifier.size(25.dp),tint=color)
         Text(label,style=typography.titleSmall,color=color,maxLines=1)
     }
