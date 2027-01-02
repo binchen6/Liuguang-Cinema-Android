@@ -1703,8 +1703,13 @@ class PlaybackService : MediaSessionService() {
             reason == 6 || error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION) return false
         val expiredHttp = status in setOf(401, 403)
         val networkTerminal = reason == 2 && (status == null || status >= 500 || status == 408 || status == 429)
+        // Re-resolve only when the episode actually went through a spider/parser indirection
+        // (non-HTTP episode token or resolved stream differs from raw episode URL); a plain static
+        // 403 URL has no resolver to mint a fresh signature and must not trigger futile retries.
+        val resolvedIndirect = item.episode.url.isNotBlank() &&
+            (!item.episode.url.web() || (item.stream.isNotBlank() && item.stream != item.episode.url))
         val canReresolve = item.driveMedia == null && item.siteMedia == null && item.biliAccess == null &&
-            item.film.site != "bili" && item.cast == null && item.episode.url.web() &&
+            item.film.site != "bili" && item.cast == null && resolvedIndirect &&
             (expiredHttp || networkTerminal && options.routes == "auto")
         if (canReresolve && reResolveAttempts < MAX_STREAM_RERESOLVE) {
             reResolveAttempts++
@@ -1718,6 +1723,9 @@ class PlaybackService : MediaSessionService() {
                             recoverEmpty = options.routes == "auto") { headers = it }
                     } ?: throw UserProblem("地址刷新超时，请重试或换线")
                     ensureActive()
+                    if (expiredHttp && refreshed.stream == item.stream && refreshed.headers == item.headers) {
+                        throw UserProblem("播放地址已失效，请换线重试")
+                    }
                     if (sessionId == selection && current === item && !closing && accessCurrent(refreshed)) {
                         recovery = null
                         open(refreshed.copy(start = position, streamHeaders = headers), force = true,
