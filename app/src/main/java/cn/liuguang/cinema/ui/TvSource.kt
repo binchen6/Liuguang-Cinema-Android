@@ -1,6 +1,5 @@
 package cn.liuguang.cinema.ui
 
-import android.view.KeyEvent as NativeKey
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -47,7 +46,6 @@ internal fun CinemaModel.refreshFromRemote(repo: Repository) {
     Box {
         Row(width.heightIn(min=48.dp).widthIn(min=48.dp).zIndex(if (lit) 2f else 0f).testTag("tv-source").onFocusChanged { over=it.isFocused }
             .tvConfirm(true,site,choose,refresh)
-            .tvRelease(site,enabled=!model.picker,accepts={ it==NativeKey.KEYCODE_DPAD_DOWN },action=choose)
             .focusRing(glassPill,Optic.Control,stationary=true)
             .clip(glassPill).background(if(lit) pearl else ink.copy(.28f))
             .border(1.dp, if (lit) pearl else pearl.copy(.18f), glassPill)
@@ -65,8 +63,8 @@ internal fun CinemaModel.refreshFromRemote(repo: Repository) {
                 Text(repo.name,color=pearl,style=typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
                 Text(when {
                     model.busy -> "正在更新仓库…"
-                    repo.origin.web() -> "↓ 切换站点    长按确定刷新仓库"
-                    else -> "↓ 切换站点    本地仓库"
+                    repo.origin.web() -> "确定 切换站点    长按确定 刷新仓库"
+                    else -> "确定 切换站点    本地仓库"
                 },color=day.lightTrack,style=typography.bodyMedium)
             }
         }

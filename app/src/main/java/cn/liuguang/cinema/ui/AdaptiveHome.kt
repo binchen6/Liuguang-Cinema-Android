@@ -211,9 +211,9 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
         else -> 2
     }
     val feed = rememberFeed(state)
-    // Keep filters reachable during a long portrait scroll. Short landscape windows
-    // need that row back for the list, so they scroll it together with the films.
-    val pinTabs = site != null && !horizontal && layout.height >= 530.dp
+    // Keep filters pinned only when portrait height and font scale leave comfortable room;
+    // large fonts or shorter viewports scroll tabs inline so neither row squeezes the other.
+    val pinTabs = site != null && !horizontal && layout.height >= 540.dp && density.fontScale <= 1.32f
     val tabs = @Composable {
         if (site != null) CatalogTabs(model) {
             LayoutSelector(view) { view = it; if (!model.store.flag("private")) model.store.put("catalogLayout.small."+site.hash,it.name) }
@@ -222,10 +222,10 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
     Column(Modifier.fillMaxSize().testTag("compact-home")) {
         Box(Modifier.padding(horizontal = margin)) {
             CatalogBar(model) {
-                if (horizontal && site != null) Tool(Icons.Outlined.Refresh,"刷新片单") { model.load() }
+                if (site != null) Tool(Icons.Outlined.Refresh,"刷新片单") { model.load() }
             }
         }
-        if (pinTabs) Box(Modifier.padding(horizontal=margin)) { tabs() }
+        if (pinTabs) Box(Modifier.padding(horizontal=margin).padding(top = 2.dp)) { tabs() }
         if (page.loading && films.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         val gridBody: @Composable () -> Unit = { Box(Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Fixed(count),state = state,
@@ -274,11 +274,6 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
                     }
                     if (page.more && page.problem.isNotBlank() && films.isNotEmpty()) full("append-error") { CatalogProblem(model) }
                     if (page.loading && films.isNotEmpty()) full("next") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    full("tools") {
-                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Action("刷新",Icons.Outlined.Refresh) { model.load() }
-                        }
-                    }
                 }
             }
             NextCatalog(model,state,feed,films.size)

@@ -268,6 +268,15 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
     }
 }
 
+/** Exact screen top of the category bar slot: natural grid position before pinning,
+ * clamped flush below HomeBar. Spacer in the grid uses the same height and gap. */
+internal fun phoneCategoryBarTopPx(hasHero: Boolean, heroHeightPx: Int, navHeightPx: Int,
+                                   categoryGapPx: Int, firstVisibleIndex: Int, scrollOffsetPx: Int): Int {
+    val limit = navHeightPx.coerceAtLeast(0)
+    if (!hasHero || firstVisibleIndex > 0) return limit
+    return maxOf(limit, heroHeightPx.coerceAtLeast(0) + categoryGapPx.coerceAtLeast(0) - scrollOffsetPx)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun PhoneHome(model: CinemaModel) {
     val site = model.selected
@@ -321,7 +330,9 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
             }
         }
     }
-    var categoryHeight by remember(scale) { mutableStateOf(48.dp) }
+    // Deterministic bar height shared by floating Row and grid Spacer (fits 48dp buttons and scaled text).
+    val categoryBarHeight = with(density) { maxOf(48.dp, typography.titleMedium.lineHeight.toDp() + 6.dp) }
+    val categoryGap = 14.dp
     val showMenu = site != null && menu.isNotEmpty()
     val feed = rememberFeed(state)
     if (showFilter) FilterPanel(model,filters) { showFilter = false }
@@ -329,7 +340,7 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
         LazyVerticalGrid(GridCells.Fixed(columns),Modifier.fillMaxSize().testTag("vod-list").then(feed.input),state,
             contentPadding = PaddingValues(top = if (hasHero) 0.dp else navHeight,
                 bottom = feed.bottomInset(phoneDockClearance,phoneDockClearance)),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            verticalArrangement = Arrangement.spacedBy(categoryGap)) {
             if (site == null) {
                 full("arrival") { Arrival(model,Modifier.fillMaxWidth().height(heroHeight).testTag(if (liveOnly) "vod-live-only" else "vod-empty"),liveOnly,compactActions) }
                 full("open") { LaunchTools(model) }
@@ -337,7 +348,7 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
                 if (featured.isNotEmpty()) full("cinema") { Spotlight(model,featured,Modifier.fillMaxWidth().height(heroHeight).testTag("vod-featured")) {
                     if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset.toFloat() else 0f
                 } }
-                if (showMenu) full("categories") { Spacer(Modifier.height(categoryHeight)) }
+                if (showMenu) full("categories") { Spacer(Modifier.height(categoryBarHeight)) }
                 if (page.filters.isNotEmpty()) full("active-filters") {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         items(page.filters.entries.toList()) { (key,value) ->
@@ -472,12 +483,12 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
             // from just under the feature to its pinned position below the title.
             val surface = LocalDaylight.current.unifiedHeaderSurface
             val divider = palette.outlineVariant
-            Row(Modifier.fillMaxWidth().offset {
-                val limit = navHeight.roundToPx()
-                val top = if (hasHero && state.firstVisibleItemIndex == 0)
-                    (heroHeight + 12.dp).roundToPx() - state.firstVisibleItemScrollOffset else limit
-                IntOffset(0,maxOf(limit,top))
-            }.testTag("vod-categories").onSizeChanged { categoryHeight = with(density) { it.height.toDp() } }
+            Row(Modifier.fillMaxWidth().height(categoryBarHeight).offset {
+                val top = phoneCategoryBarTopPx(
+                    hasHero, with(density) { heroHeight.roundToPx() }, with(density) { navHeight.roundToPx() },
+                    with(density) { categoryGap.roundToPx() }, state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
+                IntOffset(0,top)
+            }.testTag("vod-categories")
                 .drawBehind {
                     val alpha = collapse.value
                     if (alpha > 0f) {

@@ -33,7 +33,8 @@ import cn.liuguang.cinema.data.*
         mutableStateOf(CatalogLayout.saved(model.store,"tablet."+site?.hash,CatalogLayout.default(site,tools)))
     }
     val filters = page.home.filtersFor(page.category).filter { site?.filterable == true && it.options.isNotEmpty() }
-    val bottom = phoneDockClearance
+    // Shell already reserves the floating dock space on tablet rail: only add a single rhythm gap here.
+    val bottom = UiSpacing.Default.small
     val edge = layout.edge
     BoxWithConstraints(Modifier.fillMaxSize().testTag("tablet-home").padding(horizontal = edge)) {
         val stageLimit = (maxHeight-137.dp).coerceAtLeast(265.dp)
@@ -46,7 +47,7 @@ import cn.liuguang.cinema.data.*
             else -> films.take(1).takeWhile { !it.target(site).tool }
         }
         val feed = rememberFeed(state)
-        val left = (maxWidth*.36f).coerceIn(284.dp,410.dp)
+        val left = (maxWidth*.35f).coerceIn(276.dp,396.dp)
         val stackButtons = !hasSpace && maxWidth < 450.dp * scale || split && maxWidth < 855.dp * scale
         val roomy = maxWidth > 450.dp * scale.coerceAtLeast(1f)
         Column(Modifier.fillMaxSize(),verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -131,8 +132,8 @@ import cn.liuguang.cinema.data.*
                         }
                         val compressed = maxWidth < 461.dp
                         LazyVerticalGrid(GridCells.Fixed(cols),state=state,modifier=Modifier.fillMaxSize().testTag("vod-list").then(feed.input),
-                            contentPadding = PaddingValues(bottom = feed.bottomInset(bottom,bottom)),
-                            verticalArrangement = Arrangement.spacedBy(17.dp),horizontalArrangement = Arrangement.spacedBy(layout.gap)) {
+                            contentPadding = PaddingValues(start = 2.dp, top = 2.dp, end = 2.dp, bottom = bottom),
+                            verticalArrangement = Arrangement.spacedBy(UiSpacing.Default.medium),horizontalArrangement = Arrangement.spacedBy(layout.gap)) {
                             if (!split && featured.isNotEmpty()) full("featured") { FilmBanner(model,featured.first(),compact=compressed) }
                             if (!split && history.isNotEmpty() && landing) full("history") { ResumeRail(model,history) }
                             if (!page.more && page.problem.isNotBlank() || films.isEmpty()) full("status") { CatalogProblem(model) }

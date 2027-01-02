@@ -12,6 +12,7 @@ import cn.liuguang.cinema.ui.UiControlMetrics
 import cn.liuguang.cinema.ui.UiRadius
 import cn.liuguang.cinema.ui.UiSpacing
 import cn.liuguang.cinema.ui.UiTypeSpec
+import cn.liuguang.cinema.ui.phoneCategoryBarTopPx
 import cn.liuguang.cinema.ui.tabletDockSpace
 import cn.liuguang.cinema.ui.tvBarHeight
 import cn.liuguang.cinema.ui.tvTopBarInset
@@ -133,6 +134,58 @@ class LayoutSystemTokensTest {
         memory.clearAll()
         assertEquals(0, memory.size)
         assertSame(TvFocusMemory.shared, TvFocusMemory.shared)
+    }
+
+    @Test fun phoneCategoryBarOffsetMatchesGridSpacerWithoutTwelveDpDrift() {
+        val heroPx = 800
+        val navPx = 120
+        val gapPx = 14 // matches LazyVerticalGrid verticalArrangement 14.dp slot spacing
+
+        // Before scrolling, floating bar top equals exact spacer top (hero bottom + grid spacing).
+        val restTop = phoneCategoryBarTopPx(true, heroPx, navPx, gapPx, 0, 0)
+        assertEquals(heroPx + gapPx, restTop)
+        assertEquals(gapPx, restTop - heroPx)
+
+        // During unpinned scroll floating bar tracks spacer 1:1 (zero overlap).
+        for (offset in listOf(0, 50, 200, 450)) {
+            assertEquals(heroPx + gapPx - offset, phoneCategoryBarTopPx(true, heroPx, navPx, gapPx, 0, offset))
+        }
+        // Pinned position sits flush below HomeBar and never rises above it.
+        assertEquals(navPx, phoneCategoryBarTopPx(true, heroPx, navPx, gapPx, 0, heroPx + gapPx - navPx))
+        assertEquals(navPx, phoneCategoryBarTopPx(true, heroPx, navPx, gapPx, 0, heroPx + gapPx))
+        assertEquals(navPx, phoneCategoryBarTopPx(false, heroPx, navPx, gapPx, 0, 0))
+        assertEquals(navPx, phoneCategoryBarTopPx(true, heroPx, navPx, gapPx, 2, 10))
+
+        var previous = Int.MAX_VALUE
+        for (offset in 0..900 step 7) {
+            val top = phoneCategoryBarTopPx(true, heroPx, navPx, gapPx, 0, offset)
+            assertTrue(top <= previous && top >= navPx)
+            previous = top
+        }
+    }
+
+    @Test fun tvHomeBucketFocusMemoryRestoresExactCardAcrossShelfRefresh() {
+        val memory = TvFocusMemory(capacity = 8)
+        val bucket = "home:repo-hash-1"
+        memory.remember(bucket, "film-42", 7, "site:action")
+
+        // Shelf refreshed/reordered: exact identity match moves to new position rather than top.
+        val refreshedIds = listOf("film-1", "film-42", "film-7")
+        assertEquals(1, memory.resolveIndex(bucket, refreshedIds, defaultIndex = 0))
+
+        // Category lookup from sectionKey resolves original shelf index.
+        val categories = listOf("all", "action", "comedy")
+        val section = memory.recall(bucket)!!.sectionKey.removePrefix("site:")
+        assertEquals(1, categories.indexOf(section))
+
+        // Anchor item removed from shelf -> nearest index fallback inside bounds, never -1/out-of-range.
+        memory.remember(bucket, "gone", 12, "site:action")
+        val fallback = memory.resolveIndex(bucket, listOf("a", "b"), defaultIndex = 0)
+        assertTrue(fallback in 0..1)
+
+        // Different site uses a separate bucket and does not clobber home focus.
+        memory.remember("home:repo-hash-2", "other-9", 1, "site:all")
+        assertEquals("gone", memory.recall(bucket)!!.itemKey)
     }
 
     @Test fun focusMemoryConcurrentReadsWritesNeverExceedBoundOrCorrupt() {

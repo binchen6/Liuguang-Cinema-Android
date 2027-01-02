@@ -39,6 +39,8 @@ import android.view.KeyEvent as NativeKey
         return
     }
     val site = model.selected
+    val focusMemory = LocalTvFocusMemory.current
+    val focusBucket = "home:${site?.hash.orEmpty()}"
     val focus = checkNotNull(LocalTvFocus.current)
     val repos by model.catalog.entries.collectAsState()
     val live = repos.onlyLive()
@@ -82,6 +84,7 @@ import android.view.KeyEvent as NativeKey
     val feed = rememberFeed(state,horizontal = true)
     fun pick(pos:Int) {
         val chosen = films.getOrNull(pos) ?: return
+        focusMemory.remember(focusBucket, chosen.identity, pos, id)
         if (anchors[id] == chosen.identity) return
         anchors = LinkedHashMap(anchors).apply {
             remove(id)
@@ -95,8 +98,12 @@ import android.view.KeyEvent as NativeKey
         if(focus.shelfMenu) { focus.shelfMenu=false; menu=true }
     }
     var filter by remember { mutableStateOf(false) }
+    var cardMenuFilm by remember { mutableStateOf<Film?>(null) }
     var inShelf by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
+    var restoreFromMemory by remember { mutableStateOf(false) }
+    var restoreFocusTick by remember { mutableIntStateOf(0) }
+    val previousScreen = remember { arrayOfNulls<Screen>(1) }
     val request = remember { FocusRequester() }
     val groupFocus = focus.categories
     val label = if (current+1 < groups.size) groups[current+1].name else ""
@@ -113,8 +120,49 @@ import android.view.KeyEvent as NativeKey
         focus.restoreShelf = true
         model.open(film,playNow=play && film.target(site)==CatalogTarget.Video)
     }
-    LaunchedEffect(model.screen,site?.hash,films.isEmpty(),page.loading,moving,menu,filter) {
-        if(model.screen!=Screen.Home || menu || filter || !moving && !focus.restoreShelf) return@LaunchedEffect
+    LaunchedEffect(model.screen) {
+        val prior = previousScreen[0]
+        previousScreen[0] = model.screen
+        if (model.screen == Screen.Home && prior != null && prior != Screen.Home) restoreFromMemory = true
+    }
+    // Cross-page TV focus memory: return from detail/player/search restores exact shelf + card.
+    LaunchedEffect(restoreFromMemory, focus.restoreShelf, model.screen, site?.hash, page.loading, films.isEmpty(), moving) {
+        if (model.screen != Screen.Home || site == null || menu || filter || model.picker || cardMenuFilm != null) return@LaunchedEffect
+        if (!restoreFromMemory && !focus.restoreShelf) return@LaunchedEffect
+        if (page.loading && shelfFilms.isEmpty()) return@LaunchedEffect
+        val recalled = focusMemory.recall(focusBucket)
+        if (recalled != null) {
+            if (recalled.sectionKey == "history" && recent.isNotEmpty() && !history) {
+                choose(-1)
+                return@LaunchedEffect
+            }
+            val targetCat = recalled.sectionKey.takeIf { it.startsWith("site:") }?.removePrefix("site:")
+            if (targetCat != null && !history) {
+                val targetShelf = groups.indexOfFirst { it.id == targetCat }
+                if (targetShelf >= 0 && targetShelf != current && !films.any { it.identity == recalled.itemKey }) {
+                    choose(targetShelf)
+                    return@LaunchedEffect
+                }
+            }
+        }
+        if (recalled != null && page.loading && !shelfFilms.any { it.identity == recalled.itemKey }) return@LaunchedEffect
+        withFrameNanos { }
+        if (shelfFilms.isNotEmpty()) {
+            val targetIndex = TvFocusMemory.resolveAnchorIndex(recalled, shelfFilms.map { it.identity }, defaultIndex = index)
+                .coerceIn(0, shelfFilms.lastIndex)
+            if (anchors[id] != shelfFilms[targetIndex].identity) pick(targetIndex)
+            if (state.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) state.scrollToItem(targetIndex)
+            withFrameNanos { }
+            restoreFocusTick++
+        } else {
+            runCatching { groupFocus.requestFocus() }
+        }
+        focus.restoreShelf = false
+        moving = false
+        restoreFromMemory = false
+    }
+    LaunchedEffect(model.screen,site?.hash,films.isEmpty(),page.loading,moving,menu,filter,restoreFromMemory) {
+        if(restoreFromMemory || model.screen!=Screen.Home || menu || filter || cardMenuFilm != null || !moving && !focus.restoreShelf) return@LaunchedEffect
         if(films.isEmpty() && page.loading) return@LaunchedEffect
         withFrameNanos { }
         if (movie!=null && (moving || state.layoutInfo.visibleItemsInfo.none { it.index==index })) state.scrollToItem(index)
@@ -136,16 +184,16 @@ import android.view.KeyEvent as NativeKey
             if (state.layoutInfo.visibleItemsInfo.none { it.index==next }) state.animateScrollToItem(next)
         }
     }
-    BackHandler(!focus.inHeader && !menu && !filter && !model.picker && model.screen==Screen.Home) {
+    BackHandler(!focus.inHeader && !menu && !filter && cardMenuFilm == null && !model.picker && model.screen==Screen.Home) {
         focus.top()
     }
     val keys = Modifier.tvRelease(site?.hash,
-        enabled=model.screen==Screen.Home && !model.picker && !menu && !filter && site!=null) {
+        enabled=model.screen==Screen.Home && !model.picker && !menu && !filter && cardMenuFilm == null && site!=null) {
         menu=true
     }.onPreviewKeyEvent { event ->
         val native = event.nativeKeyEvent
         val code = native.keyCode
-        if (model.screen!=Screen.Home || model.picker || menu || filter) false
+        if (model.screen!=Screen.Home || model.picker || menu || filter || cardMenuFilm != null) false
         else if (event.type != KeyEventType.KeyDown) false
         else if(inShelf && code==NativeKey.KEYCODE_DPAD_LEFT && shelfIndex==0) {
             if (native.repeatCount==0) groupFocus.requestFocus()
@@ -188,7 +236,8 @@ import android.view.KeyEvent as NativeKey
                 val size = if (full) Modifier.height((layout.height*.285f).coerceIn(152.dp,276.dp))
                     else Modifier.weight(1f)
                 TvShelf(model,shelfFilms,shelfIndex,state,request,size.fillMaxWidth().onFocusChanged { inShelf=it.hasFocus }.then(feed.input),
-                    ::pick, ::open, canWrapRight = resume || !page.more)
+                    ::pick, ::open, canWrapRight = resume || !page.more,
+                    onLongPressCard = { film -> cardMenuFilm = film }, restoreFocusTick = restoreFocusTick)
             } else if (!full) Box(Modifier.weight(1f).padding(horizontal=edge)) { CatalogProblem(model) }
             if(page.loading && !resume) LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
             if(movie!=null && page.problem.isNotEmpty() && !resume) CatalogProblem(model)
@@ -202,6 +251,40 @@ import android.view.KeyEvent as NativeKey
         }
     }
     if (filter) FilterPanel(model,page.home.filtersFor(page.category)) { filter=false }
+    cardMenuFilm?.let { film ->
+        val saved = remember(books, film.identity) { model.store.savedFilms("favorites").contains(film.identity) }
+        val closeCardMenu: () -> Unit = { cardMenuFilm = null; focus.restoreShelf = true }
+        CinemaSheet(film.name.take(40), closeCardMenu) {
+            val target = film.target(site)
+            val titles = listOf(if (target == CatalogTarget.Video) "查看详情" else target.label,
+                if (saved) "取消收藏" else "收藏", "搜索其他片源")
+            val requesters = remember { List(3) { FocusRequester() } }
+            LaunchedEffect(Unit) {
+                withFrameNanos {}
+                runCatching { requesters[0].requestFocus() }
+            }
+            LazyColumn(Modifier.weight(1f, false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(3) { idx ->
+                    ShelfOption(titles[idx], false, Modifier.focusRequester(requesters[idx])
+                        .heightIn(min = 56.dp)
+                        .tvWrapKeys(idx, 3, horizontal = false) { targetIndex ->
+                            runCatching { requesters[targetIndex.coerceIn(0, 2)].requestFocus() }
+                        }) {
+                        when (idx) {
+                            0 -> { cardMenuFilm = null; open(film, false) }
+                            1 -> { model.store.toggleFavorite(film); closeCardMenu() }
+                            else -> {
+                                cardMenuFilm = null
+                                focus.restoreShelf = true
+                                model.searchFor(film.name, "")
+                            }
+                        }
+                    }
+                }
+            }
+            Text("确定 执行所选操作 · 返回键回到原卡片", color = pearl.copy(.68f), style = typography.labelSmall)
+        }
+    }
     if (menu) CinemaSheet("浏览片架",{ menu=false }) {
         val hasRecent = recent.isNotEmpty()
         val hasAuth = site != null && SiteAccounts.eligible(site) && !model.store.flag("private")

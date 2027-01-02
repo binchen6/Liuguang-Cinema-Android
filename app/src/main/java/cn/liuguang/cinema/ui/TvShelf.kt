@@ -32,13 +32,23 @@ import kotlin.math.roundToInt
  * restoring this border near the end must never request another page. */
 @Composable internal fun TvShelf(model: CinemaModel, films: List<Film>, selected: Int, row: LazyListState,
                                 request: FocusRequester, modifier: Modifier, choose:(Int)->Unit, open:(Film,Boolean)->Unit,
-                                canWrapRight: Boolean = false) {
+                                canWrapRight: Boolean = false, onLongPressCard: ((Film) -> Unit)? = null,
+                                restoreFocusTick: Int = 0) {
     val layout = LocalLayout.current
     val day = LocalDaylight.current
     val revision by model.store.revision.collectAsState()
     var reading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val cardRequesters = remember { mutableMapOf<Int, FocusRequester>() }
+    // Direct per-card requester restore: never depends on recomposition moving `request`.
+    LaunchedEffect(restoreFocusTick, films.size) {
+        if (restoreFocusTick <= 0 || selected !in films.indices) return@LaunchedEffect
+        if (row.layoutInfo.visibleItemsInfo.none { it.index == selected }) {
+            row.scrollToItem(selected)
+            withFrameNanos { }
+        }
+        runCatching { cardRequesters[selected]?.requestFocus() }
+    }
     BoxWithConstraints(modifier.onFocusChanged { reading = it.hasFocus }.focusGroup().testTag("vod-list")) {
         val edge = layout.safeTv
         val gap = if (layout.width < 960.dp) 16.dp else 22.dp
@@ -69,6 +79,9 @@ import kotlin.math.roundToInt
                         .focusRing(controlRadius,Optic.Card,stationary=true)
                         .clip(controlRadius)
                         .semantics { this.selected = anchor }
+                        .tvConfirm(layout.tv, "${movie.identity}:$index",
+                            click = { choose(index); open(movie, false) },
+                            hold = { choose(index); onLongPressCard?.invoke(movie) })
                         .onPreviewKeyEvent {
                             when (it.nativeKeyEvent.keyCode) {
                                 NativeKey.KEYCODE_MEDIA_PLAY, NativeKey.KEYCODE_MEDIA_PLAY_PAUSE -> {
@@ -78,9 +91,11 @@ import kotlin.math.roundToInt
                                 }
                                 else -> false
                             }
-                        }.clickable(role = Role.Button, onClickLabel = movie.target(model.selected).let {
-                            if (it==CatalogTarget.Video) "打开详情" else it.label
-                        }) { choose(index); open(movie, false) }) {
+                        }.combinedClickable(role = Role.Button,
+                            onClickLabel = movie.target(model.selected).let { if (it==CatalogTarget.Video) "打开详情" else it.label },
+                            onLongClickLabel = if (onLongPressCard != null) "卡片操作" else null,
+                            onLongClick = onLongPressCard?.let { action -> { choose(index); action(movie) } },
+                            onClick = { choose(index); open(movie, false) })) {
                         Artwork(movie, true, Modifier.fillMaxSize(), edge = true, alignment = BiasAlignment(0f, -.39f))
                         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Color.Transparent,
                             .46f to ink.copy(.06f), 1f to ink.copy(if (on) .92f else .86f))))
