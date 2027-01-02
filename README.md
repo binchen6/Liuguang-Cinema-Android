@@ -4,13 +4,13 @@
 
 [下载正式版](https://github.com/binchen6/Liuguang-Cinema-Android/releases/latest) · [Windows 版](https://github.com/binchen6/Liuguang-Cinema) · [三方许可与重建说明](THIRD_PARTY.md) · [用户协议](app/src/main/assets/legal/用户协议.md)
 
-官方 APK 的签名证书 SHA-256 为 `ec4cfb37ef3e86e0470b4790c6e044832dd37929c41bf2c9a5d625aa7695e429`。证书用于识别签名人，每个安装包本身的摘要请看同名 `.sha256` 文件。 [3.3.1 更新记录](CHANGELOG.md) · [测试与发布](CONTRIBUTING.md)
+官方 APK 的签名证书 SHA-256 为 `ec4cfb37ef3e86e0470b4790c6e044832dd37929c41bf2c9a5d625aa7695e429`。证书用于识别签名人，每个安装包本身的摘要请看同名 `.sha256` 文件。 [3.3.2 更新记录](CHANGELOG.md) · [测试与发布](CONTRIBUTING.md)
 
 ## 安装与升级
 
 从[发布页](https://github.com/binchen6/Liuguang-Cinema-Android/releases/latest)下载 APK，交给系统安装器确认。旧版可在「我的 → 关于流光影院 → 检查更新」查看新版本，电视也可扫码。若 GitHub 无法解析，在「外观与偏好」搜索 DNS。默认只用系统解析，可按需启用公网备用解析，局域网地址仍使用系统网络。
 
-**升级请保留应用和数据。** 从官方 3.3.0（或 3.2.5 / 3.2.4 / 3.2.3 / 3.2.2 / 3.2.1 / 3.2.0 / 3.0.6）升级到 3.3.1 时，在同一设备和 Android 用户下直接覆盖安装。请勿先卸载或清空数据，以保留仓库、进度、收藏、设置和电脑配对。遇到签名不一致请先核对来源。
+**升级请保留应用和数据。** 从官方 3.3.1（或 3.3.0 / 3.2.5 / 3.2.4 / 3.2.3 / 3.2.2 / 3.2.1 / 3.2.0 / 3.0.6）升级到 3.3.2 时，在同一设备和 Android 用户下直接覆盖安装。请勿先卸载或清空数据，以保留仓库、进度、收藏、设置和电脑配对。遇到签名不一致请先核对来源。
 
 ## 第一次打开
 
@@ -174,7 +174,7 @@ UZ 订阅里的 CMS 和直播列表分别进入点播与直播。在「查看清
 
 媒体转发使用数据线或局域网，暂时支持可按字节读取且长度稳定的单个媒体文件。纯蓝牙可浏览、交互、同步和解析公开线路。分段清单、分离音轨、直播、本地文件和个人网盘目录不通过这条转发通道传输。连接受阻时检查局域网权限、网卡、访客网络隔离和后台限制。
 
-建议 Windows 和 Android 都使用 3.3.1。同步前核对「手机 → 电脑」「电脑 → 手机」或「双向」。仓库、播放记录、收藏和通用偏好分别选择，只同步双方都允许的类别。首次配对预选播放记录，升级保留原有选择。连接后，播放和打开记录页时会自动更新允许同步的进度。另一端的更新用于下次续播，不会让手机正在播放的内容突然跳转。无痕期间暂停记录同步。详见[联动进度验证](qa/联动进度验证.md)。
+建议 Windows 和 Android 都使用 3.3.2。同步前核对「手机 → 电脑」「电脑 → 手机」或「双向」。仓库、播放记录、收藏和通用偏好分别选择，只同步双方都允许的类别。首次配对预选播放记录，升级保留原有选择。连接后，播放和打开记录页时会自动更新允许同步的进度。另一端的更新用于下次续播，不会让手机正在播放的内容突然跳转。无痕期间暂停记录同步。详见[联动进度验证](qa/联动进度验证.md)。
 
 通用偏好支持分集重排、作品跳过时间、弹幕样式、字幕与画质等。平台专属设置只在支持它的设备上生效。登录信息、本地文件、服务密钥、组件授权和系统权限留在本机。删除只影响本机。请勿将个人访问码写进公开订阅名称或地址。关闭联动可停止服务，移交设备前请解除绑定。
 
@@ -196,4 +196,4 @@ Windows 可使用 `gradlew.bat`。四项资源脚本从公开来源下载并验�
 
 主要内置能力与测试包括：可选 TMDB 元数据覆盖层（支持 HTTPS 镜像）、百度/夸克/UC/阿里网盘播放优化与 HLS 回退、模块化 `player/torrent/` 磁力与 `.torrent` 边下边播引擎（解锁 IJK 并启用 `setPosixDiskIO`）、CatVod/TVBox 宿主兼容与原生扫码凭证持久化、TV 遥控全键位与焦点导航，以及 7 套确定性属性测试（`TmdbPropertyTest`、`CloudDrivePropertyTest`、`MagnetPropertyTest`、`TvRemotePropertyTest`、`CatalogCompatPropertyTest`、`AuthPersistencePropertyTest`、`CoreInvariantsPropertyTest`）。
 
-应用使用 FFmpeg 项目代码，FFmpeg 采用 LGPL 2.1 或更高版本。[原生源码下载](https://github.com/binchen6/Liuguang-Cinema-Android/releases/download/v3.3.1/Liuguang-Cinema-Android-3.3.1-native-sources.zip) · [本项目原创代码许可](LICENSE)
+应用使用 FFmpeg 项目代码，FFmpeg 采用 LGPL 2.1 或更高版本。[原生源码下载](https://github.com/binchen6/Liuguang-Cinema-Android/releases/download/v3.3.2/Liuguang-Cinema-Android-3.3.2-native-sources.zip) · [本项目原创代码许可](LICENSE)
