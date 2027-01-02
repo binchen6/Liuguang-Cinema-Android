@@ -23,12 +23,13 @@ import cn.liuguang.cinema.*
 import cn.liuguang.cinema.data.*
 
 @Composable internal fun BoxScope.CompactControls(state: Overlay,item: Playback,activity: MainActivity, focus: FocusRequester) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         val narrow = maxWidth < 352.dp || LocalDensity.current.fontScale > 1.26f
         val short = maxHeight < 166.dp
         val limited = maxWidth < 248.dp
         val folded = LocalFold.current != null
-        Row(Modifier.fillMaxWidth().align(Alignment.TopCenter),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal=if (limited) 2.dp else 8.dp,vertical=2.dp),
+            verticalAlignment=Alignment.CenterVertically) {
             Tool(Icons.AutoMirrored.Outlined.ArrowBack,"返回") { state.close() }
             Spacer(Modifier.weight(1f))
             Tool(Icons.Outlined.LockOpen,"锁定画面") { state.locked=true; state.touch() }
@@ -41,7 +42,7 @@ import cn.liuguang.cinema.data.*
         }
         val canPlay = !state.engine.buffering && state.engine.failure.isBlank()
         if (canPlay && !short) Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,
-            horizontalArrangement=Arrangement.spacedBy(if(limited) 6.dp else 15.dp)) {
+            horizontalArrangement=Arrangement.spacedBy(if(limited) 8.dp else 20.dp)) {
             val stations = item.live && item.stations.size>1
             if (stations || state.engine.canAdvance(-1)) Tool(Icons.Outlined.SkipPrevious,if (stations) "上一频道" else "上一集") { state.tune(item,-1) }
             else Spacer(Modifier.size(48.dp))
@@ -49,16 +50,18 @@ import cn.liuguang.cinema.data.*
             if(stations || state.engine.canAdvance(1)) Tool(Icons.Outlined.SkipNext,if (stations) "下一频道" else "下一集") { state.tune(item,1) }
             else Spacer(Modifier.size(48.dp))
         }
-        Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter)
+            .glass(glassPill,Optic.Cinema,LocalDaylight.current.cinemaFill)
+            .padding(horizontal=if (limited) 3.dp else 8.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically) {
             if(canPlay && short) PlayButton(state,focus,small=true)
             if (!item.live && state.duration>0) {
                 val label=typography.labelSmall.copy(fontFamily=LocalFonts.current.family("time"))
-                if (!short || !limited) Text(formatTime(state.preview ?: state.pos),Modifier.padding(start=6.dp),
+                if (!short || !limited) Text(formatTime(state.preview ?: state.pos),Modifier.padding(start=8.dp),
                     style=label,color=Color.White,maxLines=1)
-                TimeRail(state,Modifier.weight(1f).padding(horizontal=5.dp))
-                if(!narrow) Text(formatTime(state.duration),style=label,color=Color.White,maxLines=1)
+                TimeRail(state,Modifier.weight(1f).padding(horizontal=8.dp))
+                if(!narrow) Text(formatTime(state.duration),Modifier.padding(end=4.dp),style=label,color=Color.White,maxLines=1)
             } else {
-                if(item.live) Text("直播",Modifier.padding(start=8.dp),color=signal,style=typography.labelMedium)
+                if(item.live) Text("直播",Modifier.padding(start=10.dp),color=signal,style=typography.labelMedium)
                 Spacer(Modifier.weight(1f))
                 if (short && item.live && item.stations.size>1) Tool(Icons.Outlined.SkipNext,"下一频道") { state.tune(item,1) }
             }

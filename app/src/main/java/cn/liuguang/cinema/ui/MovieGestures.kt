@@ -16,6 +16,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -243,7 +245,9 @@ internal class MovieTaps(private val minMs: Long, private val maxMs: Long, priva
                 },
                 onLongPress = if (!boost) null else ({ taps.reset(); engine.beginBoost() }),
                 onTap = { point ->
-                    if (locked || !taps.double(SystemClock.uptimeMillis(), point)) {
+                    if (locked) {
+                        state.touch()
+                    } else if (!taps.double(SystemClock.uptimeMillis(), point)) {
                         if (state.controls) state.controls = false else state.touch()
                     } else when {
                         point.x < size.width / 3 && !item.live -> {
@@ -375,13 +379,13 @@ internal class MovieTaps(private val minMs: Long, private val maxMs: Long, priva
         }
 }
 
-@Composable internal fun BoxScope.GestureFeedback(state: Overlay) {
+@Composable internal fun GestureFeedback(state: Overlay, modifier: Modifier = Modifier) {
     val message = state.gesture
     LaunchedEffect(message) {
         if (message.isNotBlank()) { delay(850); if (state.gesture == message) state.gesture = "" }
     }
     val tip = if (state.engine.boosting) "快进中  ${state.player.playbackParameters.speed}×" else message
-    if (tip.isNotBlank()) Text(tip,Modifier.align(Alignment.TopCenter).padding(top = 43.dp)
+    if (tip.isNotBlank()) Text(tip,modifier
         .glass(glassPill,Optic.Cinema,Color.Black.copy(.79f)).padding(horizontal = 18.dp,vertical = 9.dp),
-        color = pearl,style = typography.labelMedium)
+        color = pearl,style = typography.labelMedium,maxLines = 2,overflow = TextOverflow.Ellipsis,textAlign = TextAlign.Center)
 }

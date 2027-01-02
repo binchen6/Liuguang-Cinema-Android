@@ -765,12 +765,7 @@ internal enum class Drawer(val title: String) {
                     exit=if (layout.reduce) ExitTransition.None else fadeOut(tween(96))) {
                     CircularProgressIndicator(color=Color.White)
                 }
-                QualityNotice(engine.feedback,state.controls,pip || state.drawer != null)
-                if (!pip && engine.explanation.isNotBlank() && (engine.buffering || state.controls)) {
-                    Text(engine.explanation, Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(top = if(compact) 42.dp else 74.dp).glass(radius,Optic.Cinema).padding(horizontal = 14.dp,vertical = 8.dp),
-                        style = typography.labelMedium, color = Color.White)
-                }
+                // Transient status pills are stacked together below the chrome layer so they never overlap each other.
                 if (!pip) {
                     Box(Modifier.matchParentSize().then(input))
                     if (connected) Text("实时转写中", Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = if (state.controls) 78.dp else 22.dp)
@@ -791,7 +786,12 @@ internal enum class Drawer(val title: String) {
                             Box(Modifier.fillMaxSize().background(if(tvControls) tvShade else shading).then(if(compact) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.systemGestures)))
                                 .padding(horizontal = if (tvControls) safeTv else if (layout.small) 6.dp else 10.dp, vertical = if (tvControls) safeTv * .5f else 6.dp)) {
                                 if (locked) {
-                                    Box(Modifier.align(Alignment.CenterStart)) { Tool(Icons.Outlined.Lock, "解锁") { state.locked = false; state.touch() } }
+                                    Box(Modifier.align(Alignment.CenterStart)) {
+                                        Tool(if (state.controls) Icons.Outlined.LockOpen else Icons.Outlined.Lock, "解锁") {
+                                            state.locked = false
+                                            state.touch()
+                                        }
+                                    }
                                 } else if (tvControls) {
                                     CompositionLocalProvider(LocalLayout provides controlLayout) {
                                         TvPlayback(state,item,actionFocus,resizable)
@@ -802,11 +802,6 @@ internal enum class Drawer(val title: String) {
                                     FilmControls(state,item,actionFocus)
                                 } else {
                                     PlayerControls(state, item, activity, actionFocus) { pointer = it }
-                                }
-                                if (!locked && !layout.tv && engine.failure.isEmpty()) {
-                                    Box(Modifier.align(Alignment.TopEnd).padding(top = if (compact) 46.dp else 62.dp, end = 6.dp)) {
-                                        Tool(Icons.Outlined.Share, "分享") { model.sharePlayback(item) }
-                                    }
                                 }
                             }
                         }
@@ -851,7 +846,43 @@ internal enum class Drawer(val title: String) {
                             }
                         }
                     }
-                    GestureFeedback(state)
+                    val shareShown = state.controls && !locked && !layout.tv && engine.failure.isEmpty()
+                    val overlayPlan = playerTopOverlayPlan(layout.width.value, compact, state.controls, shareShown)
+                    // Single safe-area-aware status column + side-separated share slot. Both live above
+                    // the gesture layer so the transcription chip and share button stay clickable.
+                    Box(Modifier.fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.systemGestures)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 10.dp)) {
+                        Column(Modifier.align(Alignment.TopCenter).widthIn(max = 560.dp)
+                            .padding(top = overlayPlan.stackTopDp.dp,
+                                start = overlayPlan.sideMarginDp.dp, end = overlayPlan.sideMarginDp.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (connected) {
+                                Text("实时转写中", Modifier
+                                    .heightIn(min = 32.dp)
+                                    .clip(radius).background(Color.Black.copy(.7f)).clickable { engine.captions.stop() }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    color = Color.White, style = typography.labelMedium, maxLines = 1)
+                            }
+                            QualityNotice(engine.feedback, pip || state.drawer != null)
+                            if (!pip && engine.explanation.isNotBlank() && (engine.buffering || state.controls)) {
+                                Text(engine.explanation, Modifier.glass(radius, Optic.Cinema)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    style = typography.labelMedium, color = Color.White,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            }
+                            GestureFeedback(state)
+                        }
+                        if (shareShown) {
+                            Box(Modifier.align(Alignment.TopEnd)
+                                .padding(top = overlayPlan.shareTopDp.dp, end = 4.dp)) {
+                                Tool(Icons.Outlined.Share, "分享") { model.sharePlayback(item) }
+                            }
+                        }
+                    }
                     if (tvControls && state.digits.isNotEmpty()) TvNumberPreview(state,item)
                 }
             }
@@ -882,6 +913,22 @@ internal enum class Drawer(val title: String) {
     }
 }
 
+
+/** Pure non-overlap geometry for top status stack vs share button and top control bar.
+ * Status Column and Share live inside the same horizontal-padded overlay container. */
+internal data class PlayerTopOverlayPlan(
+    val stackTopDp: Float, val topBarBottomDp: Float, val sideMarginDp: Float, val shareTopDp: Float,
+    val shareEndDp: Float = 4f, val shareButtonDp: Float = 48f
+)
+
+internal fun playerTopOverlayPlan(widthDp: Float, compact: Boolean, controlsVisible: Boolean,
+                                  shareVisible: Boolean): PlayerTopOverlayPlan {
+    val topBarBottom = if (controlsVisible) (if (compact) 60f else 62f) else 0f
+    val stackTop = if (controlsVisible) (if (compact) 64f else 68f) else 10f
+    // Symmetric margins keep pills centered; 64dp > 4dp end + 48dp share button, leaving 12dp gap.
+    val sideMargin = if (shareVisible) 64f else 16f
+    return PlayerTopOverlayPlan(stackTop, topBarBottom, sideMargin, if (compact) 62f else 64f)
+}
 
 /** Isolated leaf for danmaku: parameters are only the values it renders with. Recomposition
  * of the controls, progress clock or chrome never re-enters or reconfigures DanmakuView. */

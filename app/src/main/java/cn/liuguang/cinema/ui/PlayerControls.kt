@@ -148,14 +148,14 @@ private fun Modifier.onPointerEvent(type: PointerEventType, callback: AwaitPoint
     }
 }
 
-@Composable internal fun PlayButton(state: Overlay, focus: FocusRequester,small: Boolean = false) {
+@Composable internal fun PlayButton(state: Overlay, focus: FocusRequester, small: Boolean = false, modifier: Modifier = Modifier) {
     val playing = state.engine.playing
     val ended = state.engine.ended
     val sky = LocalDaylight.current
     val layout = LocalLayout.current
     val size = when { small || layout.height < 332.dp -> 48.dp; layout.width < 420.dp -> 62.dp; else -> 70.dp }
     val face = if (ended) 2 else if (playing) 1 else 0
-    Box(Modifier.focusRequester(focus).size(size).focusRing(CircleShape,Optic.Cinema)
+    Box(Modifier.focusRequester(focus).then(modifier).size(size).focusRing(CircleShape,Optic.Cinema)
         .clip(CircleShape).glass(CircleShape,Optic.Cinema,sky.cinemaFill)
         .clickable(role = androidx.compose.ui.semantics.Role.Button,
             onClickLabel = if (ended) "重播" else if (playing) "暂停" else "播放",onClick = state::toggle),

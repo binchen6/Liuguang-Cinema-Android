@@ -162,6 +162,15 @@ internal fun Overlay.handleKey(
         }
     }
     if (drawer != null) return false
+    val confirm = key.isConfirm()
+    if (locked) {
+        if (confirm) { locked = false; touch(); return true }
+        if (first) touch()
+        val lockedHint = key == Key.Spacebar || code == AndroidKey.KEYCODE_MEDIA_PLAY_PAUSE ||
+            code == AndroidKey.KEYCODE_MEDIA_PLAY || code == AndroidKey.KEYCODE_MEDIA_PAUSE
+        if (first && lockedHint) gesture = "画面已锁定 · 按确定键或点击解锁按钮解锁"
+        return lockedHint
+    }
     if (key == Key.DirectionUp) {
         when (tvUpKeyAction(tv,controls,preview != null,drawer != null,locked,item.live && item.stations.size > 1,
                 canTiming = !item.live && !item.audio && !engine.rollingWindow)) {
@@ -185,11 +194,6 @@ internal fun Overlay.handleKey(
             }
             TvUpKeyAction.None -> Unit
         }
-    }
-    val confirm = key.isConfirm()
-    if (locked) {
-        if (confirm) { locked = false; touch() }
-        return confirm || key == Key.Spacebar
     }
     if (tv && controls) touch()
     if (tv && confirm && focused && preview == null) return false

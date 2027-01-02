@@ -21,7 +21,7 @@ import kotlinx.coroutines.delay
 
 /** A single short-lived layer. Never recreate the video surface or open
  * playback controls just to acknowledge a rendition change. */
-@Composable internal fun BoxScope.QualityNotice(feedback: QualityFeedback, top: Boolean, hidden: Boolean) {
+@Composable internal fun QualityNotice(feedback: QualityFeedback, hidden: Boolean, modifier: Modifier = Modifier) {
     val cue = feedback.notice ?: return
     val reduce = LocalLayout.current.reduce
     val tv = LocalLayout.current.tv
@@ -40,8 +40,7 @@ import kotlinx.coroutines.delay
     }
     val maxAge = if (cue.durationMs > 0L) cue.durationMs + 2200L else 3500L
     if (hidden || SystemClock.elapsedRealtime() - cue.at > maxAge) return
-    Row(Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing)
-        .padding(top=if (top) 66.dp else 14.dp,end=16.dp)
+    Row(modifier
         .overlayMotion(progress.asState())
         .background(Color(0xD21B1D22),CircleShape).padding(horizontal=12.dp,vertical=7.dp)
         .semantics { liveRegion = LiveRegionMode.Polite },

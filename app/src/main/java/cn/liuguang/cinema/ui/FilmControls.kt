@@ -115,14 +115,6 @@ internal fun filmChromePolicy(portrait: Boolean, small: Boolean, tablet: Boolean
     val brightness = LocalDaylight.current
     val policy = filmChromePolicy(portrait,small,layout.tablet,layout.width.value,layout.height.value,font)
     fun tune(step: Int) = state.tune(item,step)
-    @Composable fun Sources() {
-        if (state.canSwitch(item)) FilmAction(2,"换源",if (short) null else Icons.Outlined.SwapHoriz,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Sources }
-        if (canSelect) FilmAction(0,when {
-            item.live -> "频道"
-            !multiple -> "线路"
-            else -> "选集"
-        }, if (short) null else Icons.AutoMirrored.Outlined.PlaylistPlay, prominent = true,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Episodes }
-    }
     Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 4.dp),verticalAlignment = Alignment.CenterVertically) {
         LensButton(Icons.AutoMirrored.Outlined.ArrowBack,"返回") { state.close() }
         Column(Modifier.weight(1f).padding(horizontal = 9.dp),verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -170,28 +162,31 @@ internal fun filmChromePolicy(portrait: Boolean, small: Boolean, tablet: Boolean
         Row(Modifier.fillMaxWidth().glass(glassPill,Optic.Cinema,brightness.cinemaFill)
             .padding(horizontal = if (short) 3.dp else 8.dp,vertical = if (policy.compactPhone) 0.dp else 2.dp),verticalAlignment = Alignment.CenterVertically) {
             if (small) PlayButton(state,focus,small = true)
-            // Measure the natural width of each full label, including the active speed
-            // and large fonts. Lower-priority actions are also in the More drawer.
-            TransportActions(Modifier.weight(1f),short) {
-                if (!item.live) FilmAction(1,if (state.speed == 1f) "倍速" else "${state.speed}×",
+            // Core high-frequency actions keep their priority prefix; anything that
+            // cannot fit is collected into Drawer.More behind an explicit overflow button.
+            TransportActions(Modifier.weight(1f),short,onOverflow = { state.drawer = Drawer.More }) {
+                if (canSelect) FilmAction(0,when {
+                    item.live -> "频道"
+                    !multiple -> "线路"
+                    else -> "选集"
+                }, if (short) null else Icons.AutoMirrored.Outlined.PlaylistPlay, prominent = true,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Episodes }
+                FilmAction(1,"画质",if (short) null else Icons.Outlined.HighQuality,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Tracks }
+                if (!item.live) FilmAction(2,if (state.speed == 1f) "倍速" else "${state.speed}×",
                     if (short) null else Icons.Outlined.Speed,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Speed }
-                FilmAction(3,"画质",if (short) null else Icons.Outlined.HighQuality,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Tracks }
-                if (!item.live && !item.audio && !service.rollingWindow)
-                    FilmAction(4,"片头片尾",if (short) null else Icons.Outlined.Timelapse,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Timing }
-                FilmAction(5,"字幕",if (short) null else Icons.Outlined.ClosedCaption,minHeight = policy.actionMinHeight) { state.captions() }
-                FilmAction(6,"弹幕",if (short) null else Icons.Outlined.Forum,minHeight = policy.actionMinHeight) { state.captions(comments = true) }
-                if (policy.richTablet && !item.live)
-                    FilmAction(7,"画面",Icons.Outlined.DisplaySettings,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Video }
-                if (!short && !item.live)
-                    FilmAction(9,"定时",Icons.Outlined.Bedtime,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Schedule }
-                Sources()
-                if (!portrait) Box(Modifier.layoutId(8)) {
-                    LensButton(Icons.Outlined.AspectRatio,"画面比例") {
-                        state.ratio = (state.ratio+1)%ratios.size
-                        model.alert(ratios[state.ratio].first)
-                        state.touch()
-                    }
+                FilmAction(3,"字幕",if (short) null else Icons.Outlined.ClosedCaption,minHeight = policy.actionMinHeight) { state.captions() }
+                FilmAction(4,"弹幕",if (short) null else Icons.Outlined.Forum,minHeight = policy.actionMinHeight) { state.captions(comments = true) }
+                if (!portrait) FilmAction(5,"比例",if (short) null else Icons.Outlined.AspectRatio,minHeight = policy.actionMinHeight) {
+                    state.ratio = (state.ratio+1)%ratios.size
+                    model.alert(ratios[state.ratio].first)
+                    state.touch()
                 }
+                if (state.canSwitch(item)) FilmAction(6,"换源",if (short) null else Icons.Outlined.SwapHoriz,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Sources }
+                if (!item.live && !service.rollingWindow)
+                    FilmAction(7,"片头片尾",if (short) null else Icons.Outlined.Timelapse,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Timing }
+                if (!short && !item.live)
+                    FilmAction(8,"定时",Icons.Outlined.Bedtime,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Schedule }
+                if (policy.richTablet && !item.live)
+                    FilmAction(9,"画面",Icons.Outlined.DisplaySettings,minHeight = policy.actionMinHeight) { state.drawer = Drawer.Video }
             }
             if (portrait && state.activity.canRotate) {
                 LensButton(if (state.expanded) Icons.Outlined.ScreenRotation else Icons.Outlined.Fullscreen,
@@ -204,26 +199,52 @@ internal fun filmChromePolicy(portrait: Boolean, small: Boolean, tablet: Boolean
     }
 }
 
-@Composable private fun TransportActions(modifier: Modifier, compact: Boolean, items: @Composable () -> Unit) {
-    Layout(content = items, modifier = modifier) { buttons, constraints ->
-        val space = (if (compact) 1.dp else 4.dp).roundToPx()
-        val cells = buttons.map { it.measure(Constraints(maxHeight = constraints.maxHeight)) }
-        var remaining = constraints.maxWidth
-        val selected = mutableListOf<Int>()
-        for (i in buttons.indices.sortedBy { buttons[it].layoutId as Int }) {
-            val required = cells[i].width + if (selected.isEmpty()) 0 else space
-            if (required > remaining) continue
-            selected += i
-            remaining -= required
+internal fun transportVisibleCount(priorityWidths: List<Int>, maxWidth: Int, gapPx: Int, moreWidth: Int): Int {
+    if (priorityWidths.isEmpty() || maxWidth <= 0) return 0
+    val gap = gapPx.coerceAtLeast(0).toLong()
+    var all = 0L
+    priorityWidths.forEachIndexed { i, w -> all += w.coerceAtLeast(0) + if (i == 0) 0L else gap }
+    if (all <= maxWidth) return priorityWidths.size
+    var used = moreWidth.coerceIn(0, maxWidth).toLong() + if (moreWidth < maxWidth) gap else 0L
+    var count = 0
+    for (w in priorityWidths) {
+        val needed = w.coerceAtLeast(0).toLong() + if (count == 0) 0L else gap
+        if (used + needed > maxWidth) break
+        used += needed
+        count++
+    }
+    return count
+}
+
+@Composable private fun TransportActions(modifier: Modifier, compact: Boolean, onOverflow: () -> Unit, items: @Composable () -> Unit) {
+    Layout(content = {
+        items()
+        Box(Modifier.layoutId(-1)) {
+            FilmAction(-1,"更多",Icons.Outlined.MoreHoriz,onClick = onOverflow)
         }
-        val height = (selected.maxOfOrNull { cells[it].height } ?: 0).coerceIn(constraints.minHeight,constraints.maxHeight)
-        layout(constraints.maxWidth,height) {
-            val extra = remaining / (selected.size + 1)
-            var x = extra
-            for (i in selected.sorted()) {
-                val cell = cells[i]
-                cell.placeRelative(x,(height-cell.height)/2)
-                x += cell.width + extra + space
+    }, modifier = modifier) { buttons, constraints ->
+        val space = (if (compact) 2.dp else 4.dp).roundToPx()
+        val maxW = constraints.maxWidth.coerceAtLeast(0)
+        val maxH = constraints.maxHeight.coerceAtLeast(0)
+        val moreIdx = buttons.indexOfLast { (it.layoutId as? Int) == -1 }
+        val regular = buttons.indices.filter { it != moreIdx }
+        val cells = buttons.map { it.measure(Constraints(minWidth = 0,maxWidth = maxW,minHeight = 0,maxHeight = maxH)) }
+        val ordered = regular.sortedBy { buttons[it].layoutId as? Int ?: Int.MAX_VALUE }
+        val count = if (moreIdx >= 0)
+            transportVisibleCount(ordered.map { cells[it].width },maxW,space,cells[moreIdx].width) else ordered.size
+        val chosen = ordered.take(count) + if (moreIdx >= 0 && count < regular.size) listOf(moreIdx) else emptyList()
+        val shown = chosen.map { cells[it] }
+        val widthSum = shown.sumOf { it.width }
+        val gapTotal = if (shown.size > 1) space * (shown.size - 1) else 0
+        val extraGap = minOf(((maxW - widthSum - gapTotal).coerceAtLeast(0) / (shown.size + 1).coerceAtLeast(1)),12.dp.roundToPx())
+        val step = space + extraGap
+        val groupWidth = widthSum + if (shown.size > 1) step * (shown.size - 1) else 0
+        val height = (shown.maxOfOrNull { it.height } ?: 0).coerceIn(constraints.minHeight,constraints.maxHeight)
+        layout(maxW,height) {
+            var x = ((maxW - groupWidth) / 2).coerceAtLeast(0)
+            for (cell in shown) {
+                cell.placeRelative(x,(height - cell.height).coerceAtLeast(0) / 2)
+                x += cell.width + step
             }
         }
     }

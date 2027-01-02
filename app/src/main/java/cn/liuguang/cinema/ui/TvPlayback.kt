@@ -86,11 +86,13 @@ import androidx.compose.foundation.selection.selectable
         val target = when {
             state.remotePreview && canSeek -> rail
             tool.isNotEmpty() -> state.tvTarget(tool)
+            state.focusedTvTool.isNotEmpty() -> state.tvTarget(state.focusedTvTool)
             else -> focus
         }
         // A dynamic action (for example source selection) may disappear while its
         // sheet is open. Never leave the remote on an unattached focus target.
-        if (!runCatching { target.requestFocus() }.getOrDefault(false)) focus.requestFocus()
+        withFrameNanos { }
+        if (!runCatching { target.requestFocus() }.getOrDefault(false)) runCatching { focus.requestFocus() }
     }
     LaunchedEffect(state.remotePreview,canSeek) {
         if (state.remotePreview && canSeek && state.controls && state.drawer == null) rail.requestFocus()
@@ -110,14 +112,25 @@ import androidx.compose.foundation.selection.selectable
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().testTag("tv-player"),
         verticalArrangement=Arrangement.spacedBy(if(compact) 0.dp else 5.dp)) {
         if (hasTime) TvTimelineRow(state, top, rail, focus, pearl)
-        Row(Modifier.fillMaxWidth().focusProperties { up=if(canSeek) rail else top; down=action },verticalAlignment=Alignment.CenterVertically,
+        val priorAnchor = state.tvTarget("prior")
+        val nextAnchor = state.tvTarget("next")
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(15.dp)) {
-            Box(Modifier.focusProperties {
+            PlayButton(state,focus,compact,Modifier.focusProperties {
                 left = caption
-                if (resizable) right = size else if (!prior && !next) right = action
-            }.onFocusChanged { state.playFocused = it.hasFocus }
-                .tvConfirm(state.preview == null && state.drawer == null && state.digits.isEmpty(),
-                    item, state::toggle) { state.quickOptions() }) { PlayButton(state,focus,compact) }
+                up = if (canSeek) rail else top
+                down = action
+                right = when {
+                    resizable -> size
+                    prior -> priorAnchor
+                    next -> nextAnchor
+                    else -> action
+                }
+            }.onFocusChanged {
+                state.playFocused = it.hasFocus
+                if (it.isFocused) state.focusedTvTool = ""
+            }.tvConfirm(state.preview == null && state.drawer == null && state.digits.isEmpty(),
+                item, state::toggle) { state.quickOptions() })
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                 val hint = state.remotePreview || state.railFocused || state.playFocused && resizable
                 if (!compact || !hint) Text(item.title,style=if(compact) typography.titleLarge else typography.headlineMedium,color=pearl,
@@ -177,14 +190,13 @@ import androidx.compose.foundation.selection.selectable
             }
         }
         Row(Modifier.fillMaxWidth().onPreviewKeyEvent {
-                // The full-width slider is geometrically closer than the play
-                // button to tools on the far right of a scrolled toolbar.
                 if (it.key != Key.DirectionUp) false
                 else {
-                    if (it.type == KeyEventType.KeyDown) focus.requestFocus()
+                    if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0)
+                        runCatching { (if (canSeek) rail else focus).requestFocus() }
                     true
                 }
-            }.focusProperties { up=focus }
+            }.focusProperties { up=if (canSeek) rail else focus }
             .horizontalScroll(rememberScrollState()).focusGroup(),
             horizontalArrangement=Arrangement.spacedBy(if(layout.width>1000.dp) 15.dp else 6.dp),
             verticalAlignment=Alignment.CenterVertically) {
@@ -214,7 +226,6 @@ import androidx.compose.foundation.selection.selectable
 private fun Modifier.tvAnchor(state: Overlay, target: String) =
     focusRequester(state.tvTarget(target)).onFocusChanged {
         if (it.isFocused) state.focusedTvTool = target
-        else if (state.focusedTvTool == target) state.focusedTvTool = ""
     }
 
 @Composable private fun TvAction(state:Overlay,label:String,icon:ImageVector,modifier:Modifier=Modifier,onClick:()->Unit) {

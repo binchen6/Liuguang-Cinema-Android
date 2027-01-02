@@ -17,6 +17,8 @@ import cn.liuguang.cinema.ui.UiTypeSpec
 import cn.liuguang.cinema.ui.liveBackAction
 import cn.liuguang.cinema.ui.liveFocusBucket
 import cn.liuguang.cinema.ui.liveStationOkPlays
+import cn.liuguang.cinema.ui.playerTopOverlayPlan
+import cn.liuguang.cinema.ui.transportVisibleCount
 import cn.liuguang.cinema.ui.phoneCategoryBarTopPx
 import cn.liuguang.cinema.ui.syncedTvEpisodeIndex
 import cn.liuguang.cinema.ui.tabletDockSpace
@@ -220,6 +222,40 @@ class LayoutSystemTokensTest {
         assertEquals("tool:Sources", recalled.itemKey)
         assertEquals("Sources", recalled.sectionKey)
         assertTrue(UiSpacing.Default.small >= 12.dp)
+    }
+
+    @Test fun landscapePlayerTopOverlaysNeverOverlapShareTopBarOrCutout() {
+        for (width in listOf(480f, 568f, 640f, 800f, 960f, 1280f)) {
+            for (compact in listOf(true, false)) {
+                for (controls in listOf(true, false)) {
+                    val shareVisible = controls
+                    val plan = playerTopOverlayPlan(width, compact, controls, shareVisible)
+                    // Status stack always starts below top control bar when controls are shown.
+                    assertTrue(plan.stackTopDp >= plan.topBarBottomDp)
+                    if (controls) assertTrue(plan.stackTopDp >= 60f) else assertEquals(10f, plan.stackTopDp)
+                    if (shareVisible) {
+                        // Column right edge = innerW - sideMargin; share left edge = innerW - (end + button).
+                        val shareLeftFromEnd = plan.shareEndDp + plan.shareButtonDp
+                        assertTrue(plan.sideMarginDp >= shareLeftFromEnd + 8f)
+                        assertTrue(plan.sideMarginDp * 2 < width)
+                    } else assertEquals(16f, plan.sideMarginDp)
+                }
+            }
+        }
+    }
+
+    @Test fun transportOverflowKeepsPriorityPrefixAndReservesMoreButton() {
+        // Widths in priority order: [选集100, 画质80, 倍速70, 字幕70, 弹幕60].
+        val widths = listOf(100, 80, 70, 70, 60)
+        // Narrow strip: must leave room for More button (50px) + gaps (4px) and never overflow.
+        val narrow = transportVisibleCount(widths, maxWidth = 170, gapPx = 4, moreWidth = 50)
+        assertTrue(narrow in 0 until widths.size)
+        val shownSum = widths.take(narrow).sum() + (narrow) * 4 + 50 // narrow items + n gaps + more gap
+        assertTrue(shownSum <= 170)
+        // Wide strip shows every item and no overflow needed.
+        assertEquals(widths.size, transportVisibleCount(widths, maxWidth = 600, gapPx = 4, moreWidth = 50))
+        assertEquals(0, transportVisibleCount(emptyList(), 400, 4, 50))
+        assertEquals(0, transportVisibleCount(widths, 0, 4, 50))
     }
 
     @Test fun focusMemoryConcurrentReadsWritesNeverExceedBoundOrCorrupt() {
