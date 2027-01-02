@@ -111,6 +111,37 @@ class RepoInitLifecycleTest {
         } }.exceptionOrNull()
         assertTrue(timeout is kotlinx.coroutines.TimeoutCancellationException)
         assertFalse(shouldRetainSession(false, timeout))
+
+        // Timeout crossing CatalogMemo single-flight + nested IO/coroutineScope/withTimeoutOrNull must still drop a hung session.
+        var caughtAcrossMemo: Throwable? = null
+        val settled = java.util.concurrent.CountDownLatch(1)
+        kotlinx.coroutines.runBlocking {
+            val memo = cn.liuguang.cinema.data.CatalogMemo()
+            val key = cn.liuguang.cinema.data.CatalogMemo.Key("s1", 1L, cn.liuguang.cinema.data.CatalogRequest("category", "hang"))
+            val result = kotlinx.coroutines.withTimeoutOrNull(40L) {
+                memo.read(key) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        kotlinx.coroutines.coroutineScope {
+                            try {
+                                kotlinx.coroutines.withTimeoutOrNull(68_000L) {
+                                    kotlinx.coroutines.delay(5_000L)
+                                    cn.liuguang.cinema.data.CatalogPage()
+                                } ?: error("inner timeout")
+                            } catch (t: Throwable) {
+                                caughtAcrossMemo = t
+                                throw t
+                            } finally {
+                                settled.countDown()
+                            }
+                        }
+                    }
+                }
+            }
+            assertNull(result)
+        }
+        assertTrue(settled.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertFalse("Hung query cancelled by caller timeout across CatalogMemo must discard session: $caughtAcrossMemo",
+            shouldRetainSession(false, caughtAcrossMemo))
     }
 
     @Test fun sessionPoolEvictionClosesDeadFirstThenExactTokenIdleAt24Cap() {

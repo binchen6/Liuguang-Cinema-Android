@@ -99,6 +99,7 @@ internal class CatalogMemo(private val now: () -> Long = { System.nanoTime()/1_0
             }).also { running[key] = it }
             next.also { it.users++ }
         }
+        var waiterFailure: Throwable? = null
         try {
             val (result,cost) = flight.work.await()
             currentCoroutineContext().ensureActive()
@@ -122,13 +123,19 @@ internal class CatalogMemo(private val now: () -> Long = { System.nanoTime()/1_0
                 }
             }
             return result
+        } catch (t: Throwable) {
+            waiterFailure = t
+            throw t
         } finally {
             val last = synchronized(this) {
                 val done = --flight.users == 0
                 if (done && running[key] === flight) running.remove(key)
                 done
             }
-            if (last) flight.work.cancel()
+            if (last) {
+                val cause = waiterFailure as? CancellationException
+                if (cause != null) flight.work.cancel(cause) else flight.work.cancel()
+            }
         }
     }
 }

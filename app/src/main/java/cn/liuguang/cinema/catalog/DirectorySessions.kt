@@ -27,7 +27,7 @@ internal class DirectorySessionCallTimeoutException : UserProblem("目录响应�
 internal fun shouldRetainSession(ephemeral: Boolean, failure: Throwable?, connectionAlive: Boolean = true): Boolean {
     if (ephemeral || !connectionAlive) return false
     if (failure == null) return true
-    if (failure is TimeoutCancellationException) return false
+    if (generateSequence(failure) { it.cause }.take(8).any { it is TimeoutCancellationException }) return false
     if (failure is DirectorySessionFatal || failure is android.os.RemoteException) return false
     if (failure is kotlinx.coroutines.CancellationException) return true
     return true

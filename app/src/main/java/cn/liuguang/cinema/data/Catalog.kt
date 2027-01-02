@@ -874,7 +874,7 @@ class Catalog(context: Context, private val store: Vault) {
             store.put(actionKey(site),null)
         }
         store.put("share." + site.hash, enabled)
-        invalidate(resetSessions = false, reason = "share_pref_changed")
+        invalidate(resetSessions = !enabled, reason = if (enabled) "share_pref_enabled" else "share_pref_revoked")
     }
     internal suspend fun publicBili(site: Site, request: Playback, page: BiliWebPage? = null): Playback {
         val previous = store.biliRevision.value
