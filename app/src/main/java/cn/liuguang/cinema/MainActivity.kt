@@ -44,6 +44,9 @@ class MainActivity : ComponentActivity() {
     private var freshLaunch = false
     var inPip by mutableStateOf(false)
         private set
+    // Protects API 26-30 enterPictureInPictureMode before onPictureInPictureModeChanged fires.
+    @Volatile var enteringPip: Boolean = false
+        private set
     var multiWindow by mutableStateOf(false)
         private set
     val canRotate: Boolean get() = !multiWindow && !isInMultiWindowMode && !inPip && resources.configuration.smallestScreenWidthDp < 600
@@ -171,6 +174,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         touching = false
+        enteringPip = false
         super.onResume()
         if (online) resumeCinema()
     }
@@ -295,11 +299,19 @@ class MainActivity : ComponentActivity() {
             runCatching { pipParameters(false)?.let { setPictureInPictureParams(it) } }
     }
     fun pip(userInitiated: Boolean = true) {
-        if (!online || inPip || isFinishing) return
-        val entered=runCatching {
-            val params = pipParameters(true) ?: return@runCatching false
-            enterPictureInPictureMode(params)
-        }.getOrDefault(false)
+        if (!online || inPip || isFinishing || enteringPip) return
+        val params = pipParameters(true)
+        if (params == null) {
+            if (userInitiated) {
+                if (model.minimizeVideo()) model.alert("系统画中画不可用，已切到应用内小窗")
+                else model.alert("此设备未提供或未允许系统画中画，可在播放设置开启应用内小窗")
+            }
+            return
+        }
+        // Set guard before entering; API 26-30 may deliver onStop before onPictureInPictureModeChanged.
+        enteringPip = true
+        val entered=runCatching { enterPictureInPictureMode(params) }.getOrDefault(false)
+        if (!entered) enteringPip = false
         if (!entered && userInitiated) {
             if (model.minimizeVideo()) model.alert("系统画中画不可用，已切到应用内小窗")
             else model.alert("此设备未提供或未允许系统画中画，可在播放设置开启应用内小窗")
@@ -316,13 +328,19 @@ class MainActivity : ComponentActivity() {
     }
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        enteringPip = false
         inPip = isInPictureInPictureMode
+        cn.liuguang.cinema.player.DanmakuSyncPolicy.debugLog("pip_changed inPip=$inPip")
         if (!inPip) { lastPipRatio = 0; refreshPip() }
     }
     override fun onStop() {
         if (online) PlaybackService.instance.value?.let {
             it.persist()
-            if (!isChangingConfigurations && !inPip && it.current?.audio != true && model.store.string("backgroundMode") != "audio") it.player.pause()
+            val pause = cn.liuguang.cinema.player.DanmakuSyncPolicy.shouldPauseOnStop(
+                isChangingConfigurations, inPip, enteringPip, it.current?.audio == true, model.store.string("backgroundMode"))
+            if (enteringPip && !inPip)
+                cn.liuguang.cinema.player.DanmakuSyncPolicy.debugLog("reason=on_stop_pip_guard keptPlaying=true")
+            if (pause) it.player.pause()
         }
         super.onStop()
     }

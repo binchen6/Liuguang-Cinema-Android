@@ -163,32 +163,60 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable internal fun FollowComments(state: Overlay, item: Playback) {
     val window = state.window ?: return
     if (!state.showComments || state.activity.inPip || !state.model.showing(cn.liuguang.cinema.Screen.Player)) return
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(window,item.historyKey) {
         fun current() = state.window === window && item.historyKey == state.engine.current?.historyKey
         val player = state.player
-        // Read the live player clock on seek/events and a lightweight non-UI ticker rather than
-        // the 160ms/800ms controls poller; slot distinctUntilChanged still coalesces to segment slots.
+        data class Tick(val stamp: Long, val forceSeq: Long, val reason: String)
+        val forceSeq = java.util.concurrent.atomic.AtomicLong(0L)
+        // Real player clock on seek/lifecycle events and a non-UI ticker; slot distinct coalesces
+        // routine ticks while resume/seek/PiP jumps force an immediate window alignment.
         kotlinx.coroutines.flow.callbackFlow {
+            var lastPos = player.currentPosition.coerceAtLeast(0L)
+            fun push(pos: Long, reason: String, force: Boolean) {
+                val at = pos.coerceAtLeast(0L)
+                lastPos = at
+                trySend(Tick(state.commentStyle.stamp(at).coerceAtLeast(0L), if (force) forceSeq.incrementAndGet() else forceSeq.get(), reason))
+            }
             val listener = object : androidx.media3.common.Player.Listener {
+                override fun onPositionDiscontinuity(old: androidx.media3.common.Player.PositionInfo,
+                                                     new: androidx.media3.common.Player.PositionInfo, reason: Int) {
+                    push(player.currentPosition, if (DanmakuSyncPolicy.isSeekDiscontinuity(reason)) "seek" else "source_switch", true)
+                }
                 override fun onEvents(p: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
-                    trySend(state.commentStyle.stamp(p.currentPosition).coerceAtLeast(0L))
+                    push(p.currentPosition, "tick", false)
                 }
             }
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) push(player.currentPosition, "resume", true)
+            }
             player.addListener(listener)
-            trySend(state.commentStyle.stamp(player.currentPosition).coerceAtLeast(0L))
+            lifecycleOwner.lifecycle.addObserver(observer)
+            push(player.currentPosition, "resume", true)
             val ticker = launch {
                 while (isActive) {
                     delay(if (player.isPlaying) 300L else 900L)
-                    trySend(state.commentStyle.stamp(player.currentPosition).coerceAtLeast(0L))
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val jumped = player.isPlaying && DanmakuSyncPolicy.isTimelineJump(lastPos, pos, 2_000L)
+                    push(pos, "seek", jumped)
                 }
             }
             awaitClose {
                 ticker.cancel()
+                lifecycleOwner.lifecycle.removeObserver(observer)
                 player.removeListener(listener)
             }
-        }.distinctUntilChanged { a, b -> window.slot(a) == window.slot(b) }
-            .collectLatest { stamp ->
+        }.distinctUntilChanged { a, b ->
+            !DanmakuSyncPolicy.shouldReloadWindowImmediately(
+                window.slot(a.stamp) != window.slot(b.stamp), a.forceSeq != b.forceSeq, false)
+        }
+            .collectLatest { tick ->
                 if (!current()) return@collectLatest
+                val stamp = tick.stamp
+                if (tick.reason != "tick" && cn.liuguang.cinema.BuildConfig.DEBUG) {
+                    DanmakuSyncPolicy.debugLog(
+                        "reason=${tick.reason} posMs=${player.currentPosition} windowSlot=${window.slot(stamp)} immediateWindowReload=true")
+                }
                 val source = window.match.source.label
                 try {
                     val liveDuration = player.duration.takeIf { it > 0L } ?: state.duration

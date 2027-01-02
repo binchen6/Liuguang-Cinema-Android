@@ -629,7 +629,12 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
         seeking = false;
         if (source != null) source.cancel();
         if (old != null) {
+            // Mute and detach synchronously before deferred native release so a rapid source
+            // switch never overlaps two live audio streams, and reset target so the next core
+            // re-binds the same Surface rather than treating it as already attached.
+            old.setVolume(0f, 0f);
             old.setSurface(null);
+            target = null;
             RELEASES.execute(() -> {
                 try { old.release(); }
                 finally { if (source != null) try { source.close(); } catch (java.io.IOException ignored) {} }

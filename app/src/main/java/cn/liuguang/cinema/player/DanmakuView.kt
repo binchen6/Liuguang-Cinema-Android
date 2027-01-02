@@ -33,11 +33,43 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
     private var building: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val density = resources.displayMetrics.density
+    private var lastDrawnStamp = Long.MIN_VALUE
     private val events = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             invalidate()
             scheduleNextFrame()
         }
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (DanmakuSyncPolicy.isSeekDiscontinuity(reason)) resync("seek") else resync("source_switch")
+        }
+    }
+
+    /** Re-anchor rendering to the player's live clock immediately (resume / PiP exit / focus / seek).
+     * Positions are pure functions of media time, so drawing jumps straight to the active set without
+     * replaying background-stalled comments. */
+    fun resync(reason: String) {
+        val playback = player
+        if (playback != null) {
+            val livePos = playback.currentPosition.coerceAtLeast(0L)
+            val stamp = style.stamp(livePos)
+            val jumped = DanmakuSyncPolicy.isTimelineJump(lastDrawnStamp, stamp)
+            lastDrawnStamp = stamp
+            if (cn.liuguang.cinema.BuildConfig.DEBUG) {
+                val visibleCount = plan?.let { p ->
+                    val bucket = p.activeRows(stamp)
+                    var count = 0
+                    for (i in bucket.indices) {
+                        val line = p.rows[bucket[i]]
+                        if (DanmakuSyncPolicy.isLineVisibleAt(line.cue.start, line.end, p.maxDuration, stamp)) count++
+                    }
+                    count
+                } ?: 0
+                DanmakuSyncPolicy.debugLog(
+                    "reason=$reason posMs=$livePos stampMs=$stamp jumped=$jumped alignedVisible=$visibleCount attached=$isAttachedToWindow")
+            }
+        }
+        invalidate()
+        scheduleNextFrame()
     }
 
     init { importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO }
@@ -238,6 +270,10 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
         val mapped=plan ?: return
         if (mapped.rows.isEmpty()) return
         val now=style.stamp(playback.currentPosition)
+        if (playback.isPlaying && DanmakuSyncPolicy.isTimelineJump(lastDrawnStamp, now)) {
+            DanmakuSyncPolicy.debugLog("reason=seek posMs=${playback.currentPosition} prevStampMs=$lastDrawnStamp stampMs=$now")
+        }
+        lastDrawnStamp = now
         val w = width
         val useOutline = style.outline
         val baseline=(mapped.lineHeight-fillPaint.descent()-fillPaint.ascent())*.5f

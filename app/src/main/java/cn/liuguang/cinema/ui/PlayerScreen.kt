@@ -748,7 +748,7 @@ internal enum class Drawer(val title: String) {
                 }) }
                 if (!pip && engine.failure.isEmpty() && state.showComments && state.comments.isNotEmpty()) {
                     val reportDanmakuError = remember(model) { { msg: String -> model.alert(msg) } }
-                    PlayerDanmakuLayer(player,state.comments,fonts.face("danmaku"),dmStyle,model.textScale,dmFilter,reportDanmakuError)
+                    PlayerDanmakuLayer(player,state.comments,fonts.face("danmaku"),dmStyle,model.textScale,dmFilter,reportDanmakuError,inPip = pip,sourceKey = item.historyKey + "|" + item.episode.url)
                 }
                 if (state.showText) SubtitleLayer(state,subtitleLook,pip,compact,liveText,connected)
                 // A tiny seek or rendition switch shouldn't flash an indeterminate
@@ -893,13 +893,53 @@ private fun PlayerDanmakuLayer(
     style: cn.liuguang.cinema.player.DanmakuStyle,
     textScale: Float,
     filter: cn.liuguang.cinema.player.CommentRules,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    inPip: Boolean = false,
+    sourceKey: String = ""
 ) {
     val report by rememberUpdatedState(onError)
+    val currentInPip by rememberUpdatedState(inPip)
+    val viewHolder = remember { arrayOfNulls<cn.liuguang.cinema.player.DanmakuView>(1) }
+    val previousPlayer = remember { arrayOfNulls<androidx.media3.common.Player>(1) }
+    val previousSourceKey = remember { arrayOfNulls<String>(1) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val previousPip = remember { booleanArrayOf(inPip) }
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val previousFocus = remember { booleanArrayOf(windowFocused) }
+
+    LaunchedEffect(inPip) {
+        if (previousPip[0] && !inPip) viewHolder[0]?.resync("pip_exit")
+        previousPip[0] = inPip
+    }
+    LaunchedEffect(windowFocused) {
+        if (!previousFocus[0] && windowFocused) viewHolder[0]?.resync("focus_regain")
+        previousFocus[0] = windowFocused
+    }
+    LaunchedEffect(player, sourceKey) {
+        val changed = (previousPlayer[0] != null && previousPlayer[0] !== player) ||
+            (previousSourceKey[0] != null && previousSourceKey[0] != sourceKey)
+        previousPlayer[0] = player
+        previousSourceKey[0] = sourceKey
+        if (changed) viewHolder[0]?.resync("source_switch")
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME)
+                viewHolder[0]?.resync(if (currentInPip) "pip_exit" else "resume")
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     AndroidView(
-        factory = { ctx -> cn.liuguang.cinema.player.DanmakuView(ctx) { message -> report(message) } },
+        factory = { ctx ->
+            cn.liuguang.cinema.player.DanmakuView(ctx) { message -> report(message) }.also { viewHolder[0] = it }
+        },
         modifier = Modifier.fillMaxSize(),
-        onRelease = { it.release() },
+        onRelease = {
+            if (viewHolder[0] === it) viewHolder[0] = null
+            it.release()
+        },
         update = { view -> view.configure(player, comments, font, style, textScale, filter) }
     )
 }

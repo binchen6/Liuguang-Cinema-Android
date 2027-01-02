@@ -1346,6 +1346,10 @@ class PlaybackService : MediaSessionService() {
         val previous = player
         val level = previous.volume
         previous.removeListener(listener)
+        // Mute, detach surface and stop synchronously before the new instance is attached so
+        // fast source/episode switches never overlap two decoders' audio tracks.
+        previous.volume = 0f
+        previous.clearVideoSurface()
         previous.stop()
         options = effective
         plan = nextPlan
@@ -2584,6 +2588,9 @@ class PlaybackService : MediaSessionService() {
         instance.compareAndSet(this, null)
         scope.cancel()
         player.removeListener(listener)
+        player.volume = 0f
+        player.clearVideoSurface()
+        player.stop()
         session.release()
         player.release()
         super.onDestroy()
