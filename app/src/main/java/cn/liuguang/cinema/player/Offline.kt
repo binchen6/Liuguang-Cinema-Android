@@ -470,14 +470,16 @@ class TransferService : DownloadService(306, DEFAULT_FOREGROUND_NOTIFICATION_UPD
         // DownloadService.onCreate attaches and resumes the download manager.
         // Reject stale notification intents before that lifecycle is started.
         if (!LegalAccess.allowed(this)) { stopSelf(); return }
+        NotificationChannels.ensure(this)
         super.onCreate()
         started = true
         NotificationChannels.ensure(this)
         FocusIslandNotifier.cancelDownloadIsland(this)
+        FocusIslandNotifier.resetDownloadFloat()
     }
     override fun onStartCommand(intent: android.content.Intent?, flags: Int, startId: Int): Int {
         if (!started) {
-            if (android.os.Build.VERSION.SDK_INT >= 26 && intent != null) {
+            if (intent != null) {
                 runCatching {
                     NotificationChannels.ensure(this)
                     val notice = Notification.Builder(this, NotificationChannels.DOWNLOADS)
@@ -509,12 +511,18 @@ class TransferService : DownloadService(306, DEFAULT_FOREGROUND_NOTIFICATION_UPD
     }
     override fun getScheduler(): Scheduler? = null
     override fun getForegroundNotification(downloads: List<Download>, notMetRequirements: Int): Notification {
+        NotificationChannels.ensure(this)
         val base = notices.buildProgressNotification(this, R.drawable.notify_download, null,
             "流光影院 · 离线下载", downloads, notMetRequirements)
         val jobs = downloads.filter {
             it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED || it.state == Download.STATE_STOPPED
         }
-        if (jobs.isEmpty()) return base
+        if (jobs.isEmpty()) {
+            FocusIslandNotifier.resetDownloadFloat()
+            return base
+        }
+        val store = CinemaData.vault
+        val live = !store.flag("private") && FocusIslandNotifier.isEnabled(store)
         val paused = jobs.all { it.state == Download.STATE_STOPPED }
         val waiting = !paused && jobs.none { it.state == Download.STATE_DOWNLOADING }
         val only = jobs.singleOrNull()
@@ -525,7 +533,7 @@ class TransferService : DownloadService(306, DEFAULT_FOREGROUND_NOTIFICATION_UPD
         val done = if (known) jobs.sumOf { it.bytesDownloaded.coerceIn(0L,it.contentLength) } else percent ?: -1L
         // A full byte count can precede finalization. Media3 still owns the
         // transfer until it supplies a terminal state.
-        var payload = FocusIslandNotifier.downloadPayload(title,done,total,paused)
+        var payload = FocusIslandNotifier.downloadPayload(title,done,total,paused,liveIsland=live)
         if (!paused && total > 0 && done >= total)
             payload = payload.copy(state="正在完成",content="正在整理离线文件",smallText="正在完成")
         if (waiting) {
@@ -537,9 +545,12 @@ class TransferService : DownloadService(306, DEFAULT_FOREGROUND_NOTIFICATION_UPD
             }
             payload = payload.copy(state=label,content=label,smallText=label,indeterminate=false)
         }
-        return FocusIslandNotifier.downloadNotification(this,CinemaData.vault,base,payload,paused)
+        val float = FocusIslandNotifier.consumeDownloadFloat(active = !paused && payload.state != "已完成")
+        payload = payload.copy(floatOnUpdate = float)
+        return FocusIslandNotifier.downloadNotification(this,store,base,payload,paused)
     }
     override fun onDestroy() {
+        FocusIslandNotifier.resetDownloadFloat()
         if (!started) return
         FocusIslandNotifier.cancelDownloadIsland(this)
         super.onDestroy()

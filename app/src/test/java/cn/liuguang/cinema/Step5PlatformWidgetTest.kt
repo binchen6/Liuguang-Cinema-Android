@@ -154,6 +154,39 @@ class Step5PlatformWidgetTest {
             .getJSONObject("shareData").getString("shareContent"))
     }
 
+    @Test fun offlineDownloadIslandChannelPromotionAndSessionFloatAreConsistent() {
+        val live = FocusIslandNotifier.downloadPayload("测试影片", 42, 100, liveIsland = true)
+        assertEquals(NotificationChannels.LIVE_ISLAND, live.channel)
+        assertTrue(FocusIslandNotifier.requestPromotion(live))
+        assertEquals("下载 42%", live.smallText)
+        val json = JSONObject(FocusIslandNotifier.buildParamJson(live))
+        assertEquals(NotificationChannels.LIVE_ISLAND, json.getJSONObject("param_v2").getJSONObject("baseInfo").getString("channelId"))
+
+        val fallback = FocusIslandNotifier.downloadPayload("测试影片", 42, 100, liveIsland = false)
+        assertEquals(NotificationChannels.DOWNLOADS, fallback.channel)
+        assertEquals(NotificationChannels.LIVE_ISLAND,
+            FocusIslandNotifier.resolveDownloadChannel(liveIsland = true, privateMode = false, islandEnabled = true))
+        assertEquals(NotificationChannels.DOWNLOADS,
+            FocusIslandNotifier.resolveDownloadChannel(liveIsland = true, privateMode = true, islandEnabled = true))
+        assertEquals(NotificationChannels.DOWNLOADS,
+            FocusIslandNotifier.resolveDownloadChannel(liveIsland = true, privateMode = false, islandEnabled = false))
+        assertEquals(NotificationChannels.DOWNLOADS,
+            FocusIslandNotifier.resolveDownloadChannel(liveIsland = false, privateMode = false, islandEnabled = true))
+
+        FocusIslandNotifier.resetDownloadFloat()
+        try {
+            assertTrue(FocusIslandNotifier.consumeDownloadFloat(active = true))
+            assertFalse(FocusIslandNotifier.consumeDownloadFloat(active = true))
+            assertFalse(FocusIslandNotifier.consumeDownloadFloat(active = false))
+            assertFalse("pause/resume within one session must not re-float",
+                FocusIslandNotifier.consumeDownloadFloat(active = true))
+            FocusIslandNotifier.resetDownloadFloat()
+            assertTrue(FocusIslandNotifier.consumeDownloadFloat(active = true))
+        } finally {
+            FocusIslandNotifier.resetDownloadFloat()
+        }
+    }
+
     @Test fun nativeMediaNotificationAndBrandResourceRemainTheSinglePlaybackSurface() {
         val playback = source("src/main/java/cn/liuguang/cinema/player/PlaybackService.kt",
             "app/src/main/java/cn/liuguang/cinema/player/PlaybackService.kt",
@@ -173,7 +206,7 @@ class Step5PlatformWidgetTest {
         val focus = source("src/main/java/cn/liuguang/cinema/platform/FocusIslandNotifier.kt",
             "app/src/main/java/cn/liuguang/cinema/platform/FocusIslandNotifier.kt",
             "../app/src/main/java/cn/liuguang/cinema/platform/FocusIslandNotifier.kt")
-        assertTrue(focus.contains("context.getDrawable(R.drawable.notification)"))
+        assertTrue(focus.contains("ContextCompat.getDrawable(context, R.drawable.notification)"))
         assertFalse(focus.contains("setColorized(true)"))
         assertFalse(focus.contains("setCustomContentView("))
     }

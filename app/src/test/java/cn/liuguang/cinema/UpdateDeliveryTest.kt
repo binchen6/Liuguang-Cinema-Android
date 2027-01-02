@@ -1,6 +1,8 @@
 package cn.liuguang.cinema
 
 import cn.liuguang.cinema.data.*
+import cn.liuguang.cinema.platform.FocusIslandNotifier
+import cn.liuguang.cinema.platform.NotificationChannels
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
@@ -191,5 +193,91 @@ class UpdateDeliveryTest {
         val deny=UpdateTransfer(temp.root,client { it.serve() }) { _,_ -> throw UserProblem("签名不符") }
         assertThrows(UserProblem::class.java) { runBlocking { deny.download(offer,true,1) {} } }
         assertTrue(temp.root.resolve("release-apk").listFiles().orEmpty().isEmpty())
+    }
+    @Test fun updateDownloadPayloadCoversStagesChannelsAndPromotion() {
+        val downloading = FocusIslandNotifier.updateDownloadPayload(
+            "v3.4.0", UpdateStage.Download, progress = 42, route = "国内加速 A",
+            bytesPerSecond = 2_516_582L, liveIsland = true)
+        assertEquals(NotificationChannels.LIVE_ISLAND, downloading.channel)
+        assertEquals("更新 v3.4.0", downloading.title)
+        assertEquals("正在下载", downloading.state)
+        assertEquals("更新 42%", downloading.smallText)
+        assertTrue(downloading.smallText.length <= 11)
+        assertTrue(downloading.content.contains("42%"))
+        assertTrue(downloading.content.contains("国内加速 A"))
+        assertTrue(downloading.content.contains("MB/s"))
+        assertTrue(FocusIslandNotifier.requestPromotion(downloading))
+
+        val verifying = FocusIslandNotifier.updateDownloadPayload(
+            "v3.4.0", UpdateStage.Verify, progress = -1, liveIsland = true)
+        assertEquals("核对安装包", verifying.smallText)
+        assertEquals("核对安装包", verifying.state)
+        assertTrue(verifying.indeterminate)
+        assertTrue(FocusIslandNotifier.requestPromotion(verifying))
+
+        val paused = FocusIslandNotifier.updateDownloadPayload(
+            "v3.4.0", UpdateStage.Paused, progress = 42, liveIsland = false)
+        assertEquals(NotificationChannels.DOWNLOADS, paused.channel)
+        assertEquals("已暂停", paused.state)
+        assertFalse(FocusIslandNotifier.requestPromotion(paused))
+
+        val ready = FocusIslandNotifier.updateDownloadPayload(
+            "v3.4.0", UpdateStage.Ready, liveIsland = true)
+        assertEquals("流光影院 v3.4.0 已就绪", ready.title)
+        assertEquals("安装包与签名已核对，点按前往安装", ready.content)
+        assertEquals(100, ready.progress)
+        assertEquals("已就绪", ready.state)
+        assertEquals(NotificationChannels.LIVE_ISLAND, ready.channel)
+        val readyFallback = FocusIslandNotifier.updateDownloadPayload(
+            "3.4.0", UpdateStage.Ready, liveIsland = false)
+        assertEquals(NotificationChannels.UPDATES, readyFallback.channel)
+
+        val failed = FocusIslandNotifier.updateDownloadPayload(
+            "v3.4.0", UpdateStage.Error, message = "网络超时，请重试", liveIsland = false)
+        assertEquals(NotificationChannels.UPDATES, failed.channel)
+        assertEquals("更新失败", failed.state)
+        assertTrue(failed.content.contains("网络超时"))
+    }
+
+    @Test fun updateDownloadNoticeSanitizesUrlsSecretsAndPathsWithinBudget() {
+        val payload = FocusIslandNotifier.updateDownloadPayload(
+            "v3.4.0 https://evil.example.com/a.apk",
+            UpdateStage.Download,
+            progress = 87,
+            route = "线路 https://mirror.example.com/private.apk?token=supersecret Cookie: SESSDATA=abc",
+            bytesPerSecond = 512L * 1024L,
+            message = "下载失败 https://cdn.example.com/x.apk?token=xyz /data/user/0/cn.liuguang.cinema/cache/a.apk",
+            liveIsland = true
+        )
+        assertFalse(payload.title.contains("http"))
+        assertFalse(payload.content.contains("http"))
+        assertFalse(payload.content.contains("token"))
+        assertFalse(payload.content.contains("SESSDATA"))
+        assertFalse(payload.content.contains("/data/"))
+        assertFalse(payload.content.contains("/storage/"))
+
+        val huge = FocusIslandNotifier.updateDownloadPayload(
+            "v".repeat(500) + "\"".repeat(200),
+            UpdateStage.Error,
+            message = ("错误 https://mirror.example.com/pkg.apk \"\\ \uD840\uDC00 ").repeat(500),
+            route = "https://mirror.example.com",
+            liveIsland = true
+        )
+        val json = FocusIslandNotifier.buildParamJson(huge)
+        assertTrue(json.toByteArray(Charsets.UTF_8).size <= 3072)
+        assertFalse(json.contains("mirror.example.com"))
+        assertTrue(JSONObject(json).getJSONObject("param_v2").has("param_island"))
+    }
+
+    @Test fun updateDownloadNotificationThrottleHonorsIntervalDeltaAndStageSwitch() {
+        val t0 = 10_000L
+        assertTrue(FocusIslandNotifier.shouldPostUpdateNotice(0L, -1, "", t0, 0, "Download"))
+        assertFalse(FocusIslandNotifier.shouldPostUpdateNotice(t0, 40, "Download", t0 + 120, 41, "Download"))
+        assertTrue(FocusIslandNotifier.shouldPostUpdateNotice(t0, 40, "Download", t0 + 120, 42, "Download"))
+        assertFalse(FocusIslandNotifier.shouldPostUpdateNotice(t0, 40, "Download", t0 + 440, 40, "Download"))
+        assertTrue(FocusIslandNotifier.shouldPostUpdateNotice(t0, 40, "Download", t0 + 450, 40, "Download"))
+        assertTrue(FocusIslandNotifier.shouldPostUpdateNotice(t0, 40, "Download", t0 + 60, 40, "Verify"))
+        assertTrue("clock rollback must not stall notice",
+            FocusIslandNotifier.shouldPostUpdateNotice(t0, 40, "Download", t0 - 500, 80, "Download"))
     }
 }

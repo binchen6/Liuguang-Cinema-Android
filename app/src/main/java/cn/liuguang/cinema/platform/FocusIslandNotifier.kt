@@ -13,10 +13,13 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import cn.liuguang.cinema.MainActivity
 import cn.liuguang.cinema.R
 import cn.liuguang.cinema.data.Playback
 import cn.liuguang.cinema.data.LoginSite
+import cn.liuguang.cinema.data.UpdateStage
+import cn.liuguang.cinema.data.UpdateDownloadActionReceiver
 import cn.liuguang.cinema.data.Vault
 import cn.liuguang.cinema.player.PlaybackService
 import kotlinx.coroutines.CancellationException
@@ -73,7 +76,7 @@ object NotificationChannels {
                     description = "应用与组件更新提示"
                 },
                 NotificationChannel(LIVE_ISLAND, "超级岛与实时状态", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "电脑联动与通知演示的静默进度"
+                    description = "下载、更新、电脑联动与实时状态的静默进度"
                     setShowBadge(false)
                     setSound(null, null)
                     enableVibration(false)
@@ -121,6 +124,7 @@ object FocusIslandNotifier {
     const val DOWNLOAD_ISLAND_ID = 41767
     const val PREVIEW_ISLAND_ID = 41768
     const val AUTH_ISLAND_ID = 41769
+    const val UPDATE_DOWNLOAD_ISLAND_ID = 41770
     private const val DEFAULT_PACKAGE = "cn.liuguang.cinema"
 
     @Volatile private var previewJob: Job? = null
@@ -134,7 +138,7 @@ object FocusIslandNotifier {
     }
 
     fun tone(payload: FocusPayload): Tone = when {
-        payload.id == "auth_done" || payload.state in setOf("已完成", "演示结束") -> Tone.COMPLETE
+        payload.id == "auth_done" || payload.state in setOf("已完成", "演示结束", "已就绪") -> Tone.COMPLETE
         payload.id == "auth_waiting" && !payload.state.contains("重试") -> Tone.CONNECTION
         payload.id == "auth_result" && payload.state in setOf(SiteResult.NEXT_SCAN.label,SiteResult.CHECK.label) -> Tone.CONNECTION
         payload.state.contains("暂停") || payload.state in setOf("未连接", "需要授权", "配对未完成") -> Tone.NEUTRAL
@@ -149,6 +153,8 @@ object FocusIslandNotifier {
         payload.id == "site_link" -> R.drawable.notify_link
         payload.id == "downloads" && payload.state.contains("暂停") -> R.drawable.notify_pause
         payload.id == "downloads" -> R.drawable.notify_download
+        payload.id == "update_download" && payload.state.contains("暂停") -> R.drawable.notify_pause
+        payload.id == "update_download" -> R.drawable.notify_download
         payload.id == "auth_waiting" && payload.state in setOf(
             AuthorizationPhase.WAITING.label,AuthorizationPhase.REPEAT.label) -> R.drawable.notify_scan
         payload.id == "auth_waiting" && payload.state in setOf(
@@ -205,7 +211,7 @@ object FocusIslandNotifier {
         val compactTitle = if (id.startsWith("auth_") && state.isNotBlank()) state else title
         val authDone = id == "auth_done"
         val done = !authDone && (payload.channel == NotificationChannels.AUTH ||
-            state in setOf("已完成","演示结束"))
+            state in setOf("已完成","演示结束","已就绪"))
         fun build(titleLimit: Int, contentLimit: Int, shareLimit: Int): JSONObject {
             val base = JSONObject()
                 .put("type",2)
@@ -357,7 +363,8 @@ object FocusIslandNotifier {
             val canvas = Canvas(bitmap)
             val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
             canvas.drawCircle(48f,48f,46f,ink)
-            val drawable = (context.getDrawable(resource) ?: context.getDrawable(R.drawable.notification))
+            val drawable = (ContextCompat.getDrawable(context, resource)
+                ?: ContextCompat.getDrawable(context, R.drawable.notification))
                 ?.mutate() ?: return@runCatching null
             drawable.setTint(0xff101724.toInt())
             drawable.setBounds(16,16,80,80)
@@ -434,26 +441,30 @@ object FocusIslandNotifier {
                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags)
             val toggleIntent = Intent(context, cn.liuguang.cinema.player.TransferService::class.java)
                 .setAction(if (paused) "island_resume" else "island_pause")
-            val toggle = if (paused && Build.VERSION.SDK_INT >= 26)
-                PendingIntent.getForegroundService(context, 67, toggleIntent, flags)
-            else PendingIntent.getService(context, 67, toggleIntent, flags)
+            val toggle = PendingIntent.getForegroundService(context, 67, toggleIntent, flags)
             val privateMode = store?.flag("private") != false
+            val live = !privateMode && isEnabled(store)
+            val channelId = resolveDownloadChannel(liveIsland = live, privateMode = privateMode, islandEnabled = isEnabled(store))
+            val effective = if (live) payload.copy(channel = NotificationChannels.LIVE_ISLAND)
+                else payload.copy(channel = NotificationChannels.DOWNLOADS)
+            NotificationChannels.ensure(context)
             val builder = Notification.Builder.recoverBuilder(context,base)
-                .setSmallIcon(icon(payload))
-                .setColor(tone(payload).argb)
-                .setContentTitle(if (privateMode) "离线下载" else payload.title)
-                .setContentText(payload.content)
+                .setChannelId(channelId)
+                .setSmallIcon(icon(effective))
+                .setColor(tone(effective).argb)
+                .setContentTitle(if (privateMode) "离线下载" else effective.title)
+                .setContentText(effective.content)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setShowWhen(false).setLocalOnly(true)
                 .setContentIntent(open)
-                .setOngoing(!paused && payload.state != "已完成")
+                .setOngoing(!paused && effective.state != "已完成")
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_PROGRESS)
-            if (payload.state != "已完成")
+            if (effective.state != "已完成")
                 builder.addAction(Notification.Action.Builder(Icon.createWithResource(context,
                     if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause),
                     if (paused) "继续下载" else "暂停下载", toggle).build())
-            if (!privateMode && isEnabled(store)) apply(context,builder,payload,useProgressStyle=true)
+            if (live) apply(context,builder,effective.copy(channel = NotificationChannels.LIVE_ISLAND),useProgressStyle=true)
             builder.build()
         }.getOrDefault(base)
 
@@ -752,7 +763,7 @@ object FocusIslandNotifier {
         )
     }
 
-    fun downloadPayload(title: String, done: Long, total: Long, paused: Boolean = false): FocusPayload {
+    fun downloadPayload(title: String, done: Long, total: Long, paused: Boolean = false, liveIsland: Boolean = true): FocusPayload {
         val safe = CinemaShare.sanitizeText(title, 100).ifBlank { "离线下载" }
         val state = if (paused) "已暂停" else if (total > 0 && done >= total) "已完成" else "正在下载"
         val pct = if (total > 0) ((done.coerceIn(0L, total).toDouble() / total) * 100.0).toInt().coerceIn(0, 100) else -1
@@ -764,7 +775,7 @@ object FocusIslandNotifier {
         }
         return FocusPayload(
             id = "downloads",
-            channel = NotificationChannels.DOWNLOADS,
+            channel = resolveDownloadChannel(liveIsland = liveIsland),
             title = safe,
             content = if (pct >= 0) "$state · $pct%" else state,
             state = state,
@@ -777,5 +788,195 @@ object FocusIslandNotifier {
             indeterminate = pct < 0 && !paused,
             activeTask = !paused && state != "已完成"
         )
+    }
+
+    internal fun resolveDownloadChannel(liveIsland: Boolean, privateMode: Boolean = false, islandEnabled: Boolean = true): String =
+        if (liveIsland && !privateMode && islandEnabled) NotificationChannels.LIVE_ISLAND else NotificationChannels.DOWNLOADS
+
+    private var downloadFloatUsed = false
+
+    @Synchronized
+    fun consumeDownloadFloat(active: Boolean): Boolean {
+        if (!active) return false
+        if (downloadFloatUsed) return false
+        downloadFloatUsed = true
+        return true
+    }
+
+    @Synchronized
+    fun resetDownloadFloat() {
+        downloadFloatUsed = false
+    }
+
+    /** Strips URLs and absolute paths before running credential/token sanitization. */
+    internal fun cleanUpdateNoticeText(raw: String, limit: Int): String {
+        val noUrl = raw
+            .replace(Regex("(?i)(?:https?|ftp)://[^\\s<>\"']+"), " ")
+            .replace(Regex("(?i)file://[^\\s<>\"']+"), " ")
+            .replace(Regex("(?i)(?:/[a-z0-9._\\-]+){2,}/?"), " ")
+        return CinemaShare.sanitizeText(noUrl, limit)
+    }
+
+    internal fun shouldPostUpdateNotice(
+        lastPostedAtMs: Long,
+        lastPercent: Int,
+        lastStage: String,
+        nowMs: Long,
+        percent: Int,
+        stage: String,
+        minIntervalMs: Long = 450L,
+        minPercentDelta: Int = 2
+    ): Boolean {
+        if (lastPostedAtMs <= 0L || stage != lastStage) return true
+        val elapsed = nowMs - lastPostedAtMs
+        if (elapsed < 0L || elapsed >= minIntervalMs) return true
+        if (percent >= 0 && lastPercent < 0) return true
+        return percent >= 0 && lastPercent >= 0 && kotlin.math.abs(percent - lastPercent) >= minPercentDelta
+    }
+
+    internal fun updateDownloadPayload(
+        versionName: String,
+        stage: UpdateStage,
+        progress: Int = -1,
+        route: String = "",
+        bytesPerSecond: Long = 0L,
+        message: String = "",
+        liveIsland: Boolean = true,
+        floatOnUpdate: Boolean = false
+    ): FocusPayload {
+        val cleanVersion = cleanUpdateNoticeText(versionName, 24).removePrefix("v").removePrefix("V")
+            .ifBlank { "最新版" }
+        val ver = "v$cleanVersion"
+        val pct = when {
+            stage == UpdateStage.Ready -> 100
+            progress in 0..100 -> progress
+            else -> -1
+        }
+        val state = when (stage) {
+            UpdateStage.Download -> "正在下载"
+            UpdateStage.Verify -> "核对安装包"
+            UpdateStage.Paused -> "已暂停"
+            UpdateStage.Ready -> "已就绪"
+            UpdateStage.Error -> "更新失败"
+            else -> "准备下载"
+        }
+        val routeSummary = cleanUpdateNoticeText(route, 32)
+        val speedSummary = if (bytesPerSecond > 0L && stage == UpdateStage.Download) {
+            val mb = bytesPerSecond / 1048576.0
+            val kb = bytesPerSecond / 1024.0
+            when {
+                mb >= 1.0 -> String.format(java.util.Locale.ROOT, "%.1f MB/s", mb)
+                else -> String.format(java.util.Locale.ROOT, "%.0f KB/s", kb)
+            }
+        } else null
+        val content = when (stage) {
+            UpdateStage.Download -> buildList {
+                add(if (pct >= 0) "$pct%" else state)
+                if (speedSummary != null) add(speedSummary)
+                if (routeSummary.isNotBlank()) add(routeSummary)
+            }.joinToString(" · ")
+            UpdateStage.Verify -> if (routeSummary.isNotBlank() && routeSummary != "核对安装包") "核对安装包 · $routeSummary"
+                else "正在核对安装包与签名"
+            UpdateStage.Paused -> buildList {
+                add(if (pct >= 0) "已下载 $pct%" else "下载已暂停")
+                add("点按继续下载")
+            }.joinToString(" · ")
+            UpdateStage.Ready -> "安装包与签名已核对，点按前往安装"
+            UpdateStage.Error -> cleanUpdateNoticeText(message, 90).ifBlank { "点按前往关于页查看详情并重试" }
+            else -> cleanUpdateNoticeText(message, 90).ifBlank { state }
+        }
+        val title = when (stage) {
+            UpdateStage.Ready -> "流光影院 $ver 已就绪"
+            UpdateStage.Error -> "流光影院 $ver 更新未完成"
+            else -> "更新 $ver"
+        }
+        val pill = when (stage) {
+            UpdateStage.Download -> if (pct >= 0) "更新 $pct%" else "更新中"
+            UpdateStage.Verify -> "核对安装包"
+            UpdateStage.Paused -> if (pct >= 0) "暂停 $pct%" else "更新暂停"
+            UpdateStage.Ready -> "安装包就绪"
+            UpdateStage.Error -> "更新未完成"
+            else -> "版本更新"
+        }
+        val active = stage == UpdateStage.Download || stage == UpdateStage.Verify
+        val channel = when {
+            liveIsland -> NotificationChannels.LIVE_ISLAND
+            stage == UpdateStage.Ready || stage == UpdateStage.Error -> NotificationChannels.UPDATES
+            else -> NotificationChannels.DOWNLOADS
+        }
+        return FocusPayload(
+            id = "update_download",
+            channel = channel,
+            title = title,
+            content = content,
+            state = state,
+            progress = pct,
+            progressMax = 100,
+            smallText = pill,
+            indeterminate = active && pct < 0,
+            activeTask = active,
+            floatOnUpdate = floatOnUpdate
+        )
+    }
+
+    fun showUpdateDownloadNotification(context: Context, store: Vault?, payload: FocusPayload) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching {
+            if (!SystemIntegration.notificationPermissionGranted(context) || !manager.areNotificationsEnabled()) return
+            NotificationChannels.ensure(context)
+            val privateMode = store?.flag("private") == true
+            val live = payload.channel == NotificationChannels.LIVE_ISLAND && !privateMode && isEnabled(store)
+            val ready = payload.state == "已就绪"
+            val failed = payload.state == "更新失败"
+            val paused = payload.state == "已暂停"
+            val downloading = payload.state == "正在下载"
+            val verifying = payload.state == "核对安装包"
+            val channelId = when {
+                live -> NotificationChannels.LIVE_ISLAND
+                ready || failed -> NotificationChannels.UPDATES
+                payload.channel == NotificationChannels.UPDATES -> NotificationChannels.UPDATES
+                else -> NotificationChannels.DOWNLOADS
+            }
+            val effective = payload.copy(channel = channelId)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val open = PendingIntent.getActivity(context, 70,
+                Intent(context, MainActivity::class.java).setAction("widget_open")
+                    .putExtra("widget_target", "about")
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags)
+            val builder = Notification.Builder(context, channelId)
+                .setChannelId(channelId)
+                .setSmallIcon(icon(effective))
+                .setColor(tone(effective).argb)
+                .setContentTitle(effective.title)
+                .setContentText(effective.content)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setShowWhen(false).setLocalOnly(true)
+                .setContentIntent(open)
+                .setOngoing(downloading || verifying || paused)
+                .setAutoCancel(ready || failed)
+                .setOnlyAlertOnce(!ready && !failed)
+                .setCategory(if (ready || failed) Notification.CATEGORY_STATUS else Notification.CATEGORY_PROGRESS)
+            if (downloading || verifying) {
+                val pausePending = PendingIntent.getBroadcast(context, 71,
+                    Intent(context, UpdateDownloadActionReceiver::class.java)
+                        .setAction(UpdateDownloadActionReceiver.ACTION_PAUSE), flags)
+                builder.addAction(Notification.Action.Builder(Icon.createWithResource(context,
+                    android.R.drawable.ic_media_pause), "暂停下载", pausePending).build())
+            } else if (paused) {
+                val resumePending = PendingIntent.getBroadcast(context, 72,
+                    Intent(context, UpdateDownloadActionReceiver::class.java)
+                        .setAction(UpdateDownloadActionReceiver.ACTION_RESUME), flags)
+                builder.addAction(Notification.Action.Builder(Icon.createWithResource(context,
+                    android.R.drawable.ic_media_play), "继续下载", resumePending).build())
+            }
+            if (live) apply(context, builder, effective.copy(channel = NotificationChannels.LIVE_ISLAND), useProgressStyle = true)
+            else if (payload.progress >= 0 || payload.indeterminate)
+                builder.setProgress(100, payload.progress.coerceAtLeast(0), payload.indeterminate)
+            manager.notify(UPDATE_DOWNLOAD_ISLAND_ID, builder.build())
+        }
+    }
+
+    fun cancelUpdateDownloadNotification(context: Context) {
+        runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(UPDATE_DOWNLOAD_ISLAND_ID) }
     }
 }

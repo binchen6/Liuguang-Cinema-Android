@@ -248,6 +248,7 @@ class MainActivity : ComponentActivity() {
                 "channels" -> model.go(Screen.Channel)
                 "link" -> model.go(Screen.Link)
                 "downloads" -> model.go(Screen.Downloads)
+                "about" -> model.go(Screen.About)
                 else -> model.go(Screen.Home)
             }
         }

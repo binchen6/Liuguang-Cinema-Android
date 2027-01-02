@@ -163,7 +163,7 @@ internal class ExtensionNoticeTracker(private val maxEntries: Int = 64) {
 
 class CinemaModel(app: Application) : AndroidViewModel(app) {
     private val extensionNoticeTracker = ExtensionNoticeTracker()
-    internal val updates by lazy { AndroidUpdates(app,viewModelScope) }
+    internal val updates by lazy { AndroidUpdates(app,viewModelScope,vault=store) }
     internal val discovery = FilmDiscovery()
     internal val predictionCache = SearchPredictions()
     internal val receiver = CastReceiver(this)

@@ -1,8 +1,13 @@
 package cn.liuguang.cinema.data
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import cn.liuguang.cinema.BuildConfig
+import cn.liuguang.cinema.platform.FocusIslandNotifier
 import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,8 +42,12 @@ internal data class UpdateState(
  * calls and files before a retry, and returning to About can't start a second job. */
 internal class AndroidUpdates(
     private val app: Application, private val scope: CoroutineScope,
-    private val http: UpdateHttp = UpdateHttp()
+    private val http: UpdateHttp = UpdateHttp(), private val vault: Vault? = null
 ) {
+    companion object {
+        @Volatile internal var notificationTarget: AndroidUpdates? = null
+    }
+
     private val source = ReleaseSource(http)
     private val transfer = UpdateTransfer(app.cacheDir,http) { file,offer ->
         UpdateInstaller.verifyUpgrade(app,file,offer)
@@ -46,6 +55,58 @@ internal class AndroidUpdates(
     private val mutable = MutableStateFlow(UpdateState())
     val state = mutable.asStateFlow()
     private var active: Job? = null
+    private var lastNoticeAt = 0L
+    private var lastNoticePct = -1
+    private var lastNoticeStage: UpdateStage? = null
+    private var lastNoticeMessage = ""
+    private var suppressReadyNotice = false
+
+    init {
+        notificationTarget = this
+        scope.launch {
+            state.collect { syncDownloadNotification(it) }
+        }
+    }
+
+    private fun storeOrVault(): Vault? = vault ?: runCatching { CinemaData.vault }.getOrNull()
+
+    private fun syncDownloadNotification(s: UpdateState) {
+        val stage = s.stage
+        if (stage != UpdateStage.Download && stage != UpdateStage.Verify && stage != UpdateStage.Paused &&
+            stage != UpdateStage.Ready && stage != UpdateStage.Error) {
+            lastNoticeAt = 0L; lastNoticePct = -1; lastNoticeStage = null; lastNoticeMessage = ""
+            FocusIslandNotifier.cancelUpdateDownloadNotification(app)
+            return
+        }
+        if (stage == UpdateStage.Ready && suppressReadyNotice) {
+            lastNoticeAt = 0L; lastNoticePct = -1; lastNoticeStage = stage; lastNoticeMessage = s.message
+            FocusIslandNotifier.cancelUpdateDownloadNotification(app)
+            return
+        }
+        val progress = s.progress
+        val pct = when {
+            stage == UpdateStage.Ready -> 100
+            progress != null && progress.total > 0L -> ((progress.saved.coerceAtLeast(0L) * 100L / progress.total).coerceIn(0L, 100L)).toInt()
+            else -> -1
+        }
+        val now = SystemClock.elapsedRealtime()
+        val messageChanged = stage == UpdateStage.Error && s.message != lastNoticeMessage
+        if (!messageChanged && !FocusIslandNotifier.shouldPostUpdateNotice(
+                lastNoticeAt, lastNoticePct, lastNoticeStage?.name.orEmpty(), now, pct, stage.name)) return
+        lastNoticeAt = now; lastNoticePct = pct; lastNoticeStage = stage; lastNoticeMessage = s.message
+        val store = storeOrVault()
+        val live = store?.flag("private") != true && FocusIslandNotifier.isEnabled(store)
+        val payload = FocusIslandNotifier.updateDownloadPayload(
+            versionName = s.offer?.version?.name ?: BuildConfig.VERSION_NAME,
+            stage = stage,
+            progress = pct,
+            route = progress?.route.orEmpty(),
+            bytesPerSecond = if (stage == UpdateStage.Download) progress?.bytesPerSecond ?: 0L else 0L,
+            message = s.message,
+            liveIsland = live
+        )
+        runCatching { FocusIslandNotifier.showUpdateDownloadNotification(app, store, payload) }
+    }
 
     fun check(silent: Boolean = false) {
         if (active != null || state.value.busy) return
@@ -78,6 +139,7 @@ internal class AndroidUpdates(
         val old = state.value
         val published = old.offer ?: return
         if (active != null || old.busy || published.version.code <= BuildConfig.VERSION_CODE) return
+        suppressReadyNotice = false
         mutable.value = UpdateState(UpdateStage.Download,published,"读取官方校验信息",direct=direct)
         active = scope.launch(start = CoroutineStart.LAZY) {
             var offer = published
@@ -104,6 +166,18 @@ internal class AndroidUpdates(
         if (state.value.stage == UpdateStage.Download || state.value.stage == UpdateStage.Check) active?.cancel()
     }
 
+    fun resumeDownload() {
+        val s = state.value
+        if (s.stage != UpdateStage.Paused) return
+        val current = active
+        if (current != null) {
+            scope.launch {
+                current.join()
+                if (state.value.stage == UpdateStage.Paused) download(s.direct)
+            }
+        } else download(s.direct)
+    }
+
     private fun failed(e: Exception, offer: UpdateOffer?) {
         val dns = e is java.net.UnknownHostException
         mutable.value = UpdateState(UpdateStage.Error,offer,
@@ -122,11 +196,28 @@ internal class AndroidUpdates(
                 if (!UpdateTransfer.matches(file,offer)) throw UserProblem("文件已变化或被清理，请重新下载")
                 UpdateInstaller.verifyUpgrade(app,file,offer)
             }
+            suppressReadyNotice = true
+            FocusIslandNotifier.cancelUpdateDownloadNotification(app)
             mutable.value=old
             file
         } catch (e: CancellationException) {
             mutable.value=old
             throw e
         } catch (e: Exception) { failed(e,offer); null }
+    }
+}
+
+class UpdateDownloadActionReceiver : BroadcastReceiver() {
+    companion object {
+        const val ACTION_PAUSE = "cn.liuguang.cinema.action.UPDATE_DOWNLOAD_PAUSE"
+        const val ACTION_RESUME = "cn.liuguang.cinema.action.UPDATE_DOWNLOAD_RESUME"
+    }
+
+    override fun onReceive(context: Context?, intent: Intent?) {
+        val target = AndroidUpdates.notificationTarget ?: return
+        when (intent?.action) {
+            ACTION_PAUSE -> target.pause()
+            ACTION_RESUME -> target.resumeDownload()
+        }
     }
 }

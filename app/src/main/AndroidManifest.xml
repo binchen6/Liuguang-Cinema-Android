@@ -126,6 +126,7 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_hub_info" />
         </receiver>
+        <receiver android:name=".data.UpdateDownloadActionReceiver" android:exported="false" />
         <service android:name=".platform.AuthorizationService" android:exported="false"
             android:stopWithTask="true" android:foregroundServiceType="shortService" />
         <service android:name=".link.LinkService" android:exported="false" android:foregroundServiceType="connectedDevice" />
