@@ -7,7 +7,7 @@
     android:previewLayout="@layout/widget_continue"
     android:minWidth="250dp"
     android:minHeight="110dp"
-    android:minResizeWidth="110dp"
+    android:minResizeWidth="180dp"
     android:minResizeHeight="110dp"
     android:maxResizeWidth="360dp"
     android:maxResizeHeight="360dp"

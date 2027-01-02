@@ -246,6 +246,7 @@ class MainActivity : ComponentActivity() {
                 "search" -> model.go(Screen.Search)
                 "live" -> model.go(Screen.Live)
                 "channels" -> model.go(Screen.Channel)
+                "library" -> model.go(Screen.Library)
                 "link" -> model.go(Screen.Link)
                 "downloads" -> model.go(Screen.Downloads)
                 "about" -> model.go(Screen.About)

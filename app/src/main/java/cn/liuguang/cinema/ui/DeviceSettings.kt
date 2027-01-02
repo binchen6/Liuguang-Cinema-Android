@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import cn.liuguang.cinema.*
@@ -32,6 +34,9 @@ import cn.liuguang.cinema.platform.FocusIslandNotifier
 import cn.liuguang.cinema.platform.FocusPayload
 import cn.liuguang.cinema.platform.NotificationChannels
 import cn.liuguang.cinema.platform.SystemIntegration
+import cn.liuguang.cinema.widget.PinStartKind
+import cn.liuguang.cinema.widget.PinTarget
+import cn.liuguang.cinema.widget.WidgetPinCoordinator
 
 /** System permission center and HyperOS / Android adaptation dashboard. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -249,6 +254,13 @@ fun SystemAdapt(model: CinemaModel) {
         if ("widgets" in groups) section("widgets") {
             Section("桌面小部件")
             Panel {
+                val pinState by WidgetPinCoordinator.state.collectAsState()
+                val bothAdded = pinState.continueCount > 0 && pinState.hubCount > 0
+                LifecycleResumeEffect(Unit) {
+                    WidgetPinCoordinator.refreshCounts(context)
+                    WidgetPinCoordinator.onHostResumedOrUpdated(context)
+                    onPauseOrDispose { }
+                }
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         if (profile.hyperOs)
@@ -257,25 +269,36 @@ fun SystemAdapt(model: CinemaModel) {
                             "支持原生安卓桌面，深色/浅色自适应，默认 4×2 可缩放。可点击下方一键固定或长按桌面空白处手动添加。",
                         style = typography.bodySmall, color = palette.onSurfaceVariant
                     )
-                    Entry("流光影院 · 继续观看", "展示最近观看片名、分集、进度与播放状态，一键继续",
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WidgetCountBadge("继续观看", pinState.continueCount, Modifier.weight(1f))
+                        WidgetCountBadge("快捷与联动", pinState.hubCount, Modifier.weight(1f))
+                    }
+                    if (pinState.message.isNotBlank()) {
+                        Text(pinState.message, style = typography.bodySmall, color = palette.primary)
+                    }
+                    Entry("流光影院 · 继续观看",
+                        (if (pinState.continueCount > 0) "已添加 · ${pinState.continueCount} 个" else "未添加") + " · 封面与进度续播卡片",
                         Icons.Outlined.History) {
-                        if (!SystemIntegration.pinContinueWidget(context))
-                            model.alert("当前桌面不支持一键固定，请在桌面小部件中心底部「安卓小部件」中搜索「流光影院」添加")
+                        val r = WidgetPinCoordinator.pin(context, both = false, single = PinTarget.CONTINUE)
+                        if (r.kind != PinStartKind.Requested) model.alert(r.message)
                     }
                     HorizontalDivider(Modifier.padding(start = 62.dp, end = 12.dp), color = palette.outlineVariant.copy(.48f))
-                    Entry("流光影院 · 快捷与联动", "电脑联动实时状态条，直达搜索、点播、直播与我的频道",
+                    Entry("流光影院 · 快捷与联动",
+                        (if (pinState.hubCount > 0) "已添加 · ${pinState.hubCount} 个" else "未添加") + " · 联动状态与 4 个快捷直达",
                         Icons.Outlined.Widgets) {
-                        if (!SystemIntegration.pinHubWidget(context))
-                            model.alert("当前桌面不支持一键固定，请在桌面小部件中心底部「安卓小部件」中搜索「流光影院」添加")
+                        val r = WidgetPinCoordinator.pin(context, both = false, single = PinTarget.HUB)
+                        if (r.kind != PinStartKind.Requested) model.alert(r.message)
                     }
-                    Action("一键添加两个桌面小部件", Icons.AutoMirrored.Outlined.AddToHomeScreen, primary = true, modifier = Modifier.fillMaxWidth()) {
-                        val result = SystemIntegration.pinWidgets(context, both = true)
-                        if (result.none { it.second }) {
-                            model.alert("桌面暂不支持一键固定，请在桌面小部件 → 安卓小部件中搜索「流光影院」添加")
-                        } else {
-                            val count = result.count { it.second }
-                            model.alert("已请求添加到桌面：$count 个小部件")
-                        }
+                    Action(
+                        title = when {
+                            pinState.inFlight != null -> "正在添加小部件 · 请在桌面确认"
+                            bothAdded -> "均已添加到桌面 · 再添加一套"
+                            else -> "一键添加两个桌面小部件"
+                        },
+                        icon = Icons.AutoMirrored.Outlined.AddToHomeScreen, primary = true,
+                        enabled = pinState.inFlight == null, modifier = Modifier.fillMaxWidth()) {
+                        val result = WidgetPinCoordinator.pin(context, both = true, forceAdditional = bothAdded)
+                        model.alert(result.message)
                     }
                 }
             }
@@ -401,4 +424,18 @@ private fun AdaptNotificationAction(title: String, primary: Boolean = false, onC
         )) {
         Text(title, style = typography.labelLarge)
     }
+}
+
+@Composable private fun WidgetCountBadge(name: String, count: Int, modifier: Modifier = Modifier) {
+    val added = count > 0
+    Text(
+        text = if (added) "$name · 已添加 · $count 个" else "$name · 未添加",
+        modifier = modifier.clip(RoundedCornerShape(50))
+            .background(if (added) palette.primaryContainer else palette.surfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        style = typography.labelSmall,
+        color = if (added) palette.primary else palette.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 }

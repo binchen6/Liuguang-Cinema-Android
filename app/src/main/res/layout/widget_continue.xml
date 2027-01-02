@@ -4,15 +4,33 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_card"
-    android:orientation="vertical"
-    android:padding="14dp">
+    android:baselineAligned="false"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="10dp">
+
+    <FrameLayout
+        android:id="@+id/widgetContinuePosterFrame"
+        android:layout_width="54dp"
+        android:layout_height="72dp"
+        android:layout_marginEnd="10dp">
+
+        <ImageView
+            android:id="@+id/widgetContinuePoster"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/widget_poster_desc"
+            android:scaleType="centerCrop"
+            android:src="@drawable/widget_poster_placeholder" />
+    </FrameLayout>
 
     <LinearLayout
         android:id="@+id/widgetContinueContent"
-        android:visibility="gone"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical">
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:visibility="gone">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -20,10 +38,44 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
+            <LinearLayout
+                android:id="@+id/widgetContinueBadgeRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/widget_badge_pill"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="7dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="2dp">
+
+                <ImageView
+                    android:id="@+id/widgetContinueLiveDot"
+                    android:layout_width="6dp"
+                    android:layout_height="6dp"
+                    android:contentDescription="@string/widget_badge_watching"
+                    android:src="@drawable/widget_dot_idle" />
+
+                <TextView
+                    android:id="@+id/widgetContinueBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/widget_badge_resume"
+                    android:textColor="@color/widget_accent"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="@string/widget_continue_header"
                 android:textColor="@color/widget_text_secondary"
                 android:textSize="11sp" />
@@ -41,47 +93,73 @@
             android:id="@+id/widgetContinueTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/widget_text_primary"
-            android:textSize="18sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widgetContinueEpisode"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="1dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/widget_text_secondary"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <ProgressBar
             android:id="@+id/widgetContinueProgress"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
-            android:layout_height="6dp"
-            android:layout_marginTop="8dp"
+            android:layout_height="4dp"
+            android:layout_marginTop="4dp"
             android:max="100"
             android:progress="0"
             android:progressDrawable="@drawable/widget_progress" />
 
-        <TextView
-            android:id="@+id/widgetContinueStatus"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/widget_text_secondary"
-            android:textSize="11sp" />
+            android:layout_height="24dp"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/widgetContinueStatus"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/widgetContinueAction"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/widget_action_capsule"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="10dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="3dp"
+                android:text="@string/widget_action_resume_now"
+                android:textColor="@color/widget_on_action"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
     <LinearLayout
         android:id="@+id/widgetEmpty"
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
+        android:layout_weight="1"
         android:layout_height="match_parent"
         android:gravity="center"
         android:orientation="vertical"
@@ -90,18 +168,26 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="@string/widget_continue_header"
-            android:textColor="@color/widget_accent"
-            android:textSize="12sp"
+            android:gravity="center"
+            android:maxLines="2"
+            android:text="@string/widget_history_empty"
+            android:textColor="@color/widget_text_primary"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/widgetEmptyLibrary"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="center"
-            android:text="@string/widget_history_empty"
-            android:textColor="@color/widget_text_primary"
-            android:textSize="14sp" />
+            android:layout_marginTop="8dp"
+            android:background="@drawable/widget_action_capsule"
+            android:paddingStart="16dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="4dp"
+            android:text="@string/widget_open_library"
+            android:textColor="@color/widget_on_action"
+            android:textSize="11sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

@@ -2,7 +2,6 @@ package cn.liuguang.cinema.platform
 
 import android.Manifest
 import android.app.NotificationManager
-import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -19,8 +18,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import cn.liuguang.cinema.MainActivity
 import cn.liuguang.cinema.data.LocalNetwork
-import cn.liuguang.cinema.widget.CinemaHubWidgetProvider
-import cn.liuguang.cinema.widget.ContinueWatchingWidgetProvider
+import cn.liuguang.cinema.widget.PinTarget
+import cn.liuguang.cinema.widget.WidgetPinCoordinator
 
 /** HyperOS / MIUI / native Android capability detection and safe system-settings entry points. */
 object SystemIntegration {
@@ -472,33 +471,15 @@ object SystemIntegration {
         else -> openApplicationSettings(context)
     }
 
-    /** One-tap widget pinning; returns provider simple names that were accepted by the launcher. */
-    fun pinWidgets(context: Context, both: Boolean = true): List<Pair<String, Boolean>> {
-        val manager = AppWidgetManager.getInstance(context) ?: return emptyList()
-        val supported = runCatching { manager.isRequestPinAppWidgetSupported }.getOrDefault(false)
-        if (!supported) return listOf(
-            ContinueWatchingWidgetProvider::class.java.simpleName to false,
-            CinemaHubWidgetProvider::class.java.simpleName to false
-        )
-        val providers = if (both) listOf(ContinueWatchingWidgetProvider::class.java, CinemaHubWidgetProvider::class.java)
-        else listOf(ContinueWatchingWidgetProvider::class.java)
-        return providers.map { type ->
-            val ok = runCatching {
-                manager.requestPinAppWidget(ComponentName(context, type), null, null)
-            }.getOrDefault(false)
-            type.simpleName to ok
-        }
-    }
+    /** One-tap widget pinning, sequenced through WidgetPinCoordinator so launchers never drop the second prompt. */
+    fun pinWidgets(context: Context, both: Boolean = true): List<Pair<String, Boolean>> =
+        WidgetPinCoordinator.pin(context, both = both).accepted
 
-    fun pinContinueWidget(context: Context): Boolean = pinWidgets(context, both = false).firstOrNull()?.second == true
+    fun pinContinueWidget(context: Context): Boolean =
+        WidgetPinCoordinator.pin(context, both = false, single = PinTarget.CONTINUE).accepted.firstOrNull()?.second == true
 
-    fun pinHubWidget(context: Context): Boolean {
-        val manager = AppWidgetManager.getInstance(context) ?: return false
-        return runCatching {
-            if (!manager.isRequestPinAppWidgetSupported) false
-            else manager.requestPinAppWidget(ComponentName(context, CinemaHubWidgetProvider::class.java), null, null)
-        }.getOrDefault(false)
-    }
+    fun pinHubWidget(context: Context): Boolean =
+        WidgetPinCoordinator.pin(context, both = false, single = PinTarget.HUB).accepted.firstOrNull()?.second == true
 
     fun openLinkState(context: Context): String = property("ro.mi.os.version.name")
 }

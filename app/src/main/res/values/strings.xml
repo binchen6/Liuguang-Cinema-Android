@@ -19,5 +19,10 @@
     <string name="widget_live">直播</string>
     <string name="widget_my_channel">我的频道</string>
     <string name="widget_channel">频道</string>
+    <string name="widget_open_library">打开片库</string>
+    <string name="widget_badge_watching">正在播放</string>
+    <string name="widget_badge_resume">继续观看</string>
+    <string name="widget_action_resume_now">立即续播</string>
+    <string name="widget_poster_desc">影片封面</string>
     <string name="directory_waiting">等待站点响应\n%1$s</string>
 </resources>

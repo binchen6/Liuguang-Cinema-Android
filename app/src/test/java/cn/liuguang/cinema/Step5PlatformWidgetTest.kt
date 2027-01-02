@@ -12,6 +12,11 @@ import cn.liuguang.cinema.platform.FocusPayload
 import cn.liuguang.cinema.platform.NotificationChannels
 import cn.liuguang.cinema.platform.SystemIntegration
 import cn.liuguang.cinema.widget.WidgetSnapshot
+import cn.liuguang.cinema.widget.PinDecisionKind
+import cn.liuguang.cinema.widget.PinStartKind
+import cn.liuguang.cinema.widget.PinTarget
+import cn.liuguang.cinema.widget.WidgetPinCoordinator
+import cn.liuguang.cinema.widget.WidgetPinQueueMachine
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -416,6 +421,114 @@ class Step5PlatformWidgetTest {
         assertTrue(privateLink.connected)
         assertEquals("站点联动 · 已连接", privateLink.status)
         assertEquals("站点联动 · 等待扫码", WidgetSnapshot.hubState(true,"等待扫码 · 剩余 100 秒",true).status)
+    }
+
+    @Test fun widgetPinQueueMachineHandlesChainingSkipsNonceAndResume() {
+        val empty = WidgetPinQueueMachine()
+        assertEquals(PinDecisionKind.Idle, empty.start(emptyList(), 0, 1L).kind)
+        assertFalse(empty.isActive)
+        assertNull(empty.inFlight)
+
+        assertEquals(listOf(PinTarget.CONTINUE, PinTarget.HUB),
+            WidgetPinCoordinator.planQueue(0, 0).second)
+        assertEquals(listOf(PinTarget.HUB), WidgetPinCoordinator.planQueue(1, 0).second)
+        assertEquals(listOf(PinTarget.CONTINUE), WidgetPinCoordinator.planQueue(0, 1).second)
+        assertEquals(PinStartKind.AllAlreadyPinned, WidgetPinCoordinator.planQueue(1, 1).first)
+        assertEquals(PinStartKind.AllAlreadyPinned,
+            WidgetPinCoordinator.planQueue(0, 1, both = false).first)
+        assertEquals(listOf(PinTarget.HUB),
+            WidgetPinCoordinator.planQueue(1, 0, single = PinTarget.HUB).second)
+        assertEquals(listOf(PinTarget.CONTINUE, PinTarget.HUB),
+            WidgetPinCoordinator.planQueue(1, 1, forceAdditional = true).second)
+
+        val chain = WidgetPinQueueMachine()
+        val first = chain.start(listOf(PinTarget.CONTINUE, PinTarget.HUB), 0, 500L)
+        assertEquals(PinDecisionKind.RequestNow, first.kind)
+        assertEquals(PinTarget.CONTINUE, first.next)
+        assertEquals(1, first.step)
+        assertEquals(2, first.total)
+
+        assertEquals(PinDecisionKind.Idle, chain.onPinnedCallback(499L, PinTarget.CONTINUE).kind)
+        assertEquals(PinTarget.CONTINUE, chain.inFlight)
+        assertEquals(PinDecisionKind.Idle, chain.onPinnedCallback(500L, PinTarget.HUB).kind)
+        assertEquals(PinTarget.CONTINUE, chain.inFlight)
+
+        val second = chain.onPinnedCallback(500L, PinTarget.CONTINUE, 0)
+        assertEquals(PinDecisionKind.RequestNow, second.kind)
+        assertEquals(PinTarget.HUB, second.next)
+        assertEquals(2, second.step)
+        assertEquals(listOf<PinTarget>(), chain.remaining)
+
+        val done = chain.onPinnedCallback(500L, PinTarget.HUB, 0)
+        assertEquals(PinDecisionKind.Complete, done.kind)
+        assertNull(chain.inFlight)
+        assertTrue(chain.finished)
+
+        val onlyHub = WidgetPinCoordinator.planQueue(1, 0).second
+        val skipMachine = WidgetPinQueueMachine()
+        assertEquals(PinTarget.HUB, skipMachine.start(onlyHub, 0, 600L).next)
+        assertEquals(PinDecisionKind.Complete, skipMachine.onPinnedCallback(600L, PinTarget.HUB).kind)
+
+        val resumeMachine = WidgetPinQueueMachine()
+        resumeMachine.start(listOf(PinTarget.CONTINUE, PinTarget.HUB), 2, 700L)
+        assertEquals(PinDecisionKind.Idle, resumeMachine.onObservedCount(PinTarget.CONTINUE, 2).kind)
+        assertEquals(PinDecisionKind.Idle, resumeMachine.onObservedCount(PinTarget.HUB, 5).kind)
+        val resumed = resumeMachine.onObservedCount(PinTarget.CONTINUE, 3, 0)
+        assertEquals(PinDecisionKind.RequestNow, resumed.kind)
+        assertEquals(PinTarget.HUB, resumed.next)
+        assertEquals(PinDecisionKind.Idle, resumeMachine.onObservedCount(PinTarget.CONTINUE, 4).kind)
+        assertEquals(PinTarget.HUB, resumeMachine.inFlight)
+    }
+
+    @Test fun continueAndHubSnapshotsCarryPosterBadgeAndPrivacySafeFields() {
+        val history = JSONArray().put(JSONObject()
+            .put("identity", "id1").put("vod_name", "测试影片").put("vod_pic", "https://img.example.org/p.jpg"))
+        val progress = JSONObject().put("id1", JSONObject()
+            .put("line", "主线").put("episode", "第 2 集").put("position", 60_000L).put("duration", 120_000L))
+        val normal = WidgetSnapshot.continueState(history, progress)
+        assertTrue(normal.hasHistory)
+        assertEquals("https://img.example.org/p.jpg", normal.posterUrl)
+        assertEquals("继续观看", normal.badgeText)
+        assertEquals("立即续播", normal.actionLabel)
+        assertEquals("继续观看", WidgetSnapshot.emptyContinue().badgeText)
+
+        val live = WidgetSnapshot.continueState(history, progress, liveTitle = "测试影片",
+            liveEpisode = "第 3 集", livePosition = 20_000L, liveDuration = 120_000L, playing = true)
+        assertTrue(live.playing)
+        assertEquals("正在播放", live.badgeText)
+        assertEquals("暂停", live.actionLabel)
+
+        val privateSnap = WidgetSnapshot.continueState(history, progress, privateMode = true)
+        assertFalse(privateSnap.hasHistory)
+        assertEquals("", privateSnap.posterUrl)
+        assertEquals("", privateSnap.title)
+
+        assertEquals(128 to 192, WidgetSnapshot.posterFitSize(1080, 1620))
+        assertEquals(80 to 120, WidgetSnapshot.posterFitSize(80, 120))
+        assertEquals(144 to 72, WidgetSnapshot.posterFitSize(4000, 2000))
+        assertEquals(0 to 0, WidgetSnapshot.posterFitSize(0, 100))
+        assertTrue(WidgetSnapshot.posterFitSize(3000, 3000).first <= 144)
+
+        val connected = WidgetSnapshot.hubState(true, "已连接 电脑 · 蓝牙", hint = "4 个快捷入口")
+        assertEquals("connected", connected.badgeKind)
+        assertEquals("4 个快捷入口", connected.subtitle)
+        val wait = WidgetSnapshot.hubState(true, "等待扫码 · 剩余 90 秒")
+        assertEquals("wait", wait.badgeKind)
+        assertEquals("等待扫码", wait.shortStatus)
+        assertTrue(wait.subtitle.isNotBlank())
+        val off = WidgetSnapshot.hubState(false, "已连接")
+        assertEquals("off", off.badgeKind)
+        val privateHub = WidgetSnapshot.hubState(true, "已连接 电脑 · 蓝牙", privateMode = true)
+        assertEquals("站点联动 · 已连接", privateHub.status)
+        assertFalse(privateHub.subtitle.contains("蓝牙"))
+
+        val manifest = source("src/main/AndroidManifest.xml", "app/src/main/AndroidManifest.xml",
+            "../app/src/main/AndroidManifest.xml")
+        assertTrue(manifest.contains(".widget.WidgetPinReceiver\" android:exported=\"false\""))
+        assertFalse(manifest.contains("\"miuiWidget\""))
+        val previewContinue = source("src/main/res/drawable/widget_preview_continue.xml",
+            "app/src/main/res/drawable/widget_preview_continue.xml", "../app/src/main/res/drawable/widget_preview_continue.xml")
+        assertTrue(previewContinue.contains("android:width=\"196dp\"") && previewContinue.contains("android:height=\"90dp\""))
     }
 
     @Test fun systemProfileAndManifestDeclareDualWidgets() {

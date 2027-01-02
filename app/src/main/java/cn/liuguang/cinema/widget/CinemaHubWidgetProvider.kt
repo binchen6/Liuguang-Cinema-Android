@@ -8,12 +8,14 @@ import android.os.Bundle
 class CinemaHubWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
+        runCatching { WidgetPinCoordinator.onHostResumedOrUpdated(context) }
         val pending = goAsync()
         CinemaWidgets.updateHubAsync(context) { pending.finish() }
     }
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
+        runCatching { WidgetPinCoordinator.onHostResumedOrUpdated(context) }
         val pending = goAsync()
         CinemaWidgets.updateHubAsync(context) { pending.finish() }
     }

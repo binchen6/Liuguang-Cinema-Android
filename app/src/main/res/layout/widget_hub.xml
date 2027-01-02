@@ -5,26 +5,26 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_card"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="10dp">
 
     <LinearLayout
         android:id="@+id/widgetHubStatusRow"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="18dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <ImageView
             android:id="@+id/widgetHubDot"
-            android:layout_width="8dp"
-            android:layout_height="8dp"
+            android:layout_width="7dp"
+            android:layout_height="7dp"
             android:contentDescription="@string/widget_link_status"
             android:src="@drawable/widget_dot_idle" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="7dp"
+            android:layout_marginStart="6dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
@@ -37,10 +37,12 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/widget_pill"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:paddingStart="8dp"
-            android:paddingTop="2dp"
+            android:paddingTop="1dp"
             android:paddingEnd="8dp"
-            android:paddingBottom="2dp"
+            android:paddingBottom="1dp"
             android:text="@string/widget_link_off"
             android:textColor="@color/widget_accent"
             android:textSize="11sp" />
@@ -50,31 +52,42 @@
         android:id="@+id/widgetHubStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="3dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:text="@string/widget_hub_disconnected"
         android:textColor="@color/widget_text_primary"
-        android:textSize="15sp"
+        android:textSize="13sp"
         android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/widgetHubSubtitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="@color/widget_text_secondary"
+        android:textSize="11sp"
+        android:visibility="gone" />
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_height="44dp"
+        android:layout_marginTop="8dp"
         android:baselineAligned="false"
         android:orientation="horizontal">
 
         <LinearLayout
             android:id="@+id/widgetHubSearch"
             android:layout_width="0dp"
-            android:layout_height="38dp"
+            android:layout_height="match_parent"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill"
+            android:background="@drawable/widget_tile"
             android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:orientation="vertical"
+            android:paddingStart="3dp"
+            android:paddingEnd="3dp">
 
             <ImageView
                 android:layout_width="16dp"
@@ -85,8 +98,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="3dp"
-                android:ellipsize="end"
+                android:layout_marginTop="3dp"
                 android:maxLines="1"
                 android:text="@string/widget_search"
                 android:textColor="@color/widget_text_primary"
@@ -96,14 +108,14 @@
         <LinearLayout
             android:id="@+id/widgetHubHome"
             android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="5dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill"
+            android:background="@drawable/widget_tile"
             android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:orientation="vertical"
+            android:paddingStart="3dp"
+            android:paddingEnd="3dp">
 
             <ImageView
                 android:layout_width="16dp"
@@ -114,8 +126,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="3dp"
-                android:ellipsize="end"
+                android:layout_marginTop="3dp"
                 android:maxLines="1"
                 android:text="@string/widget_video"
                 android:textColor="@color/widget_text_primary"
@@ -125,14 +136,14 @@
         <LinearLayout
             android:id="@+id/widgetHubLive"
             android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="5dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill"
+            android:background="@drawable/widget_tile"
             android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:orientation="vertical"
+            android:paddingStart="3dp"
+            android:paddingEnd="3dp">
 
             <ImageView
                 android:layout_width="16dp"
@@ -143,8 +154,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="3dp"
-                android:ellipsize="end"
+                android:layout_marginTop="3dp"
                 android:maxLines="1"
                 android:text="@string/widget_live"
                 android:textColor="@color/widget_text_primary"
@@ -154,14 +164,14 @@
         <LinearLayout
             android:id="@+id/widgetHubChannels"
             android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="5dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_pill"
+            android:background="@drawable/widget_tile"
             android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp">
+            android:orientation="vertical"
+            android:paddingStart="3dp"
+            android:paddingEnd="3dp">
 
             <ImageView
                 android:layout_width="16dp"
@@ -172,8 +182,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="3dp"
-                android:ellipsize="end"
+                android:layout_marginTop="3dp"
                 android:maxLines="1"
                 android:text="@string/widget_channel"
                 android:textColor="@color/widget_text_primary"
