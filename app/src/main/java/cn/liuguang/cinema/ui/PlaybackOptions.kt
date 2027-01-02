@@ -133,6 +133,15 @@ internal fun playbackDrawerAutoFocus(tv: Boolean, menu: Drawer, audio: Boolean, 
     tv && openDrawer == menu && menu != Drawer.More && menu != Drawer.Speed && menu != Drawer.Video &&
         menu != Drawer.Timing && menu != Drawer.Match && menu != Drawer.Episodes && (menu != Drawer.Text || audio)
 
+/** Single merged drawer translation: spring close travel plus finger drag offset on one axis. */
+internal fun drawerMergedOffset(openProgress: Float, dragOffsetPx: Float, extentPx: Float, wide: Boolean): Float {
+    val extent = if (extentPx.isFinite()) extentPx.coerceAtLeast(0f) else 0f
+    val open = if (openProgress.isFinite()) openProgress else 1f
+    val drag = if (dragOffsetPx.isFinite()) dragOffsetPx.coerceAtLeast(0f) else 0f
+    val closedTravel = extent * if (wide) .6f else .4f
+    return (1f - open) * closedTravel + drag
+}
+
 @Composable internal fun PlayerDrawers(model: CinemaModel, item: Playback, state: Overlay, launch: (String) -> Unit) {
     val layout = LocalLayout.current
     val wide = layout.width >= 600.dp
@@ -140,21 +149,35 @@ internal fun playbackDrawerAutoFocus(tv: Boolean, menu: Drawer, audio: Boolean, 
     var last by remember { mutableStateOf<Pair<Drawer,Int>?>(null) }
     val panelRoute = menu?.let { it to state.drawerDepth } ?: last
     SideEffect { if (menu != null) last = panelRoute }
-    val enterMs = when { layout.reduce -> 0; layout.tv -> 112; else -> 210 }
-    val exitMs = when { layout.reduce -> 0; layout.tv -> 96; else -> 160 }
-    val shift = with(LocalDensity.current) { 18.dp.roundToPx() }
-    // Keep the remote target legible on the first frame. Avoid compositing a
-    // full-screen alpha layer over the decoder surface on large displays.
-    AnimatedVisibility(menu != null,
-        enter = EnterTransition.None,exit = ExitTransition.None) {
+    val shift = with(LocalDensity.current) { 18.dp.roundToPx().toFloat() }
+    val panelOpen = remember { Animatable(if (menu != null) 1f else 0f) }
+    val dragOffset = remember { Animatable(0f) }
+    val dragScope = rememberCoroutineScope()
+    var rendered by remember { mutableStateOf(menu != null) }
+    // One spatial clock drives panel entry, exit and mid-close reversal with velocity inheritance.
+    LaunchedEffect(menu != null, layout.reduce) {
+        if (menu != null) {
+            rendered = true
+            if (layout.reduce) {
+                panelOpen.snapTo(1f)
+                dragOffset.snapTo(0f)
+            } else {
+                launch { panelOpen.animateTo(1f, spatialSpring) }
+                dragOffset.animateTo(0f, spring(dampingRatio = .92f, stiffness = 480f, visibilityThreshold = .5f))
+            }
+        } else if (rendered) {
+            if (layout.reduce) panelOpen.snapTo(0f)
+            else panelOpen.animateTo(0f, exitSpatialSpring)
+            rendered = false
+            dragOffset.snapTo(0f)
+        }
+    }
+    if (rendered) {
         Box(Modifier.fillMaxSize().interactiveFrames(),
             contentAlignment = if (wide) Alignment.CenterEnd else Alignment.BottomCenter) {
+            val scrimAlpha = if (layout.tv || layout.reduce) 1f else panelOpen.value.coerceIn(0f, 1f)
             Box(Modifier.matchParentSize()
-                .then(if (layout.reduce || layout.tv) Modifier else Modifier.animateEnterExit(
-                    enter = fadeIn(overlayAnimation(layout.reduce, layout.tv, true)),
-                    exit = fadeOut(overlayAnimation(layout.reduce, layout.tv, false))
-                ))
-                .background(Color.Black.copy(.42f))
+                .background(Color.Black.copy(.42f * scrimAlpha))
                 .focusProperties { canFocus = false }
                 .clickable(indication = null, interactionSource = null,
                     onClickLabel = "关闭面板", onClick = state::dismissDrawer))
@@ -167,67 +190,36 @@ internal fun playbackDrawerAutoFocus(tv: Boolean, menu: Drawer, audio: Boolean, 
                         else Modifier.fillMaxWidth().heightIn(max = layout.height * .87f)
             val corners = if (wide) RoundedCornerShape(topStart = 26.dp,bottomStart = 26.dp)
                           else RoundedCornerShape(topStart = 26.dp,topEnd = 26.dp)
-            val progress = remember { mutableFloatStateOf(0f) }
-            val rebound = remember { Animatable(0f) }
-            var settling by remember { mutableStateOf(false) }
-            LaunchedEffect(menu,wide) {
-                if (menu != null) { rebound.stop(); settling=false; progress.floatValue=0f }
-            }
             val threshold = with(LocalDensity.current) { 54.dp.toPx() }
             val visible = panelRoute?.first
             val offset = if (wide) Orientation.Horizontal else Orientation.Vertical
             val drag = rememberDraggableState { movement ->
-                progress.floatValue = (progress.floatValue+movement).coerceIn(0f,threshold*3f)
+                val next = (dragOffset.value + movement).coerceIn(0f, threshold * 3f)
+                dragScope.launch { dragOffset.snapTo(next) }
             }
-            val panelEnter = if (layout.reduce) EnterTransition.None else {
-                val slide = slideIn(if (layout.tv) tween(enterMs,easing = pageEase)
-                    else spring(dampingRatio = .88f,stiffness = 340f)) {
-                    if (layout.tv) androidx.compose.ui.unit.IntOffset(shift, 0)
-                    else if (wide) androidx.compose.ui.unit.IntOffset(it.width / 2, 0)
-                    else androidx.compose.ui.unit.IntOffset(0, it.height / 3)
-                }
-                if (layout.tv) slide + fadeIn(overlayAnimation(false, true, true))
-                else slide + fadeIn(sceneSpring) + scaleIn(sceneSpring, initialScale = .985f)
-            }
-            val panelExit = if (layout.reduce) ExitTransition.None else {
-                val slide = slideOut(if (layout.tv) tween(exitMs,easing = returnEase)
-                    else spring(dampingRatio = .88f,stiffness = 340f)) {
-                    if (layout.tv) androidx.compose.ui.unit.IntOffset(shift, 0)
-                    else if (wide) androidx.compose.ui.unit.IntOffset(it.width / 2, 0)
-                    else androidx.compose.ui.unit.IntOffset(0, it.height / 3)
-                }
-                if (layout.tv) slide + fadeOut(overlayAnimation(false, true, false))
-                else slide + fadeOut(sceneSpring) + scaleOut(sceneSpring, targetScale = .985f)
-            }
-            if (visible != null) Surface(panel.animateEnterExit(
-                enter = panelEnter,
-                exit = panelExit
-            ).graphicsLayer {
-                val distance = if (settling) rebound.value else progress.floatValue
-                translationX = if (wide) distance else 0f
-                translationY = if (wide) 0f else distance
+            if (visible != null) Surface(panel.graphicsLayer {
+                // Enter/exit slide and finger drag merge into this single graphicsLayer.
+                val extent = if (wide) size.width else size.height
+                val travel = drawerMergedOffset(panelOpen.value, dragOffset.value, extent, wide)
+                translationX = if (wide) travel else 0f
+                translationY = if (wide) 0f else travel
+                alpha = if (layout.tv || layout.reduce) 1f else panelOpen.value.coerceIn(0f, 1f)
+                clip = false
+                shadowElevation = 0f
             }.clip(corners).glass(corners,Optic.Standard,palette.surface.copy(.96f)),shape = corners,color = Color.Transparent,contentColor = palette.onSurface) {
                 val boundary = if (layout.tv) Modifier.focusProperties { onExit = { if (state.drawer!=null) cancelFocusChange() } }
                     .focusGroup().padding(vertical=(layout.safeTv*.48f).coerceAtMost(24.dp)) else Modifier
                 Column(Modifier.then(boundary).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = if (layout.tv) 24.dp else 6.dp)) {
                     val handle = Modifier.draggable(drag,offset,enabled = !layout.tv,onDragStarted = {
-                        if (settling) {
-                            progress.floatValue = rebound.value
-                            settling = false
-                            rebound.stop()
-                        }
+                        dragOffset.stop()
                     },onDragStopped = { velocity ->
-                        if (progress.floatValue >= threshold || velocity > threshold*14) {
-                            // Preserve the drag offset for the exit, including at high velocity.
+                        if (dragOffset.value >= threshold || velocity > threshold*14) {
+                            // Close spring picks up from the released finger position without reset.
                             state.dismissDrawer()
-                        } else if (layout.reduce) progress.floatValue = 0f
-                        else if (progress.floatValue > 0) {
-                            rebound.snapTo(progress.floatValue)
-                            settling = true
-                            rebound.animateTo(0f,spring(dampingRatio=.91f,stiffness=430f),
+                        } else if (layout.reduce) dragOffset.snapTo(0f)
+                        else if (dragOffset.value > 0f) {
+                            dragOffset.animateTo(0f,spring(dampingRatio=.91f,stiffness=430f,visibilityThreshold = .5f),
                                 initialVelocity=velocity.coerceIn(-threshold*6,threshold*6))
-                            progress.floatValue = 0f
-                            settling = false
                         }
                     })
                     Column(handle, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -253,23 +245,40 @@ internal fun playbackDrawerAutoFocus(tv: Boolean, menu: Drawer, audio: Boolean, 
                             Tool(Icons.Outlined.Close,"关闭面板",state::dismissDrawer)
                         }
                     }
-                    if (layout.tv) key(visible) { PlaybackOptions(model,item,state,visible,launch) }
-                    else AnimatedContent(requireNotNull(panelRoute),contentKey = { it.first },transitionSpec = {
+                    if (layout.tv) {
+                        // Keep the page subtree composed across drawer pages so focus/scroll
+                        // state survives; transition is a lightweight 90ms fade + shift layer.
+                        val tvFade = remember { Animatable(1f) }
+                        var shownPage by remember { mutableStateOf(visible) }
+                        LaunchedEffect(visible) {
+                            if (shownPage != visible) {
+                                shownPage = visible
+                                if (!layout.reduce) {
+                                    tvFade.snapTo(0f)
+                                    tvFade.animateTo(1f, tween(90, easing = pageEase))
+                                }
+                            }
+                        }
+                        Box(Modifier.fillMaxWidth().graphicsLayer {
+                            val v = tvFade.value.coerceIn(0f, 1f)
+                            alpha = v
+                            translationX = (1f - v) * shift
+                        }) { PlaybackOptions(model,item,state,visible,launch) }
+                    } else AnimatedContent(requireNotNull(panelRoute),contentKey = { it.first },transitionSpec = {
                         val moveBack = initialState.second > targetState.second
                         val spec = overlayAnimation(layout.reduce, layout.tv, !moveBack)
                         val slideSpec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset> =
-                            if (layout.tv) tween(if (moveBack) 96 else 112)
-                            else spring(dampingRatio = .88f,stiffness = 340f)
+                            spring(dampingRatio = .88f,stiffness = 340f)
                         val effect = when {
                             layout.reduce -> EnterTransition.None togetherWith ExitTransition.None
-                            moveBack -> EnterTransition.None togetherWith (
-                                slideOutHorizontally(slideSpec) { it } + fadeOut(spec))
-                            else -> (slideInHorizontally(slideSpec) { it } + fadeIn(spec)) togetherWith
-                                ExitTransition.KeepUntilTransitionsFinished
+                            moveBack -> (fadeIn(spec) + slideInHorizontally(slideSpec) { -it / 4 }) togetherWith
+                                (fadeOut(spec) + slideOutHorizontally(slideSpec) { it / 4 })
+                            else -> (fadeIn(spec) + slideInHorizontally(slideSpec) { it / 4 }) togetherWith
+                                (fadeOut(spec) + slideOutHorizontally(slideSpec) { -it / 4 })
                         }
                         effect.apply { targetContentZIndex = targetState.second.toFloat() }
                     },label = "播放面板切换") { (page,_) ->
-                        Box(Modifier.fillMaxWidth().background(palette.surface.copy(alpha = 1f))) {
+                        Box(Modifier.fillMaxWidth()) {
                             PlaybackOptions(model,item,state,page,launch)
                         }
                     }

@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
@@ -41,20 +42,32 @@ internal data class MenuOrigin(
     val cornerDp: Float = 21f,
     val style: TransitionStyle = TransitionStyle.Menu
 ) {
+    /** Spatial geometry follows unclamped spring progress so mild overshoot stays elastic,
+     * while width, height and rect ordering never invert. */
     fun frame(size: Size, progress: Float): Rect {
-        val p = progress.coerceIn(0f, 1f)
-        val px = when (style) {
-            TransitionStyle.Pill -> (p * (1.16f - .16f * p)).coerceIn(0f, 1f)
+        val p = if (progress.isFinite()) progress else 0f
+        val inRange = p in 0f..1f
+        val rawPx = when (style) {
+            TransitionStyle.Pill -> p * (1.16f - .16f * p)
             TransitionStyle.Card, TransitionStyle.Menu -> p
         }
-        val py = when (style) {
-            TransitionStyle.Card -> (p * (.88f + .12f * p)).coerceIn(0f, 1f)
+        val px = if (inRange) rawPx.coerceIn(0f, 1f) else rawPx
+        val rawPy = when (style) {
+            TransitionStyle.Card -> p * (.88f + .12f * p)
             TransitionStyle.Pill, TransitionStyle.Menu -> p
         }
+        val py = if (inRange) rawPy.coerceIn(0f, 1f) else rawPy
         val remX = 1f - px
         val remY = 1f - py
-        return Rect(size.width * bounds.left * remX, size.height * bounds.top * remY,
-            size.width * (1f - (1f - bounds.right) * remX), size.height * (1f - (1f - bounds.bottom) * remY))
+        val rawLeft = size.width * bounds.left * remX
+        val rawRight = size.width * (1f - (1f - bounds.right) * remX)
+        val rawTop = size.height * bounds.top * remY
+        val rawBottom = size.height * (1f - (1f - bounds.bottom) * remY)
+        val left = if (rawLeft.isFinite()) rawLeft else 0f
+        val top = if (rawTop.isFinite()) rawTop else 0f
+        val right = if (rawRight.isFinite()) maxOf(left, rawRight) else left
+        val bottom = if (rawBottom.isFinite()) maxOf(top, rawBottom) else top
+        return Rect(left, top, right, bottom)
     }
 
     /** Full source rectangle in pixels. Kept whole so a tapped cover or menu row is never cropped. */
@@ -67,7 +80,7 @@ internal data class MenuOrigin(
      * the whole rounded card/menu rectangle with zero transparent edge gap and zero stretch.
      */
     fun contentScale(progress: Float): Float {
-        val p = progress.coerceIn(0f, 1f)
+        val p = (if (progress.isFinite()) progress else 0f).coerceIn(0f, 1f)
         val remaining = 1f - p
         val widthFraction = bounds.width + (1f - bounds.width) * p
         val heightFraction = bounds.height + (1f - bounds.height) * p
@@ -86,24 +99,16 @@ internal data class MenuOrigin(
     fun revealScale(progress: Float): Float = contentScale(progress)
 
     fun cornerAt(progress: Float): Float {
-        val p = progress.coerceIn(0f, 1f)
-        val settle = 1f - smoothCurve(p)
-        if (style != TransitionStyle.Card) return cornerDp * settle
-        val midBloom = 4f * p * (1f - p) * 7f
-        return (cornerDp + midBloom) * settle
+        val p = (if (progress.isFinite()) progress else 1f).coerceIn(0f, 1f)
+        val settle = (1f - smoothCurve(p)).coerceAtLeast(0f)
+        val bloom = if (style == TransitionStyle.Card) (4f * p * (1f - p) * 7f).coerceAtLeast(0f) else 0f
+        return (cornerDp.coerceAtLeast(0f) + bloom) * settle
     }
 }
 
 internal fun smoothCurve(progress: Float): Float {
     val p = progress.coerceIn(0f, 1f)
     return p * p * (3f - 2f * p)
-}
-
-/** Tiled reveals use a short smoothstep ramp at both ends of travel. At progress 0
- * the layer is completely transparent, so detaching it cannot flash a stale crop. */
-internal fun menuRevealAlpha(progress: Float): Float {
-    val p = progress.coerceIn(0f, 1f)
-    return smoothCurve((p / .14f).coerceIn(0f, 1f))
 }
 
 /** Only a synchronous menu navigation can attach an origin. Do not reuse a tap after
@@ -170,13 +175,30 @@ internal class MenuNavigation(private val current: () -> Screen) {
 
 internal val LocalMenuNavigation = staticCompositionLocalOf<MenuNavigation?> { null }
 
-private class MenuOutline(private val bounds: Rect, private val cornerDp: Float, private val scale: Float) : Shape {
+/** Pure non-negative spatial effect curve for alpha; never overshoots [0, 1]. */
+internal fun effectAlpha(progress: Float): Float =
+    (if (progress.isFinite()) progress else 0f).coerceIn(0f, 1f)
+
+internal fun menuRevealAlpha(progress: Float): Float {
+    val p = (if (progress.isFinite()) progress else 0f).coerceIn(0f, 1f)
+    return smoothCurve((p / .14f).coerceIn(0f, 1f))
+}
+
+internal class MenuOutline(private val bounds: Rect, private val cornerDp: Float, private val scale: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val safeScale = scale.coerceAtLeast(.01f)
-        val radius = minOf(with(density) { cornerDp.coerceAtLeast(0f).dp.toPx() } / safeScale,
-            bounds.height / 2f, bounds.width / 2f).coerceAtLeast(0f)
-        return if (radius <= .001f) Outline.Rectangle(bounds)
-        else Outline.Rounded(RoundRect(bounds, CornerRadius(radius)))
+        val safeScale = if (scale.isFinite()) scale.coerceAtLeast(.01f) else 1f
+        val x1 = if (bounds.left.isFinite()) bounds.left else 0f
+        val x2 = if (bounds.right.isFinite()) bounds.right else x1
+        val y1 = if (bounds.top.isFinite()) bounds.top else 0f
+        val y2 = if (bounds.bottom.isFinite()) bounds.bottom else y1
+        val left = minOf(x1, x2)
+        val top = minOf(y1, y2)
+        val safeBounds = Rect(left, top, maxOf(left, x2), maxOf(top, y2))
+        val radiusDp = if (cornerDp.isFinite()) cornerDp.coerceAtLeast(0f) else 0f
+        val radius = minOf(with(density) { radiusDp.dp.toPx() } / safeScale,
+            safeBounds.height / 2f, safeBounds.width / 2f).coerceAtLeast(0f)
+        return if (radius <= .001f) Outline.Rectangle(safeBounds)
+        else Outline.Rounded(RoundRect(safeBounds, CornerRadius(radius, radius)))
     }
 
     override fun equals(other: Any?): Boolean = other is MenuOutline &&
@@ -191,8 +213,14 @@ private class MenuOutline(private val bounds: Rect, private val cornerDp: Float,
     val journey = LocalCoverJourney.current
     val layout = LocalLayout.current
     return menuAction(TransitionStyle.Menu,20f) {
-        if (anchor != null && journey != null && !layout.tv && !layout.reduce) journey.arm(anchor)
-        action()
+        val arm = anchor != null && journey != null && !layout.tv && !layout.reduce
+        if (arm) journey?.arm(anchor!!)
+        try {
+            action()
+        } catch (t: Throwable) {
+            if (arm) journey?.rollbackArm(anchor)
+            throw t
+        }
     }
 }
 
@@ -209,24 +237,34 @@ private class MenuOutline(private val bounds: Rect, private val cornerDp: Float,
         }
 }
 
-// Zero-slope start and end remove the initial teleport kick (the old 0.18/0.88 curve
-// started at ~4.9x average velocity) and settle gently without an abrupt stop.
+// Zero-slope start and end remove the initial teleport kick and settle gently.
 internal val pageEase = CubicBezierEasing(.28f, 0f, .16f, 1f)
 internal val returnEase = CubicBezierEasing(.30f, 0f, .20f, 1f)
 internal val sceneSpring = spring<Float>(dampingRatio = .90f, stiffness = 230f)
 internal val panelEase = CubicBezierEasing(.20f, .22f, .18f, 1f)
 
-/** Invert the timed return easing to keep the visible edge at the system gesture's progress. */
-internal fun backTime(progress: Float): Float {
-    val p = progress.coerceIn(0f, 1f)
-    if (p == 0f || p == 1f) return p
-    var low = 0f
-    var high = 1f
-    repeat(24) {
-        val mid = (low + high) * .5f
-        if (returnEase.transform(mid) < p) low = mid else high = mid
-    }
-    return (low + high) * .5f
+/** Spatial displacement and scale: gentle physical elasticity, never clamped mid-flight. */
+internal val spatialSpring = spring<Float>(dampingRatio = .84f, stiffness = 420f, visibilityThreshold = .001f)
+/** Cards, menus and larger containers expanding from a shared origin. */
+internal val emphasisSpring = spring<Float>(dampingRatio = .88f, stiffness = 520f, visibilityThreshold = .001f)
+/** Pure alpha and color: critically damped with zero overshoot. */
+internal val effectSpring = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 500f, visibilityThreshold = .001f)
+/** Compact critically damped spatial spring for TV surfaces. */
+internal val tvSpatialSpring = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 640f, visibilityThreshold = .001f)
+/** Exit spring keeps exits brisk without reverse bounce. */
+internal val exitSpatialSpring = spring<Float>(dampingRatio = .90f, stiffness = 460f, visibilityThreshold = .001f)
+
+internal fun pageMotionSpec(
+    opening: Boolean,
+    tv: Boolean,
+    peer: Boolean,
+    menu: Boolean,
+    style: TransitionStyle? = null
+): FiniteAnimationSpec<Float> = when {
+    tv -> effectSpring
+    menu -> emphasisSpring
+    opening -> spatialSpring
+    else -> exitSpatialSpring
 }
 
 internal fun movingCorner(progress: Float): Float {
@@ -253,7 +291,7 @@ internal fun ShellMotion.moves(incoming: Boolean) = when (this) {
     val tv = LocalLayout.current.tv
     val progress: State<Float> = if (!moving) remember { mutableFloatStateOf(1f) }
         else shared ?: scope.transition.animateFloat(transitionSpec = {
-            pageTiming(targetState == EnterExitState.Visible, tv, peer, origin != null, origin?.style)
+            pageMotionSpec(targetState == EnterExitState.Visible, tv, peer, origin != null, origin?.style)
         }, label = "页面行程") { state -> if (state == EnterExitState.Visible) 1f else 0f }
     return pageTravelLayer(progress, peer, direction, origin, page, parent, visible = moving)
 }
@@ -283,22 +321,22 @@ internal fun overlayDurationMs(reduced: Boolean, tv: Boolean, opening: Boolean):
 
 internal fun overlayAnimation(reduced: Boolean, tv: Boolean, opening: Boolean): FiniteAnimationSpec<Float> = when {
     reduced -> snap()
-    tv -> tween(overlayDurationMs(false, true, opening), easing = if (opening) pageEase else returnEase)
-    else -> sceneSpring
+    tv -> tvSpatialSpring
+    else -> effectSpring
 }
 
 @Composable internal fun Modifier.overlayMotion(progress: State<Float>): Modifier {
     val layout = LocalLayout.current
     return graphicsLayer {
-        val value = progress.value.coerceIn(0f, 1f)
-        alpha = value
+        val raw = if (progress.value.isFinite()) progress.value else 1f
+        alpha = effectAlpha(raw)
         if (layout.tv || layout.reduce) {
             translationY = 0f
             scaleX = 1f
             scaleY = 1f
         } else {
-            translationY = (1f - value) * 10.dp.toPx()
-            val scale = .985f + .015f * value
+            translationY = (1f - raw.coerceIn(-.2f, 1.2f)) * 10.dp.toPx()
+            val scale = (.985f + .015f * raw).coerceAtLeast(.90f)
             scaleX = scale
             scaleY = scale
         }
@@ -349,10 +387,9 @@ internal fun pageTiming(
             scaleY = 1f
             return@graphicsLayer
         }
-        val p = progress.value.coerceIn(0f, 1f)
-        val remaining = 1f - p
+        val raw = if (progress.value.isFinite()) progress.value else 1f
         if (tv) {
-            alpha = p
+            alpha = effectAlpha(raw)
             translationX = 0f
             translationY = 0f
             scaleX = 1f
@@ -361,29 +398,31 @@ internal fun pageTiming(
         }
         val directionSign = if (peer) direction else 1
         if (origin != null) {
-            val frame = origin.frame(size, p)
-            val scale = origin.contentScale(size, p).coerceAtLeast(.01f)
+            val frame = origin.frame(size, raw)
+            val scale = origin.contentScale(size, raw).coerceAtLeast(.01f)
             val overflowX = (size.width * scale - frame.width).coerceAtLeast(0f)
             val clipLeft = (overflowX * .5f) / scale
-            alpha = .35f + .65f * smoothCurve((p / .70f).coerceIn(0f, 1f))
+            alpha = effectAlpha(.35f + .65f * smoothCurve((raw.coerceIn(0f, 1f) / .70f).coerceIn(0f, 1f)))
             transformOrigin = TransformOrigin(0f, 0f)
             translationX = frame.left - overflowX * .5f
             translationY = frame.top
             scaleX = scale
             scaleY = scale
-            val rounded = (origin.cornerAt(p) * 2f).toInt() * .5f
+            val rounded = (origin.cornerAt(raw) * 2f).toInt() * .5f
             val sw = (frame.width.coerceAtLeast(0f) / scale * 2f).toInt() * .5f
             val sh = (frame.height.coerceAtLeast(0f) / scale * 2f).toInt() * .5f
             clip = true
             shape = if (rounded <= 0f) RectangleShape
-                else MenuOutline(Rect(clipLeft, 0f, clipLeft + sw, sh), rounded, (scale * 100f).toInt() / 100f)
+                else MenuOutline(Rect(clipLeft, 0f, (clipLeft + sw).coerceAtLeast(clipLeft), sh.coerceAtLeast(0f)),
+                    rounded, (scale * 100f).toInt() / 100f)
         } else {
+            val remaining = 1f - raw
             val travel = if (peer) size.width * .10f else 26.dp.toPx()
-            alpha = smoothCurve(((p - .10f) / .90f).coerceIn(0f,1f))
+            alpha = effectAlpha(smoothCurve(((raw - .10f) / .90f).coerceIn(0f, 1f)))
             transformOrigin = TransformOrigin(.5f, .5f)
             translationX = remaining * directionSign * travel
             translationY = 0f
-            val scale = 1f - (if (peer) 0f else .012f) * remaining
+            val scale = (1f - (if (peer) 0f else .012f) * remaining).coerceAtLeast(.90f)
             scaleX = scale
             scaleY = scale
             clip = false

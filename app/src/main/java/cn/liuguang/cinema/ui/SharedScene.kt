@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -21,12 +22,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import cn.liuguang.cinema.data.Film
 import kotlin.math.roundToInt
@@ -88,17 +90,42 @@ internal class CoverAnchor(val film: Film, val key: SharedArtworkKey) {
 internal class CoverJourney {
     private val frames = mutableStateListOf<CoverAnchor>()
     var stackDepth by mutableStateOf(0)
+        private set
     /** True from the tap until the cover lifts off. The origin's decorations fade meanwhile. */
     var opening by mutableStateOf(false)
     var flying by mutableStateOf(false)
+    var armSerial by mutableStateOf(0L)
+        private set
     val top: CoverAnchor? get() = frames.lastOrNull()
+    val frameCount: Int get() = frames.size
     /** The twin poster is the page in front, so the origin cover is not on screen. */
     val attached: Boolean get() = frames.lastOrNull()?.let { stackDepth > it.fromDepth } == true
 
+    fun updateDepth(depth: Int) {
+        stackDepth = depth.coerceAtLeast(0)
+    }
+
+    /** Idempotent: re-arming the live top frame never duplicates it or rewinds its origin depth. */
     fun arm(anchor: CoverAnchor) {
+        val existing = frames.indexOfFirst { it === anchor }
+        if (existing >= 0 && existing == frames.lastIndex) {
+            if (!opening) opening = true
+            return
+        }
+        if (existing >= 0) frames.removeAt(existing)
         anchor.fromDepth = stackDepth
         frames.add(anchor)
         opening = true
+        armSerial++
+    }
+
+    /** Drops a cover that armed a flight but never pushed past its origin depth. */
+    fun rollbackArm(anchor: CoverAnchor? = top) {
+        val target = anchor ?: return
+        if (target.fromDepth < stackDepth) return
+        while (frames.remove(target)) { }
+        opening = false
+        if (frames.isEmpty()) flying = false
     }
 
     fun pop() {
@@ -116,7 +143,7 @@ internal class CoverJourney {
 internal val LocalCoverJourney = staticCompositionLocalOf<CoverJourney?> { null }
 
 /** Critically damped: no overshoot to hand off, and the same curve runs in both directions. */
-internal val coverFlight = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 120f)
+internal val coverFlight = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 400f, visibilityThreshold = .001f)
 internal const val coverDetachMs = 84L
 internal const val coverSettleMs = 150
 internal const val coverExitMs = 230
@@ -165,7 +192,10 @@ internal fun Modifier.sharedArtwork(anchor: CoverAnchor, destination: Boolean = 
             }
             anchor.place(destination, it)
         }
-        .graphicsLayer { alpha = if (frame != null && journey.flying) 0f else 1f }
+        .graphicsLayer {
+            val hidden = frame != null && (journey.flying || (destination && journey.opening))
+            alpha = if (hidden) 0f else 1f
+        }
 }
 
 /**
@@ -178,13 +208,13 @@ internal fun Modifier.coverDecor(anchor: CoverAnchor, destination: Boolean = fal
     val layout = LocalLayout.current
     if (layout.tv || layout.reduce) return this
     val frame = journey.top?.takeIf { it === anchor }
-    val hidden = frame != null && (journey.flying || (!destination && journey.attached))
+    val hidden = frame != null && (journey.flying || journey.opening || (!destination && journey.attached))
     val alpha = animateFloatAsState(
         if (hidden) 0f else 1f,
         tween(if (hidden) coverDetachMs.toInt() else coverSettleMs, easing = returnEase),
         label = "封面装饰"
     )
-    return graphicsLayer { this.alpha = alpha.value }
+    return graphicsLayer { this.alpha = alpha.value.coerceIn(0f, 1f) }
 }
 
 @Composable
@@ -194,38 +224,66 @@ internal fun coverFlightActive(): Boolean {
 }
 
 /**
- * The single moving layer. It reads the flight clock in measure and draw only, so no page
- * recomposes while a cover travels.
+ * The single moving layer. The artwork subtree is measured once at its fixed destination
+ * size; every frame interpolates only graphicsLayer translation/scale and a quantized,
+ * cache-reused corner shape, without recomposing or remeasuring the image.
  */
 @Composable
 internal fun CoverFlightOverlay(journey: CoverJourney, progress: State<Float>, modifier: Modifier) {
     val anchor = journey.top ?: return
     if (!journey.flying) return
-    var host by remember { mutableStateOf(Offset.Zero) }
+    var host by remember(anchor) { mutableStateOf(Offset.Zero) }
+    val density = LocalDensity.current
+    val targetSize = remember(anchor) {
+        val rect = anchor.detail() ?: anchor.origin()
+        IntSize(
+            (rect?.width ?: 1f).roundToInt().coerceAtLeast(1),
+            (rect?.height ?: 1f).roundToInt().coerceAtLeast(1)
+        )
+    }
+    val targetModifier = remember(targetSize, density) {
+        Modifier.size(with(density) { targetSize.width.toDp() }, with(density) { targetSize.height.toDp() })
+    }
+    val shapeCache = remember(anchor) { HashMap<Long, RoundedCornerShape>() }
     Box(modifier.onPlaced { host = it.boundsInWindow().topLeft }) {
-        Box(Modifier
-            .layout { measurable, constraints ->
-                val from = anchor.origin()
-                val to = anchor.detail()
-                if (from == null || to == null) return@layout layout(0, 0) {}
-                val p = progress.value.coerceIn(0f, 1f)
-                val width = (from.width + (to.width - from.width) * p).roundToInt().coerceAtLeast(1)
-                val height = (from.height + (to.height - from.height) * p).roundToInt().coerceAtLeast(1)
-                val placeable = measurable.measure(Constraints.fixed(width, height))
-                val x = (from.left + (to.left - from.left) * p - host.x).roundToInt()
-                val y = (from.top + (to.top - from.top) * p - host.y).roundToInt()
-                layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(x, y) }
+        Box(targetModifier.graphicsLayer {
+            val from = anchor.origin()
+            val to = anchor.detail()
+            if (from == null || to == null) {
+                alpha = 0f
+                return@graphicsLayer
             }
-            .graphicsLayer {
-                val p = progress.value.coerceIn(0f, 1f)
-                val a = anchor.corners
-                val b = anchor.detailCorners
-                clip = true
-                shape = RoundedCornerShape(
-                    (a[0] + (b[0] - a[0]) * p).dp, (a[1] + (b[1] - a[1]) * p).dp,
-                    (a[2] + (b[2] - a[2]) * p).dp, (a[3] + (b[3] - a[3]) * p).dp
-                )
-            }) {
+            alpha = 1f
+            val p = progress.value.coerceIn(-.02f, 1.02f)
+            val w = from.width + (to.width - from.width) * p
+            val h = from.height + (to.height - from.height) * p
+            val scaleX = (w / targetSize.width).coerceAtLeast(.001f)
+            val scaleY = (h / targetSize.height).coerceAtLeast(.001f)
+            transformOrigin = TransformOrigin(0f, 0f)
+            translationX = from.left + (to.left - from.left) * p - host.x
+            translationY = from.top + (to.top - from.top) * p - host.y
+            this.scaleX = scaleX
+            this.scaleY = scaleY
+            val meanScale = ((scaleX + scaleY) * .5f).coerceAtLeast(.05f)
+            val a = anchor.corners
+            val b = anchor.detailCorners
+            var packed = 0L
+            val localDp = FloatArray(4)
+            for (i in 0..3) {
+                val screenDp = (a[i] + (b[i] - a[i]) * p.coerceIn(0f, 1f)).coerceAtLeast(0f)
+                val q = ((screenDp / meanScale) * 2f).roundToInt().coerceIn(0, 0x3FFF)
+                localDp[i] = q * .5f
+                packed = packed or ((q.toLong() and 0x3FFFL) shl (42 - i * 14))
+            }
+            var cached = shapeCache[packed]
+            if (cached == null) {
+                if (shapeCache.size > 128) shapeCache.clear()
+                cached = RoundedCornerShape(localDp[0].dp, localDp[1].dp, localDp[2].dp, localDp[3].dp)
+                shapeCache[packed] = cached
+            }
+            clip = true
+            shape = cached
+        }) {
             Artwork(anchor.film, anchor.key.wide, Modifier.fillMaxSize(), edge = true,
                 alignment = anchor.alignment, pin = anchor.pin)
         }

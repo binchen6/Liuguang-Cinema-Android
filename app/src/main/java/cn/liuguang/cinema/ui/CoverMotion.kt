@@ -19,7 +19,13 @@ import androidx.compose.ui.semantics.Role
     val source = remember { arrayOfNulls<LayoutCoordinates>(1) }
     return onPlaced { source[0] = it }.pressFeedback().combinedClickable(role=Role.Button,onClickLabel=label,
         onLongClickLabel=if (longClick == null) null else "更多操作",onLongClick=longClick) {
-        if (anchor != null && journey != null && !layout.tv && !layout.reduce) journey.arm(anchor)
-        if (navigation == null) open() else navigation.open(source[0],open,cornerDp = 22f,style = TransitionStyle.Card)
+        val arm = anchor != null && journey != null && !layout.tv && !layout.reduce
+        if (arm) journey?.arm(anchor!!)
+        try {
+            if (navigation == null) open() else navigation.open(source[0],open,cornerDp = 22f,style = TransitionStyle.Card)
+        } catch (t: Throwable) {
+            if (arm) journey?.rollbackArm(anchor)
+            throw t
+        }
     }
 }

@@ -774,14 +774,16 @@ internal enum class Drawer(val title: String) {
                         val chrome = remember {
                             androidx.compose.animation.core.MutableTransitionState(tvControls || layout.reduce)
                         }.apply { targetState = state.controls && state.drawer == null }
+                        // Alpha and slide share one duration and easing on both directions so
+                        // they settle together, and TV drawer entry fades chrome out smoothly.
+                        val chromeDuration = if (tvControls) 90 else 170
+                        val chromeSpec = tween<Float>(chromeDuration, easing = panelEase)
+                        val chromeSlideSpec = tween<androidx.compose.ui.unit.IntOffset>(chromeDuration, easing = panelEase)
                         androidx.compose.animation.AnimatedVisibility(chrome,
-                            enter = when {
-                                layout.reduce -> EnterTransition.None
-                                tvControls -> fadeIn(tween(110))
-                                else -> fadeIn(tween(98,easing=panelEase)) + slideInVertically(tween(170,easing=panelEase)) { it/45 }
-                            },
-                            exit = if (layout.reduce || tvControls && state.drawer!=null) ExitTransition.None
-                                else fadeOut(tween(98))) {
+                            enter = if (layout.reduce) EnterTransition.None
+                                else fadeIn(chromeSpec) + slideInVertically(chromeSlideSpec) { it / 12 },
+                            exit = if (layout.reduce) ExitTransition.None
+                                else fadeOut(chromeSpec) + slideOutVertically(chromeSlideSpec) { it / 12 }) {
                             val safeTv = if (compact) 12.dp else controlLayout.safeTv.coerceAtLeast(12.dp)
                             Box(Modifier.fillMaxSize().background(if(tvControls) tvShade else shading).then(if(compact) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.systemGestures)))
                                 .padding(horizontal = if (tvControls) safeTv else if (layout.small) 6.dp else 10.dp, vertical = if (tvControls) safeTv * .5f else 6.dp)) {

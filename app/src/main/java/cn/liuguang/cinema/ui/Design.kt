@@ -55,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import cn.liuguang.cinema.*
-import kotlinx.coroutines.isActive
 import cn.liuguang.cinema.R
 import cn.liuguang.cinema.data.*
 import coil3.compose.AsyncImage
@@ -709,29 +708,30 @@ private fun PinnedCover(pin: CoverPin, wide: Boolean, light: androidx.compose.ui
     val reduce = layout.reduce
     val scope = rememberCoroutineScope()
     val enter = remember { Animatable(if (reduce) 1f else 0f) }
-    var closing by remember { mutableStateOf(false) }
+    val closeJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     val initial = remember { FocusRequester() }
-    val finish: (() -> Unit) -> Unit = { action ->
-        if (!closing) {
-            closing = true
-            if (reduce) {
-                action()
-                closing = false
-            } else scope.launch {
-                try { enter.animateTo(0f, overlayAnimation(false, layout.tv, false)) } finally { action() }
-                if (isActive) {
-                    closing = false
-                    enter.snapTo(1f)
-                }
-            }
+    val closeUi: () -> Unit = {
+        closeJob[0]?.cancel()
+        if (reduce) dismiss()
+        else closeJob[0] = scope.launch {
+            var done = false
+            try {
+                enter.animateTo(0f, overlayAnimation(false, layout.tv, false))
+                done = true
+            } finally { if (done) dismiss() }
         }
+    }
+    // Business action executes immediately; dismissal only follows if the action itself kept us open.
+    val finish: (() -> Unit) -> Unit = { action ->
+        action()
+        closeUi()
     }
     LaunchedEffect(Unit) {
         if (!reduce) enter.animateTo(1f, overlayAnimation(false, layout.tv, true))
     }
     if (layout.tv) TvInitialFocus(initial)
     androidx.compose.ui.window.Dialog(
-        onDismissRequest = { finish(dismiss) },
+        onDismissRequest = { closeUi() },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Column(
@@ -750,7 +750,7 @@ private fun PinnedCover(pin: CoverPin, wide: Boolean, light: androidx.compose.ui
                 Text(text, style = typography.bodyMedium, color = palette.onSurfaceVariant)
             }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ finish(dismiss) },
+                TextButton({ closeUi() },
                     Modifier.focusRing().then(if (destructive) Modifier.focusRequester(initial) else Modifier)) { Text("取消") }
                 Spacer(Modifier.width(6.dp))
                 Action(approve, primary = !destructive,

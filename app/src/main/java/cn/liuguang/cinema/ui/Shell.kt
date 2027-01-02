@@ -161,11 +161,11 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
         if (player) {
             stageHeld = true
             browseHeld = true
-            playerPhase.animateTo(1f, tween(if (layout.tv) 126 else playerTransitionMs, easing = pageEase))
+            playerPhase.animateTo(1f, if (layout.tv) tvSpatialSpring else spatialSpring, initialVelocity = playerPhase.velocity)
             browseHeld = false
         } else {
             browseHeld = true
-            if (playerPhase.value > 0f) playerPhase.animateTo(0f, tween(if (layout.tv) 104 else playerTransitionMs, easing = returnEase))
+            if (playerPhase.value > 0f) playerPhase.animateTo(0f, if (layout.tv) tvSpatialSpring else exitSpatialSpring, initialVelocity = playerPhase.velocity)
             else playerPhase.snapTo(0f)
             stageHeld = false
         }
@@ -233,35 +233,59 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
     val journey = remember(model) { CoverJourney() }
     val flight = remember { Animatable(0f) }
     val flightState = remember(flight) { flight.asState() }
-    SideEffect { journey.stackDepth = path.size }
+    SideEffect { journey.updateDepth(path.size) }
     val anchor = if (sharedEnabled) journey.top else null
     val closing = anchor != null && path.size <= anchor.fromDepth
+    // Auto-rollback a ghost arm when no push actually advanced the stack depth.
+    LaunchedEffect(journey, journey.armSerial) {
+        if (journey.armSerial == 0L) return@LaunchedEffect
+        val armed = journey.top ?: return@LaunchedEffect
+        val confirmed = withTimeoutOrNull(600L) {
+            while (journey.stackDepth <= armed.fromDepth && journey.opening && journey.top === armed) delay(16L)
+            true
+        } == true
+        if (!confirmed && journey.top === armed && journey.stackDepth <= armed.fromDepth) {
+            journey.rollbackArm(armed)
+        }
+    }
     // One clock owns the cover in both directions, so the return is the arrival played back.
     LaunchedEffect(anchor, closing) {
         if (anchor == null) return@LaunchedEffect
         if (closing) {
-            if (anchor.origin() == null || anchor.detail() == null) { journey.trim(path.size); return@LaunchedEffect }
+            if (anchor.origin() == null || anchor.detail() == null) { journey.rollbackArm(anchor); return@LaunchedEffect }
+            var landed = false
             journey.flying = true
-            val landed = try { flight.animateTo(0f, coverFlight); true }
-                catch (cancel: CancellationException) { if (!isActive) throw cancel; false }
-            if (!landed) return@LaunchedEffect
-            journey.flying = false
-            flight.snapTo(0f)
-            journey.trim(path.size)
+            try {
+                flight.animateTo(0f, coverFlight)
+                landed = true
+            } finally {
+                journey.flying = false
+                if (landed) {
+                    if (flight.value > .001f) flight.snapTo(0f)
+                    journey.trim(path.size)
+                }
+            }
             return@LaunchedEffect
         }
         if (!journey.opening) return@LaunchedEffect
-        if (!anchor.ready) {
-            val found = withTimeoutOrNull(700L) { while (!anchor.ready) delay(8L) } != null
-            if (!found) { journey.opening = false; return@LaunchedEffect }
+        try {
+            if (!anchor.ready) {
+                val found = withTimeoutOrNull(700L) { while (!anchor.ready) delay(8L) } != null
+                if (!found) { journey.rollbackArm(anchor); return@LaunchedEffect }
+            }
+            delay(coverDetachMs)
+            if (journey.stackDepth <= anchor.fromDepth) { journey.rollbackArm(anchor); return@LaunchedEffect }
+            journey.opening = false
+            if (flight.value !in .001f..0.999f) flight.snapTo(0f)
+            journey.flying = true
+            try {
+                flight.animateTo(1f, coverFlight)
+            } finally {
+                journey.flying = false
+            }
+        } finally {
+            if (journey.top === anchor) journey.opening = false
         }
-        delay(coverDetachMs)
-        journey.opening = false
-        flight.snapTo(0f)
-        journey.flying = true
-        val landed = try { flight.animateTo(1f, coverFlight); true }
-            catch (cancel: CancellationException) { if (!isActive) throw cancel; false }
-        if (landed) journey.flying = false
     }
     val destination = remember(path,reduced) {
         Destination(path.last().takeUnless { path.size == 1 },path.size,menus.resolve(path,reduced))
@@ -294,7 +318,7 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
             // Bookkeeping clock for pane retention only. seekTo keeps currentState (the
             // outgoing pane) instead of letting animateTo reset it mid-transition.
             seek.seekTo(seek.fraction.coerceIn(0f,1f),destination)
-            seek.animateTo(destination,sceneSpring)
+            seek.animateTo(destination,spatialSpring)
         }
     }
     androidx.activity.compose.BackHandler(enabled = layout.tv && atRoot && model.screen == Screen.Home && !model.picker && !player) {
@@ -323,7 +347,7 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
             if (!sought || !unchanged()) return
             rollback = scope.launch {
                 val anim = movingAnim.value
-                if (anim != null) anim.animateTo(1f,sceneSpring,initialVelocity = gestureVelocity)
+                if (anim != null) anim.animateTo(1f,spatialSpring,initialVelocity = gestureVelocity)
                 if (unchanged()) {
                     seek.snapTo(destination)
                     settingsGesture = false
@@ -521,7 +545,7 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
                                 if (settingsGesture) return@LaunchedEffect
                                 val target = if (openingSettings) 1f else 0f
                                 if (!showSettings || reduced) openAnim.snapTo(target)
-                                else openAnim.animateTo(target,sceneSpring,initialVelocity = gestureVelocity)
+                                else openAnim.animateTo(target,spatialSpring,initialVelocity = gestureVelocity)
                             }
                             DisposableEffect(showSettings,openAnim) {
                                 if (showSettings) movingAnim.value = openAnim
@@ -544,13 +568,10 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
                             modifier = Modifier.fillMaxSize(),
                             contentKey = { it.page },
                             transitionSpec = {
-                                // The flight owns both page alphas while a cover travels, so the
-                                // entering pane must not fade on its own clock.
-                                val art = sharedEnabled && anchor != null &&
-                                    ((targetState.page == Screen.Detail && journey.opening) ||
-                                        (initialState.page == Screen.Detail && closing))
-                                ((if (art) EnterTransition.None else fadeIn(tween(340,easing = pageEase))) togetherWith
-                                    fadeOut(tween(if (art) coverExitMs else 260,easing = returnEase))).apply {
+                                // The pane's own spring layer is the sole owner of its alpha and
+                                // spatial travel. Outer retention holds outgoing panes until the
+                                // shared main clock settles without multiplying a second fade.
+                                (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished).apply {
                                     targetContentZIndex = targetState.depth.toFloat()
                                 }.using(null)
                             }
@@ -558,7 +579,6 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
                             val screen = destination.page ?: return@AnimatedContent
                             if (settingsHost && screen == Screen.Settings && destination.depth == 2)
                                 return@AnimatedContent
-                            // Every child page uses the same pane clock in AnimatedContent.
                             // Keep the page beneath a freshly opened player visible while the
                             // stage fades in. The player route itself has no scene content.
                             val shown = if (screen == Screen.Player && player && browseHeld)
@@ -583,21 +603,41 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
                             val openAnim = remember { Animatable(if (moving) 1f - routeOpen else 1f) }
                             LaunchedEffect(routeOpen, moving, reduced) {
                                 if (!moving || reduced) openAnim.snapTo(1f)
-                                else openAnim.animateTo(routeOpen,sceneSpring,initialVelocity = gestureVelocity)
+                                else openAnim.animateTo(routeOpen,spatialSpring,initialVelocity = gestureVelocity)
                             }
                             DisposableEffect(moving,openAnim) {
                                 if (moving) movingAnim.value = openAnim
                                 onDispose { if (movingAnim.value === openAnim) movingAnim.value = null }
+                            }
+                            // Parent page recedes with the same spatial spring on push and
+                            // rebounds symmetrically on pop.
+                            val recedingParent = !reduced && !layout.tv && motion == ShellMotion.Forward && !active
+                            val returningParent = !reduced && !layout.tv && motion == ShellMotion.Backward && active
+                            val recedeAnim = remember { Animatable(if (returningParent) 1f else 0f) }
+                            LaunchedEffect(recedingParent, returningParent) {
+                                when {
+                                    recedingParent -> recedeAnim.animateTo(1f, spatialSpring, initialVelocity = gestureVelocity)
+                                    returningParent -> recedeAnim.animateTo(0f, spatialSpring, initialVelocity = gestureVelocity)
+                                    else -> if (recedeAnim.value != 0f) recedeAnim.snapTo(0f)
+                                }
+                            }
+                            val recedeStyle = destination.origin?.style ?: origin?.style ?: target.origin?.style
+                            val detailReveal = remember { Animatable(if (artworkRoute) 0f else 1f) }
+                            LaunchedEffect(artworkRoute, closing) {
+                                if (artworkRoute && !closing) detailReveal.animateTo(1f, effectSpring)
+                                else detailReveal.snapTo(1f)
                             }
                             val travelProgress = if (moving) openAnim.asState() else null
                             val reveal = Modifier.pageTravel(this,motion,peerDirection(from,to),origin,shown,parent,moving,travelProgress)
                             CompositionLocalProvider(LocalTvFocus provides tvFocus,
                                 LocalMenuNavigation provides if (reduced || layout.tv) null else menus) {
                                 Box(Modifier.fillMaxSize().graphicsLayer {
-                                        alpha = if (artworkRoute && !closing) when {
-                                            journey.opening -> 0f
-                                            journey.flying -> smoothCurve(((flightState.value - .10f) / .90f).coerceIn(0f,1f))
-                                            else -> 1f
+                                        val rs = if (layout.tv) 1f else parentRecedeScale(recedeAnim.value, recedeStyle)
+                                        scaleX = rs
+                                        scaleY = rs
+                                        alpha = if (artworkRoute && shown == Screen.Detail) when {
+                                            closing -> effectAlpha(flightState.value)
+                                            else -> effectAlpha(detailReveal.value)
                                         } else 1f
                                 }.then(reveal).pageInput(active && shown == model.screen)) {
                                     scene(shown,shown == root)

@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import cn.liuguang.cinema.*
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable fun Field(label: String, value: String, modifier: Modifier = Modifier, secret: Boolean = false,
@@ -123,7 +122,7 @@ internal fun sheetDialogMaxWidth(tv: Boolean, rail: Boolean): Dp = when {
     } else Tool(Icons.Outlined.Close,"关闭",dismiss)
 }
 
-// A choice commits once, then stays composed until the sheet has finished hiding.
+// Business callbacks run immediately on submit; the exit spring is interruptible and never locks input.
 internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?> { null }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -134,26 +133,26 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
         val reduce = layout.reduce
         val scope = rememberCoroutineScope()
         val enter = remember { Animatable(if (reduce) 1f else 0f) }
-        var closing by remember { mutableStateOf(false) }
+        val closeJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
         val contentEntry = rememberTvGroupFocusEntry(layout.tv && !focusClose)
         val closeFocus = remember { FocusRequester() }
         LaunchedEffect(Unit) {
             if (!reduce) enter.animateTo(1f, overlayAnimation(false, layout.tv, true))
         }
         val close: () -> Unit = {
-            if (!closing) {
-                closing = true
-                if (reduce) {
-                    dismiss()
-                    closing = false
-                } else scope.launch {
-                    try { enter.animateTo(0f, overlayAnimation(false, layout.tv, false)) } finally { dismiss() }
-                    if (isActive) {
-                        closing = false
-                        enter.snapTo(1f)
-                    }
-                }
+            closeJob[0]?.cancel()
+            if (reduce) dismiss()
+            else closeJob[0] = scope.launch {
+                var done = false
+                try {
+                    enter.animateTo(0f, overlayAnimation(false, layout.tv, false))
+                    done = true
+                } finally { if (done) dismiss() }
             }
+        }
+        val submit: (() -> Unit) -> Unit = { commit ->
+            commit()
+            close()
         }
         if (layout.tv && focusClose) TvInitialFocus(closeFocus)
         Dialog(onDismissRequest=close,properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
@@ -168,7 +167,9 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
                         SheetClose(close, closeFocus)
                     }
                     Column(Modifier.fillMaxWidth().weight(1f, fill = false).trackGroupFocus(contentEntry).focusGroup(),
-                        verticalArrangement=Arrangement.spacedBy(10.dp), content = content)
+                        verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                        CompositionLocalProvider(LocalSheetSubmit provides submit) { content() }
+                    }
                 }
             }
         }
@@ -178,46 +179,32 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shape = RoundedCornerShape(topStart = 28.dp,topEnd = 28.dp)
     val scope = rememberCoroutineScope()
-    var closing by remember { mutableStateOf(false) }
+    val closeJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     val enter = remember { Animatable(if (reduce) 1f else 0f) }
     val initial = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         if (!reduce) enter.animateTo(1f, overlayAnimation(false, layout.tv, true))
     }
     if (layout.tv) TvInitialFocus(initial)
-    val submit: (() -> Unit) -> Unit = { commit ->
-        if (!closing) {
-            closing = true
-            commit()
-            if (reduce) dismiss()
-            else scope.launch {
-                try {
-                    enter.animateTo(0f, overlayAnimation(false, layout.tv, false))
-                    sheet.hide()
-                } finally {
-                    if (!sheet.isVisible) dismiss() else {
-                        closing = false
-                        enter.snapTo(1f)
-                    }
-                }
-            }
+    val close: () -> Unit = {
+        closeJob[0]?.cancel()
+        if (reduce) dismiss()
+        else closeJob[0] = scope.launch {
+            var done = false
+            try {
+                enter.animateTo(0f, overlayAnimation(false, layout.tv, false))
+                done = true
+            } finally { if (done) dismiss() }
         }
     }
+    val submit: (() -> Unit) -> Unit = { commit ->
+        commit()
+        close()
+    }
+    // ModalBottomSheet owns vertical travel; local enter clock only crossfades opacity.
     ModalBottomSheet(onDismissRequest = {
-        if (!closing) {
-            closing = true
-            if (reduce || !sheet.isVisible) {
-                dismiss()
-                closing = false
-            } else scope.launch {
-                try { enter.animateTo(0f, overlayAnimation(false, layout.tv, false)) } finally { dismiss() }
-                if (isActive) {
-                    closing = false
-                    enter.snapTo(1f)
-                    runCatching { sheet.show() }
-                }
-            }
-        }
+        closeJob[0]?.cancel()
+        dismiss()
     },sheetState = sheet, sheetMaxWidth = 640.dp,shape = shape,
         dragHandle = null, containerColor = Color.Transparent,contentColor = palette.onSurface,
         // Leave the clock over the scrim even when a long sheet fills the viewport.
@@ -227,17 +214,17 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
         contentWindowInsets = { WindowInsets(0) },
         scrimColor = Color(0x8206111b)) {
         Column(Modifier.fillMaxWidth().clip(shape).glass(shape,Optic.Standard,LocalDaylight.current.unifiedHeaderSurface.copy(.96f))
-            .overlayMotion(enter.asState())
+            .graphicsLayer { alpha = effectAlpha(enter.value) }
             .windowInsetsPadding(WindowInsets.safeDrawing.union(phoneBottom)
                 .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .imePadding().padding(horizontal = 18.dp).padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 9.dp)
                 .size(36.dp,4.dp).background(palette.outline.copy(.44f),glassPill))
-            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f),style = typography.titleLarge,fontWeight = FontWeight.Bold)
-                if (layout.tv) Box(Modifier.focusRequester(initial)) { Tool(Icons.Outlined.Close,"关闭") { submit {} } }
-                else Tool(Icons.Outlined.Close,"关闭") { submit {} }
+                if (layout.tv) Box(Modifier.focusRequester(initial)) { Tool(Icons.Outlined.Close,"关闭") { close() } }
+                else Tool(Icons.Outlined.Close,"关闭") { close() }
             }
             CompositionLocalProvider(LocalSheetSubmit provides submit) { content() }
         }
@@ -256,21 +243,21 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
     val formReduce = formLayout.reduce
     val formScope = rememberCoroutineScope()
     val formEnter = remember { Animatable(if (formReduce) 1f else 0f) }
-    var formClosing by remember { mutableStateOf(false) }
+    val formCloseJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     val formClose: () -> Unit = {
-        if (!formClosing) {
-            formClosing = true
-            if (formReduce) {
-                dismiss()
-                formClosing = false
-            } else formScope.launch {
-                try { formEnter.animateTo(0f, overlayAnimation(false, formLayout.tv, false)) } finally { dismiss() }
-                if (isActive) {
-                    formClosing = false
-                    formEnter.snapTo(1f)
-                }
-            }
+        formCloseJob[0]?.cancel()
+        if (formReduce) dismiss()
+        else formCloseJob[0] = formScope.launch {
+            var done = false
+            try {
+                formEnter.animateTo(0f, overlayAnimation(false, formLayout.tv, false))
+                done = true
+            } finally { if (done) dismiss() }
         }
+    }
+    val formSubmit: (() -> Unit) -> Unit = { commit ->
+        commit()
+        formClose()
     }
     val formEntry = rememberTvGroupFocusEntry(formLayout.tv, title)
     LaunchedEffect(Unit) {
@@ -292,7 +279,9 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
                         SheetClose(formClose)
                     }
                     Column(Modifier.fillMaxWidth().trackGroupFocus(formEntry).focusGroup(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CompositionLocalProvider(LocalSheetSubmit provides formSubmit) { content() }
+                    }
                 }
             }
         }

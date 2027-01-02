@@ -1,7 +1,6 @@
 package cn.liuguang.cinema
 
 import cn.liuguang.cinema.ui.moves
-import cn.liuguang.cinema.ui.backTime
 import cn.liuguang.cinema.ui.returnEase
 import cn.liuguang.cinema.ui.pageDurationMs
 import cn.liuguang.cinema.ui.pageTiming
@@ -179,14 +178,6 @@ class PhoneMotionTest {
             previousAlpha = alpha
         }
         assertEquals(1f,previousAlpha,.0001f)
-    }
-    @Test fun predictiveProgressFollowsFingerInBothDirections() {
-        for (step in (0..240) + (240 downTo 0)) {
-            val distance = step / 240f
-            assertEquals(distance,returnEase.transform(backTime(distance)),.0005f)
-        }
-        assertEquals(0f,backTime(0f),0f)
-        assertEquals(1f,backTime(1f),0f)
     }
     @Test fun pageCurvesStartAndEndAtRestWithoutTeleportKick() {
         for (curve in listOf(pageEase,returnEase)) {
