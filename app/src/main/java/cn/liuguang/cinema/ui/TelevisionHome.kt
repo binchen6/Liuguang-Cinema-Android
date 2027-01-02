@@ -170,7 +170,7 @@ import android.view.KeyEvent as NativeKey
         TvBackdrop(movie,if(live) "television" else LocalDaylight.current.landing,Modifier.matchParentSize())
         val edge = layout.safeTv
         val front = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(top=layout.tvBarHeight,bottom=edge*.48f)
+            .padding(top=layout.tvTopBarInset,bottom=edge*.48f)
         if(site==null) TvWelcome(model,live,front.padding(horizontal=edge))
         else Column(front) {
             if (full) Box(Modifier.weight(1f).padding(horizontal=edge).fillMaxWidth()) {

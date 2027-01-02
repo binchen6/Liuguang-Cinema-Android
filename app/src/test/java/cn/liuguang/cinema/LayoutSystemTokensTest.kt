@@ -1,0 +1,160 @@
+package cn.liuguang.cinema
+
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import cn.liuguang.cinema.data.LayoutMode
+import cn.liuguang.cinema.ui.FocusAnchor
+import cn.liuguang.cinema.ui.Layout
+import cn.liuguang.cinema.ui.TV_DEFAULT_FONT_BOOST
+import cn.liuguang.cinema.ui.TvFocusMemory
+import cn.liuguang.cinema.ui.UiControlMetrics
+import cn.liuguang.cinema.ui.UiRadius
+import cn.liuguang.cinema.ui.UiSpacing
+import cn.liuguang.cinema.ui.UiTypeSpec
+import cn.liuguang.cinema.ui.tabletDockSpace
+import cn.liuguang.cinema.ui.tvBarHeight
+import cn.liuguang.cinema.ui.tvTopBarInset
+import cn.liuguang.cinema.ui.tvTopBarTopOffset
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class LayoutSystemTokensTest {
+    @Test fun tokenTokensReadGeometryAndTypeWithSafeFallbacks() {
+        val json = JSONObject(
+            """
+            {
+              "geometry": {
+                "SpaceTiny": 6, "SpaceMedium": 20, "RadiusCard": 16, "RadiusControl": 10,
+                "PrimaryButtonHeight": 40, "SecondaryButtonHeight": 56, "ListRowHeight": 58, "IconButtonSize": 52
+              },
+              "type": { "Body": { "size": 17, "line": 25 } }
+            }
+            """.trimIndent()
+        )
+        val spacing = UiSpacing.fromTokens(json)
+        assertEquals(6.dp, spacing.tiny)
+        assertEquals(20.dp, spacing.medium)
+        assertEquals(12.dp, spacing.small) // falls back to default for missing key
+
+        val radius = UiRadius.fromTokens(json)
+        assertEquals(16.dp, radius.card)
+        assertEquals(10.dp, radius.control)
+
+        val metrics = UiControlMetrics.fromTokens(json)
+        assertEquals(48.dp, metrics.actionMinHeight) // 40 floored to accessible 48 minimum
+        assertEquals(56.dp, metrics.tagMinHeight)
+        assertTrue(metrics.entryMinHeight >= 58.dp)
+
+        assertEquals(17, UiTypeSpec.tokenSize(json, "Body", 15))
+        assertEquals(15, UiTypeSpec.tokenSize(json, "MissingRole", 15))
+        assertEquals(UiSpacing.Default, UiSpacing.fromGeometry(null))
+
+        val bad = JSONObject("""{"geometry":{"SpaceTiny":0,"SpaceMedium":-4}}""")
+        assertEquals(4.dp, UiSpacing.fromGeometry(bad).tiny)
+        assertEquals(16.dp, UiSpacing.fromGeometry(bad).medium)
+    }
+
+    @Test fun threeModeOverscanFontAndMetricsStayBoundedWithoutDoubleBoost() {
+        val tvRail = Layout(1280.dp, 720.dp, LayoutMode.Tv, false, "中")
+        val tvSmall = Layout(500.dp, 480.dp, LayoutMode.Tv, false, "中")
+        val tablet = Layout(1000.dp, 700.dp, LayoutMode.Tablet, false, "中")
+        val phone = Layout(390.dp, 840.dp, LayoutMode.Phone, false, "中")
+
+        assertFalse(tvSmall.rail)
+        assertEquals(16.dp, tvSmall.safeTv) // tv && !rail must still have non-zero overscan
+        assertTrue(tvRail.safeTv >= 24.dp && tvRail.safeTv <= 64.dp)
+        assertEquals(0.dp, tablet.safeTv)
+        assertEquals(0.dp, phone.safeTv)
+        assertTrue(tvRail.edge >= 16.dp && phone.edge >= 12.dp)
+
+        assertTrue(TV_DEFAULT_FONT_BOOST > 1f)
+        val scaleTv = UiTypeSpec.effectiveFontScale(1f, true)
+        assertEquals(TV_DEFAULT_FONT_BOOST, scaleTv, 1e-5f)
+        // Base TextStyle stays 15sp (no +4sp additive bump on top of the 1.18 density boost).
+        assertEquals(15.sp, UiTypeSpec.fontSize(15, true))
+        assertEquals(22.sp, UiTypeSpec.lineHeight(22, true))
+        val effectiveBodySp = 15f * scaleTv
+        assertTrue(effectiveBodySp in 16f..18.5f) // ~17.7sp, not (15+4)*1.18 = 22.42sp
+        assertEquals(1f, UiTypeSpec.effectiveFontScale(1f, false), 1e-5f)
+        assertEquals(15.sp, UiTypeSpec.fontSize(15, false))
+
+        val metrics = UiControlMetrics.Default
+        assertTrue(metrics.actionMinHeight >= 48.dp && metrics.tagMinHeight >= 48.dp && metrics.entryMinHeight >= 64.dp)
+    }
+
+    @Test fun tvTopBarInsetAndTabletDockSpaceAreUniformAndNonDuplicated() {
+        for (layout in listOf(Layout(1280.dp, 720.dp, LayoutMode.Tv, false, "中"),
+                             Layout(960.dp, 540.dp, LayoutMode.Tv, false, "中"),
+                             Layout(500.dp, 480.dp, LayoutMode.Tv, false, "中"))) {
+            assertEquals(layout.tvBarHeight + layout.tvTopBarTopOffset, layout.tvTopBarInset)
+            assertTrue(layout.tvTopBarTopOffset >= 6.dp)
+            assertTrue(layout.tvTopBarInset > layout.tvBarHeight)
+            assertTrue(layout.tvBarHeight >= 72.dp)
+        }
+
+        assertEquals(0.dp, tabletDockSpace(false, 96.dp))
+        assertEquals(0.dp, tabletDockSpace(false, 0.dp))
+        assertEquals(96.dp, tabletDockSpace(true, 96.dp))
+        assertEquals(80.dp, tabletDockSpace(true, 0.dp, fallback = 80.dp))
+    }
+
+    @Test fun focusMemoryStoresRecallsLruEvictsAndResolvesPreciseFallback() {
+        val memory = TvFocusMemory(capacity = 3)
+        memory.remember("home", "film-A", 0, "shelf-main")
+        memory.remember("live", "ch-12", 11, "group-news")
+        memory.remember("search", "result-9", 9)
+
+        val anchor = memory.recall("live")!!
+        assertEquals(FocusAnchor("ch-12", 11, "group-news"), anchor)
+        assertEquals("ch-12", memory.recall("live")!!.itemKey) // touch MRU
+
+        // Touch home again, then insert a fourth bucket: least-recently used ("search") evicts.
+        memory.remember("home", "film-A", 2, "shelf-main")
+        memory.remember("detail", "ep-3", 2)
+        assertEquals(3, memory.size)
+        assertNull(memory.recall("search"))
+        assertNotNull(memory.recall("live"))
+        assertEquals(2, memory.recall("home")!!.index)
+
+        // Exact key match wins even when stored index is stale; otherwise index clamps (precise fallback).
+        assertEquals(1, TvFocusMemory.resolveAnchorIndex(FocusAnchor("item-B", 99), listOf("item-A", "item-B")))
+        assertEquals(2, TvFocusMemory.resolveAnchorIndex(FocusAnchor("missing", 8), listOf("a", "b", "c")))
+        assertEquals(0, TvFocusMemory.resolveAnchorIndex(FocusAnchor("missing", 0), listOf("a", "b")))
+        assertEquals(1, TvFocusMemory.resolveAnchorIndex(null, listOf("a", "b"), defaultIndex = 1))
+        assertEquals(-1, TvFocusMemory.resolveAnchorIndex(anchor, emptyList()))
+        assertEquals(2, memory.resolveIndex("home", listOf("x", "y", "film-A"), defaultIndex = 0))
+
+        memory.clear("home")
+        assertNull(memory.recall("home"))
+        memory.clearAll()
+        assertEquals(0, memory.size)
+        assertSame(TvFocusMemory.shared, TvFocusMemory.shared)
+    }
+
+    @Test fun focusMemoryConcurrentReadsWritesNeverExceedBoundOrCorrupt() {
+        val memory = TvFocusMemory(capacity = 16)
+        val errors = Collections.synchronizedList(mutableListOf<Throwable>())
+        val latch = CountDownLatch(1)
+        val threads = (0 until 8).map { t ->
+            Thread {
+                latch.await()
+                try {
+                    for (i in 0 until 500) {
+                        val b = "bucket-${(i + t) % 24}"
+                        memory.remember(b, "item-${t * 500 + i}", i % 40, "sec-${i % 3}")
+                        val recalled = memory.recall(b)
+                        if (recalled != null) assertTrue(recalled.index in 0 until 40)
+                    }
+                } catch (e: Throwable) { errors.add(e) }
+            }.apply { start() }
+        }
+        latch.countDown()
+        threads.forEach { it.join(5_000L) }
+        assertTrue("concurrency errors: $errors", errors.isEmpty())
+        assertTrue(memory.size <= 16)
+    }
+}

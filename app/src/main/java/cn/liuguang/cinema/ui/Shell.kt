@@ -368,18 +368,19 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
     // Keep the live layer underneath the dock for the full return, including the last frame.
     val density = LocalDensity.current
     val dockHeight = remember(layout.width,layout.height,density.density,density.fontScale) { mutableStateOf(0.dp) }
-    val dockSpace = if (dockRetained && layout.tablet && layout.rail) {
-        dockHeight.value.takeIf { it > 0.dp } ?: 88.dp
-    } else 0.dp
+    val imeVisible = !layout.tv && WindowInsets.ime.getBottom(density) > 0
+    val dockSpace = tabletDockSpace(dockRetained && layout.tablet && layout.rail && !imeVisible, dockHeight.value)
     // Each destination owns its top inset while the outgoing page is still visible.
     // Moving the entire shell here made the source jump by the height of the status bar.
     // Root lists extend behind the floating dock and the gesture handle. Child pages
     // own their bottom inset so navigating never changes the exiting list's height.
+    // IME is handled on the content scene layer (never outer frame + dock), so inner
+    // forms receive the full IME inset and the dock never floats above the keyboard.
     val insets = if (!layout.rail) WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal) else WindowInsets.safeDrawing
     // TV overscan belongs to the content, not the entire window. The moving
     // surface and its parent keep the same full bounds through a push or pop.
     val safeFrame = Modifier.windowInsetsPadding(insets)
-        .padding(horizontal = layout.safeTv, vertical = layout.safeTv * .5f).imePadding()
+        .padding(horizontal = layout.safeTv, vertical = layout.safeTv * .5f)
     val frame = if (player || theatre) Modifier else safeFrame
     // Prepare the same scene that will be revealed, with the same constraints and
     // saveable state. Reparenting a movable LazyColumn on tap forced a second pass.
@@ -413,12 +414,13 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
             val status = if (layout.rail || screen.underStatusBar(layout)) Modifier
                 else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             val bottom = if (!layout.rail && !isRoot) Modifier.windowInsetsPadding(phoneBottom) else Modifier
-            val tvContent = if (theatre && screen != Screen.Home && screen != Screen.Detail) safeFrame else Modifier
+            val tvContent = if (theatre && screen != Screen.Home && screen != Screen.Detail) Modifier.padding(horizontal = layout.safeTv) else Modifier
             val bleed = if (!isRoot && !(theatre && screen == Screen.Detail)) Modifier.drawBehind {
                 drawRect(bleedColor)
             } else Modifier
             Box(Modifier.fillMaxSize()
                 .padding(bottom = if (hasDock) dockSpace else 0.dp)
+                .then(if (imeVisible) Modifier.imePadding() else Modifier)
                 .then(bleed).then(tvContent).then(status).then(bottom)) {
                 when (screen) {
                     Screen.Home -> CompositionLocalProvider(LocalCatalogNotice provides if (headerNotice) notices else null) { Home(model) }
@@ -456,7 +458,9 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
             scaleX = s
             scaleY = s
         }) {
-            Column(Modifier.weight(1f).then(if(tvRoot && !tvHome) Modifier.padding(top=layout.tvBarHeight) else Modifier)) {
+            Column(Modifier.weight(1f).then(if(tvRoot && !tvHome) Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                .padding(top = layout.tvTopBarInset) else Modifier)) {
                 Box(Modifier.weight(1f)) {
                     CoverSceneContainer(sharedEnabled,journey,Modifier.fillMaxSize().onPlaced { menus.container = it }) {
                         // The tab strip stays under the child scene. Retain only the immediate
@@ -467,7 +471,8 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
                                 val navAlpha = animateFloatAsState(if (rootSharedVisible) 1f else 0f,
                                     tween(if (rootSharedVisible) 360 else 420,
                                         easing = if (rootSharedVisible) pageEase else returnEase),label = "首页层")
-                                CompositionLocalProvider(LocalTvFocus provides tvFocus,LocalDockHeight provides dockHeight,
+                                CompositionLocalProvider(LocalTvFocus provides tvFocus,
+                                    LocalTvFocusMemory provides (tvFocus?.focusMemory ?: TvFocusMemory.shared),LocalDockHeight provides dockHeight,
                                     LocalMenuNavigation provides if (reduced || layout.tv) null else menus) {
                                 // One fading pane per direction: the child page owns the fade, so the
                                 // retained root stays opaque instead of adding a second full-screen layer.
@@ -489,7 +494,7 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
                                             reduced=reduced,onSwipe={ next ->
                                                 if (model.stack.size == 1 && !model.picker) model.go(next)
                                             }) { tab -> scene(tab,true) }
-                                        if (!theatre) Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {
+                                        if (!theatre && !imeVisible) Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {
                                             dockHeight.value = with(density) { it.height.toDp() }
                                         }) { PhoneDock(model,page,strip) }
                                     }
@@ -606,7 +611,7 @@ internal class SnackbarNoticeGate(private val repeatWindowMs: Long = 1_500L) {
             }
         }
         if (model.ready && tvRoot && tvFocus != null) {
-            Box(if (tvHome) Modifier else safeFrame) { TvNavigation(model,tvFocus) }
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) { TvNavigation(model,tvFocus) }
         }
         if (model.ready && (player || inline || stageHeld)) {
             val offset=if (dock) dockHeight.value.takeIf { it>0.dp } ?: 85.dp else 0.dp

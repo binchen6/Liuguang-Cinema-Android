@@ -26,8 +26,11 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 internal val Layout.tvBarHeight get() = if (height >= 560.dp) 88.dp else 72.dp
+internal val Layout.tvTopBarTopOffset: Dp get() = (safeTv * .38f).coerceIn(6.dp, 19.dp)
+internal val Layout.tvTopBarInset: Dp get() = tvBarHeight + tvTopBarTopOffset
 
 @Stable internal class TvFocus {
+    val focusMemory: TvFocusMemory = TvFocusMemory.shared
     val tab = FocusRequester()
     val primary = FocusRequester()
     val categories = FocusRequester()
@@ -65,8 +68,6 @@ internal val LocalTvFocus = staticCompositionLocalOf<TvFocus?> { null }
     val spacious = layout.width >= 1070.dp && LocalDensity.current.fontScale <= 1.40f
     val input = LocalInputModeManager.current
     val scale = LocalDensity.current.fontScale
-    val insets = if (home) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
-        .padding(start=layout.safeTv,end=layout.safeTv,top=(layout.safeTv*.38f).coerceAtMost(19.dp)) else Modifier
     val site = model.selected
     val showSource = home && site != null
     val barItems = remember(home, showSource) {
@@ -97,7 +98,10 @@ internal val LocalTvFocus = staticCompositionLocalOf<TvFocus?> { null }
             focus.top()
         }
     }
-    Row(Modifier.fillMaxWidth().then(insets).heightIn(min=layout.tvBarHeight)
+    Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+        .padding(horizontal = layout.safeTv)) {
+    Spacer(Modifier.height(layout.tvTopBarTopOffset))
+    Row(Modifier.fillMaxWidth().heightIn(min=layout.tvBarHeight)
         .onFocusChanged { focus.inHeader = it.hasFocus }
         .tvRelease(model.screen,enabled=(home || model.screen==Screen.Channel) && !model.picker) {
             if (!home) focus.channelMenu=true
@@ -163,6 +167,7 @@ internal val LocalTvFocus = staticCompositionLocalOf<TvFocus?> { null }
             TvIcon(Icons.Outlined.QrCode2,"扫码推送",Modifier.focusRequester(barReq("qr")).then(wrapBar("qr")), tint = fg, focusBg = fg, focusFg = palette.surface) { model.promptTvPush = true }
         }
         if(spacious || wide && (!home || model.selected == null) || !home && layout.width >= 720.dp) TvClock(Modifier.padding(start=8.dp),fg)
+    }
     }
 }
 

@@ -162,7 +162,9 @@ internal val LocalFold = compositionLocalOf<Fold?> { null }
         Backdrop("screening",Modifier.matchParentSize())
         if (film != null && (film.picture.isNotBlank() || film.wide.isNotBlank())) Artwork(film,true,Modifier.matchParentSize(),edge = true)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(ink.copy(.73f),ink.copy(.22f),ink.copy(.97f)))))
-        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+        Column(Modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CinemaMark(Modifier.size(24.dp))

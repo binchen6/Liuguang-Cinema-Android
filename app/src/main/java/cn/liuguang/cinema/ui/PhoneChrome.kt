@@ -52,6 +52,11 @@ internal val phoneBottom: WindowInsets
 
 internal val LocalDockHeight = compositionLocalOf<State<Dp>?> { null }
 
+/** Single source for tablet-rail bottom clearance: never double-added with IME or another dock offset. */
+internal fun tabletDockSpace(shouldReserve: Boolean, measured: Dp,
+                             fallback: Dp = UiControlMetrics.Default.dockFallbackHeight): Dp =
+    if (shouldReserve) (if (measured > 0.dp) measured else fallback) else 0.dp
+
 internal val phoneDockClearance: Dp
     @Composable get() {
         val layout = LocalLayout.current

@@ -62,6 +62,78 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+data class UiSpacing(
+    val tiny: Dp = 4.dp, val mini: Dp = 8.dp, val small: Dp = 12.dp, val medium: Dp = 16.dp,
+    val large: Dp = 24.dp, val xLarge: Dp = 32.dp, val huge: Dp = 48.dp
+) {
+    companion object {
+        val Default = UiSpacing()
+        fun fromTokens(tokens: JSONObject?): UiSpacing = fromGeometry(tokens?.optJSONObject("geometry"))
+        fun fromGeometry(g: JSONObject?): UiSpacing {
+            if (g == null) return Default
+            fun v(key: String, fallback: Dp) = g.optDouble(key, fallback.value.toDouble()).toFloat().let { if (it > 0f) it.dp else fallback }
+            return UiSpacing(v("SpaceTiny", 4.dp), v("SpaceMini", 8.dp), v("SpaceSmall", 12.dp), v("SpaceMedium", 16.dp),
+                v("SpaceLarge", 24.dp), v("SpaceXLarge", 32.dp), v("SpaceHuge", 48.dp))
+        }
+    }
+}
+
+data class UiRadius(
+    val tag: Dp = 7.dp, val control: Dp = 12.dp, val card: Dp = 14.dp,
+    val chip: Dp = 18.dp, val panel: Dp = 20.dp
+) {
+    companion object {
+        val Default = UiRadius()
+        fun fromTokens(tokens: JSONObject?): UiRadius = fromGeometry(tokens?.optJSONObject("geometry"))
+        fun fromGeometry(g: JSONObject?): UiRadius {
+            if (g == null) return Default
+            fun v(key: String, fallback: Dp) = g.optDouble(key, fallback.value.toDouble()).toFloat().let { if (it >= 0f) it.dp else fallback }
+            return UiRadius(v("RadiusTag", 7.dp), v("RadiusControl", 12.dp), v("RadiusCard", 14.dp),
+                v("RadiusChip", 18.dp), v("RadiusPanel", 20.dp))
+        }
+    }
+}
+
+data class UiControlMetrics(
+    val actionMinHeight: Dp = 48.dp, val entryMinHeight: Dp = 64.dp, val tagMinHeight: Dp = 48.dp,
+    val iconButtonSize: Dp = 48.dp, val inputMinHeight: Dp = 48.dp, val dockFallbackHeight: Dp = 80.dp
+) {
+    companion object {
+        val Default = UiControlMetrics()
+        const val MIN_TOUCH_HEIGHT = 48f
+        fun fromTokens(tokens: JSONObject?): UiControlMetrics = fromGeometry(tokens?.optJSONObject("geometry"))
+        fun fromGeometry(g: JSONObject?): UiControlMetrics {
+            if (g == null) return Default
+            fun floor(key: String, fallback: Dp) = g.optDouble(key, fallback.value.toDouble()).toFloat()
+                .let { it.dp }.coerceAtLeast(MIN_TOUCH_HEIGHT.dp)
+            return UiControlMetrics(
+                actionMinHeight = floor("PrimaryButtonHeight", 48.dp),
+                entryMinHeight = maxOf(floor("ListRowHeight", 48.dp), 64.dp),
+                tagMinHeight = floor("SecondaryButtonHeight", 48.dp),
+                iconButtonSize = floor("IconButtonSize", 48.dp),
+                inputMinHeight = floor("InputHeight", 48.dp),
+                dockFallbackHeight = Default.dockFallbackHeight
+            )
+        }
+    }
+}
+
+internal object UiTypeSpec {
+    fun effectiveFontScale(userScale: Float, tv: Boolean): Float =
+        if (tv) userScale * TV_DEFAULT_FONT_BOOST else userScale
+    // Single boost comes from Density.fontScale; base styles never add +4sp/+5sp on top of it.
+    fun fontSize(baseSp: Int, tv: Boolean): TextUnit = baseSp.sp
+    fun lineHeight(baseLineSp: Int, tv: Boolean): TextUnit = baseLineSp.sp
+    fun tokenSize(tokens: JSONObject?, key: String, fallback: Int): Int =
+        tokens?.optJSONObject("type")?.optJSONObject(key)?.optInt("size", fallback)?.takeIf { it > 0 } ?: fallback
+}
+
+internal fun tvHorizontalOverscan(width: Dp, tv: Boolean, rail: Boolean): Dp = when {
+    !tv -> 0.dp
+    rail -> (width * .045f).coerceIn(24.dp, 64.dp)
+    else -> 16.dp
+}
+
 data class Layout(val width: Dp, val height: Dp, val mode: LayoutMode, val reduce: Boolean, val size: String) {
     val tv get() = mode == LayoutMode.Tv
     val tablet get() = mode == LayoutMode.Tablet
@@ -70,8 +142,8 @@ data class Layout(val width: Dp, val height: Dp, val mode: LayoutMode, val reduc
     val compactCatalog get() = !tv && (small || !rail && width >= 545.dp && height < 465.dp)
     val wide get() = rail && width >= 840.dp
     val twoPanes get() = tablet && width >= 840.dp && height >= 520.dp
-    val safeTv get() = if (tv && rail) (width * .045f).coerceIn(24.dp,64.dp) else 0.dp
-    val edge get() = when { small -> 12.dp; tv && rail -> 16.dp; wide -> 24.dp; rail -> 20.dp; else -> 16.dp }
+    val safeTv get() = tvHorizontalOverscan(width, tv, rail)
+    val edge get() = when { small -> 12.dp; tv -> UiSpacing.Default.medium; wide -> 24.dp; rail -> 20.dp; else -> 16.dp }
     val gap get() = if (wide) 16.dp else if (small) 8.dp else 12.dp
     val minPoster get() = when (size) {
         "小" -> if (tv) 136.dp else 104.dp
@@ -86,9 +158,9 @@ val LocalPositive = staticCompositionLocalOf { Color(0xff54e4b8) }
 val LocalCanvas = staticCompositionLocalOf { Brush.verticalGradient(listOf(Color.Black, Color.Black)) as Brush }
 val palette: ColorScheme @Composable get() = MaterialTheme.colorScheme
 val typography: Typography @Composable get() = MaterialTheme.typography
-val radius = RoundedCornerShape(14.dp)
-val largeRadius = RoundedCornerShape(20.dp)
-val controlRadius = RoundedCornerShape(12.dp)
+val radius = RoundedCornerShape(UiRadius.Default.card)
+val largeRadius = RoundedCornerShape(UiRadius.Default.panel)
+val controlRadius = RoundedCornerShape(UiRadius.Default.control)
 
 @Composable internal fun Modifier.headerSurface(feather: Dp = 12.dp, divider: Boolean = false, alpha: Float = 1f): Modifier {
     val surface = LocalDaylight.current.unifiedHeaderSurface
@@ -177,7 +249,7 @@ fun CinemaTheme(model: CinemaModel, content: @Composable () -> Unit) {
     val television = systemTelevision()
     val tv = model.layoutMode == LayoutMode.Tv || model.layoutMode == LayoutMode.Auto && television
     val density = LocalDensity.current
-    val effectiveTextScale = if (tv) model.textScale * TV_DEFAULT_FONT_BOOST else model.textScale
+    val effectiveTextScale = UiTypeSpec.effectiveFontScale(model.textScale, tv)
     val font = remember(effectiveTextScale, density) { Density(density.density, density.fontScale * effectiveTextScale) }
     val systemReduce = remember(context) {
         runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
@@ -187,8 +259,8 @@ fun CinemaTheme(model: CinemaModel, content: @Composable () -> Unit) {
     val styles = remember(tv,fonts,isPlayer) {
         fun style(n: Int, h: Int, weight: FontWeight = FontWeight.Normal) = TextStyle(
             fontFamily = fonts.family(when { isPlayer -> "player"; n >= 20 -> "title"; else -> "body" }),
-            fontSize = (n + if (tv) 4 else 0).sp,
-            lineHeight = (h + if (tv) 5 else 0).sp, fontWeight = weight, letterSpacing = 0.sp)
+            fontSize = UiTypeSpec.fontSize(n, tv),
+            lineHeight = UiTypeSpec.lineHeight(h, tv), fontWeight = weight, letterSpacing = 0.sp)
         Typography(displayLarge = style(48,56), displayMedium = style(40,48),displaySmall = style(34,42),
             headlineLarge = style(30,40,FontWeight.Bold), headlineMedium = style(26,34,FontWeight.Bold),
             headlineSmall = style(22,30,FontWeight.Bold), titleSmall = style(15,22,FontWeight.Medium), labelSmall = style(12,18),
@@ -266,12 +338,7 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     Row(Modifier.fillMaxWidth().headerSurface(feather = 10.dp, divider = true)
         .padding(horizontal = LocalLayout.current.edge, vertical = 8.dp).heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (onBack != null) Tool(
-            Icons.AutoMirrored.Outlined.ArrowBack,
-            "返回",
-            if (LocalLayout.current.tv) Modifier.focusProperties { canFocus = false } else Modifier,
-            onBack
-        )
+        if (onBack != null) Tool(Icons.AutoMirrored.Outlined.ArrowBack, "返回", onBack)
         else if (title == "流光影院") Image(painterResource(R.drawable.app_icon), null, Modifier.size(38.dp))
         Text(title, Modifier.weight(1f), style = typography.headlineMedium, overflow = TextOverflow.Ellipsis, maxLines = 1)
         actions()
@@ -296,8 +363,8 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
                                modifier: Modifier,origin: ScanAnchor?,onClick: () -> Unit) {
     val colors = if (primary) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(
         containerColor = Color.Transparent, contentColor = palette.onSurface)
-    Button(onClick, modifier.heightIn(min = 48.dp).focusRing(controlRadius).then(if (primary || !enabled) Modifier else Modifier.glass(controlRadius,Optic.Control,palette.surfaceVariant.copy(.80f))), enabled, shape = controlRadius,
-        colors = colors, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp)) {
+    Button(onClick, modifier.heightIn(min = UiControlMetrics.Default.actionMinHeight).focusRing(controlRadius).then(if (primary || !enabled) Modifier else Modifier.glass(controlRadius,Optic.Control,palette.surfaceVariant.copy(.80f))), enabled, shape = controlRadius,
+        colors = colors, contentPadding = PaddingValues(horizontal = UiSpacing.Default.medium, vertical = 10.dp)) {
         if (icon != null) { ScanSourceIcon(origin,icon,null,Modifier.size(20.dp)); Spacer(Modifier.width(7.dp)) }
         Text(title, style = typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -314,7 +381,7 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     Entry(title,subtitle,icon,null,action)
 
 @Composable internal fun Entry(title: String, subtitle: String, icon: ImageVector, origin: ScanAnchor?, action: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).focusRing(stationary=true).clip(radius).menuAction(action)
+    Row(Modifier.fillMaxWidth().heightIn(min = UiControlMetrics.Default.entryMinHeight).focusRing(stationary=true).clip(radius).menuAction(action)
         .padding(vertical = 10.dp, horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(40.dp).clip(controlRadius).background(palette.primaryContainer), contentAlignment = Alignment.Center) {
@@ -350,7 +417,7 @@ fun Head(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSc
     }
 }
 @Composable fun Tag(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(Modifier.heightIn(min = 48.dp).focusRing(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
+    Box(Modifier.heightIn(min = UiControlMetrics.Default.tagMinHeight).focusRing(RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
         .semantics { this.selected = selected }.pressFeedback().clickable(role = Role.Tab, onClick = onClick).padding(vertical = 5.dp), contentAlignment = Alignment.Center) {
         Row(Modifier.glass(RoundedCornerShape(18.dp), Optic.Control, if (selected) LocalDaylight.current.choice else palette.surfaceContainerHigh.copy(.68f))
             .padding(horizontal = 15.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -540,7 +607,7 @@ private fun PinnedCover(pin: CoverPin, wide: Boolean, light: androidx.compose.ui
                 val person = cast[idx]
                 val photo = remember(person.profilePath) { TmdbService.imageUrl(store, person.profilePath, "w185") }
                 Column(
-                    Modifier.width(74.dp).clip(controlRadius).focusRing(controlRadius).focusable().padding(vertical = 4.dp),
+                    Modifier.width(74.dp).clip(controlRadius).padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
