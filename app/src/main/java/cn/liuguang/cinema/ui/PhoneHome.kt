@@ -14,6 +14,8 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
@@ -323,9 +325,6 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
     val showMenu = site != null && menu.isNotEmpty()
     val feed = rememberFeed(state)
     if (showFilter) FilterPanel(model,filters) { showFilter = false }
-    val currentRepo = remember(repositories,site?.hash) {
-        if (site == null) null else repositories.firstOrNull { r -> r.sites.any { it.hash == site.hash } }
-    }
     val grid = @Composable {
         LazyVerticalGrid(GridCells.Fixed(columns),Modifier.fillMaxSize().testTag("vod-list").then(feed.input),state,
             contentPadding = PaddingValues(top = if (hasHero) 0.dp else navHeight,
@@ -339,9 +338,6 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
                     if (state.firstVisibleItemIndex == 0) state.firstVisibleItemScrollOffset.toFloat() else 0f
                 } }
                 if (showMenu) full("categories") { Spacer(Modifier.height(categoryHeight)) }
-                model.repoSync?.takeIf { sync -> sync.running || currentRepo == null || currentRepo.origin == sync.origin }?.let { sync ->
-                    full("repo-sync") { RepoSyncPanel(model, sync, Modifier.padding(horizontal = 16.dp)) }
-                }
                 if (page.filters.isNotEmpty()) full("active-filters") {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         items(page.filters.entries.toList()) { (key,value) ->
@@ -457,9 +453,20 @@ internal fun List<Repository>.onlyLive(): Boolean = any { it.lives.isNotEmpty() 
         }
     }
     Box(Modifier.fillMaxSize().testTag("phone-home")) {
+        val pullState = rememberPullToRefreshState()
         if (site == null) grid() else PullToRefreshBox(
-            isRefreshing = model.repoSync?.running == true || (page.loading && films.isNotEmpty() && !page.more),
-            onRefresh = { model.refreshCurrentRepository() },modifier = Modifier.fillMaxSize()) { grid() }
+            isRefreshing = model.repoRefreshing,
+            onRefresh = { model.refreshCurrentRepository() },
+            modifier = Modifier.fillMaxSize(),
+            state = pullState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = model.repoRefreshing,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .padding(top = (navHeight - 6.dp).coerceAtLeast(8.dp))
+                )
+            }) { grid() }
         if (showMenu) {
             // Keep the same tab row and its horizontal scroll position while it moves
             // from just under the feature to its pinned position below the title.

@@ -227,7 +227,7 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
         }
         if (pinTabs) Box(Modifier.padding(horizontal=margin)) { tabs() }
         if (page.loading && films.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Box(Modifier.fillMaxSize()) {
+        val gridBody: @Composable () -> Unit = { Box(Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Fixed(count),state = state,
                 modifier = Modifier.fillMaxSize().testTag("vod-list").then(feed.input),
                 contentPadding = PaddingValues(start = margin,end = margin,
@@ -283,5 +283,19 @@ internal val LocalCatalogNotice = compositionLocalOf<SnackbarHostState?> { null 
             }
             NextCatalog(model,state,feed,films.size)
         }
+        }
+        if (site != null && !layout.tv) {
+            val pullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = model.repoRefreshing,
+                onRefresh = { model.refreshCurrentRepository() },
+                modifier = Modifier.fillMaxSize(),
+                state = pullState,
+                indicator = {
+                    androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                        state = pullState, isRefreshing = model.repoRefreshing,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp))
+                }) { gridBody() }
+        } else Box(Modifier.fillMaxSize()) { gridBody() }
     }
 }

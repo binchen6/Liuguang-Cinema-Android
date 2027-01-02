@@ -461,10 +461,11 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
     private var loadingDetail: Job? = null
     private var alternatives: Job? = null
     private var importing: Job? = null
-    internal var repoSync by mutableStateOf<RepoSyncState?>(null)
+    internal var repoRefreshing by mutableStateOf(false)
         private set
-    private var repoSyncJob: Job? = null
-    private var repoSyncRunId = 0L
+    private var repoRefreshJob: Job? = null
+    private var repoRefreshOrigin: String? = null
+    private val repoRefreshCoordinator = RepoRefreshCoordinator()
     private var resolving: Job? = null
     private var playbackAttemptId = 0L
     var preparingPlayback by mutableStateOf(false)
@@ -921,11 +922,14 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshSource(repo: Repository) {
-        if (busy) return
+        if (busy || repoRefreshing) return
         importing = work {
             busy = true
             try {
-                val fresh = catalog.refresh(repo)
+                val fresh = RepoRefreshCoordinator.withOriginLock(repo.origin) {
+                    val latest = catalog.entries.value.firstOrNull { it.origin == repo.origin } ?: repo
+                    catalog.refresh(latest)
+                }
                 if (screen == Screen.Sources || screen == Screen.Home) prepareDirectories(listOf(fresh))
                 message = if (fresh.usingBackup) "主地址暂不可用，已从备用地址更新" else "已刷新 ${fresh.name}"
             } finally {
@@ -935,101 +939,74 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshCurrentRepository() {
-        val site = selected ?: return
-        val repo = catalog.repositoryFor(site) ?: return
-        if (busy) { alert("仓库正在导入或更新，请稍候"); return }
-        repoSyncJob?.cancel()
-        val token = ++repoSyncRunId
+        val site = selected ?: run {
+            RepoRefreshCoordinator.log("skip_reentrant", "none", 0L, "reason=no_site")
+            return
+        }
+        val repo = catalog.repositoryFor(site) ?: run {
+            RepoRefreshCoordinator.log("skip_reentrant", RepoRefreshCoordinator.redactKey(site.source), 0L, "reason=no_repo")
+            return
+        }
+        if (busy || repoRefreshing || repoRefreshCoordinator.isRunning) {
+            RepoRefreshCoordinator.log("skip_reentrant", RepoRefreshCoordinator.redactKey(repo.origin), 0L,
+                if (busy) "reason=busy" else "reason=already_running")
+            return
+        }
         val origin = repo.origin
-        val repoName = repo.name
+        val originalHash = site.hash
+        val originalKey = site.key
         val canFetchConfig = repo.origin.web() || LocalRepositoryStorage.isManagedFile(repo.origin)
-        val engine = RepoSyncEngine<Site>(
-            parallel = 4,
-            perSiteTimeoutMs = 25_000L,
-            keyOf = { it.hash },
-            nameOf = { it.name },
-            safeError = { error ->
-                error.forUser().replace(Regex("https?://\\S+"), "远程地址")
-                    .replace(Regex("[\\r\\n\\t]+"), " ").trim().take(48)
-            },
-            emit = { snapshot ->
-                if (token == repoSyncRunId) {
-                    repoSync = snapshot
-                    if (snapshot.finished) message = snapshot.summary
-                }
-            }
-        )
+        repoRefreshing = true
+        repoRefreshOrigin = origin
         val job = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                engine.run(
-                    runId = token,
-                    origin = origin,
-                    repoName = repoName,
-                    sitesAfterSync = {
-                        catalog.entries.value.firstOrNull { it.origin == origin }?.sites.orEmpty()
-                    },
-                    syncRepo = {
-                        if (!canFetchConfig) "本地快照仓库，按现有清单刷新各站"
-                        else {
-                            val fresh = catalog.refresh(repo)
-                            if (fresh.usingBackup) "主地址不可用，已改用备用地址"
-                            else "已同步仓库清单（${fresh.sites.size} 站）"
-                        }
-                    },
-                    loadSite = { target ->
-                        currentCoroutineContext().ensureActive()
-                        if (token != repoSyncRunId) throw CancellationException("已被新的仓库同步取代")
-                        if (!target.builtIn && !catalog.authorized(target) && !catalog.canAutoEnable(target))
-                            throw UserProblem("组件待授权")
-                        val page = catalog.query(target, CatalogRequest("home"), reload = true)
-                        when {
-                            page.films.isNotEmpty() -> "${page.films.size} 部影片"
-                            page.categories.isNotEmpty() -> "${page.categories.size} 个分类"
-                            else -> "已返回空列表"
+            repoRefreshCoordinator.refresh(
+                origin = origin,
+                onRunning = { running ->
+                    repoRefreshOrigin = if (running) origin else null
+                    repoRefreshing = running
+                },
+                onMessage = { text -> message = text },
+                updateRepo = {
+                    if (canFetchConfig) {
+                        RepoRefreshCoordinator.withOriginLock(origin) {
+                            val latest = catalog.entries.value.firstOrNull { it.origin == origin } ?: repo
+                            catalog.refresh(latest)
                         }
                     }
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (token == repoSyncRunId) {
-                    val summary = "仓库同步未完成：${e.forUser().take(60)}"
-                    repoSync = repoSync?.copy(finished = true, summary = summary)
-                    message = summary
-                }
-            }
-            if (token == repoSyncRunId) {
-                val currentSel = selected
-                val updatedRepo = catalog.entries.value.firstOrNull { it.origin == origin }
-                if (currentSel != null && updatedRepo != null) {
-                    val replacement = updatedRepo.sites.firstOrNull { it.hash == currentSel.hash }
-                    if (replacement != null) {
-                        selected = replacement
-                        loadPage(page.category, page.filters, more = false, automatic = false, refresh = false)
-                    } else if (screen == Screen.Home && selected?.hash == currentSel.hash) {
-                        afterCatalogChange()
+                },
+                reloadSite = {
+                    withContext(Dispatchers.Main.immediate) {
+                        val currentSel = selected
+                        val stillInRepo = currentSel != null &&
+                            (currentSel.source == origin || catalog.repositoryFor(currentSel)?.origin == origin)
+                        // Never overwrite a site/repository the user switched to during refresh.
+                        if (stillInRepo) {
+                            val updatedRepo = catalog.entries.value.firstOrNull { it.origin == origin }
+                            val replacement = updatedRepo?.sites?.firstOrNull { it.hash == originalHash }
+                                ?: updatedRepo?.sites?.firstOrNull { it.key == originalKey }
+                                ?: updatedRepo?.sites?.firstOrNull()
+                            if (replacement != null) {
+                                shelves.clear()
+                                catalog.clearLookupCache(keepVerification = true)
+                                selected = replacement
+                                if (!store.flag("private")) store.put("active", replacement.hash)
+                                loadPage("", emptyMap(), more = false, automatic = false, refresh = true)
+                            }
+                        }
                     }
                 }
-            }
+            )
         }
-        repoSyncJob = job
+        repoRefreshJob = job
         job.invokeOnCompletion {
-            if (repoSyncJob === job) repoSyncJob = null
+            if (repoRefreshJob === job) repoRefreshJob = null
         }
-    }
-
-    fun cancelRepoSync() {
-        repoSyncJob?.cancel()
-    }
-
-    fun dismissRepoSync() {
-        if (repoSync?.running != true) repoSync = null
     }
 
     suspend fun refreshWhenIdle() {
         val network = connectivity ?: return
         snapshotFlow {
-            ready && !busy && !picker && playback == null && screen in Screen.primary && screen != Screen.Live
+            ready && !busy && !repoRefreshing && !picker && playback == null && screen in Screen.primary && screen != Screen.Live
         }.collectLatest { idle ->
             if (!idle) return@collectLatest
             // Leave first paint and foreground work alone. Changing screens cancels the active HTTP call.
@@ -1039,10 +1016,13 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                 val pending = catalog.entries.value.filter { it.automatic && it.origin.web() && it.attempted < slot }
                     .sortedByDescending { repo -> repo.sites.any { it.hash == selected?.hash } }
                 for (repo in pending) {
-                    if (store.flag("private") || network.activeNetwork == null ||
+                    if (store.flag("private") || repoRefreshing || network.activeNetwork == null ||
                         (network.isActiveNetworkMetered && !store.flag("repo.metered"))) break
                     try {
-                        catalog.refresh(repo)
+                        RepoRefreshCoordinator.withOriginLock(repo.origin) {
+                            val latest = catalog.entries.value.firstOrNull { it.origin == repo.origin }
+                            if (latest != null) catalog.refresh(latest)
+                        }
                         reconcileCatalog()
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* The previous catalog and failed-attempt status stay visible in Sources. */ }
@@ -1055,10 +1035,11 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelImport() { importing?.cancel(); busy = false; reconcileCatalog() }
     fun remove(repo: Repository) = work {
-        if (repoSync?.origin == repo.origin) {
-            ++repoSyncRunId
-            repoSyncJob?.cancel()
-            repoSync = null
+        if (repoRefreshOrigin == repo.origin) {
+            repoRefreshJob?.cancel()
+            repoRefreshJob = null
+            repoRefreshOrigin = null
+            repoRefreshing = false
         }
         catalog.remove(repo)
         afterCatalogChange()
@@ -1262,7 +1243,10 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                         catalog.query(site,CatalogRequest("category",id,number,filters),reload=refresh))
                 }
                 ensureActive()
-                if (selected !== site || catalog.find(site.hash) !== site) return@launch
+                if (selected !== site || catalog.find(site.hash) !== site) {
+                    if (selected === site && page.loading) page = page.copy(loading = false)
+                    return@launch
+                }
                 val films = (if (more) old.current.films + result.films else result.films).distinctBy { it.identity }
                 val retained = shelves.takeIf {
                     !needHome && preferredHome === old.home && shelfSite == site.hash &&

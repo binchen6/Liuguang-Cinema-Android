@@ -1,15 +1,25 @@
 package cn.liuguang.cinema.catalog
 
-import android.content.Intent
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.liuguang.cinema.BuildConfig
 import cn.liuguang.cinema.CinemaModel
-import cn.liuguang.cinema.MainActivity
 import cn.liuguang.cinema.data.*
-import kotlinx.coroutines.*
+import java.net.InetAddress
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -19,12 +29,6 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.net.InetAddress
-import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class RepoPullRefreshDeviceTest {
@@ -48,7 +52,7 @@ class RepoPullRefreshDeviceTest {
         return out.toByteArray()
     }
 
-    @Test(timeout = 180_000) fun pullRefreshSyncsWholeRepositoryInParallelAndIsolatesCancellation() = runBlocking(Dispatchers.IO) {
+    @Test(timeout = 180_000) fun pullRefreshUpdatesRepoOnlyAndGuardsReentryAndCancelReset() = runBlocking(Dispatchers.IO) {
         check(BuildConfig.DEBUG && app.packageName == "cn.liuguang.cinema.qa.debug")
         for (cmd in listOf("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard",
             "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${app.packageName}/cn.liuguang.cinema.MainActivity")) {
@@ -56,7 +60,6 @@ class RepoPullRefreshDeviceTest {
             withContext(Dispatchers.IO) { android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes() } }
         }
         withTimeout(25_000L) { while (!DirectoryForeground.available()) delay(100) }
-        android.util.Log.i("QaStage", "pull test foreground ok")
 
         val catalog = CinemaData.catalog
         catalog.load()
@@ -68,11 +71,9 @@ class RepoPullRefreshDeviceTest {
         val jarBytes = fixtureJar()
         val keys = listOf("alpha", "beta", "gamma", "delta", "epsilon")
         val paths = Collections.synchronizedList(mutableListOf<String>())
-        val inFlight = AtomicInteger()
-        val maxInFlight = AtomicInteger()
-        val blockLatch = CountDownLatch(1)
-        val blockingMode = AtomicBoolean(false)
-        val startedBlocks = AtomicInteger()
+        val repoRequests = AtomicInteger()
+        val blockRepo = AtomicBoolean(false)
+        val repoGate = AtomicReference(CountDownLatch(0))
 
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
@@ -80,6 +81,8 @@ class RepoPullRefreshDeviceTest {
                     val path = request.path.orEmpty()
                     paths.add(path)
                     if (path == "/repo.json") {
+                        repoRequests.incrementAndGet()
+                        if (blockRepo.get()) repoGate.get().await(15, TimeUnit.SECONDS)
                         val sites = JSONArray()
                         keys.forEachIndexed { idx, k ->
                             val apiName = if (idx == 0) "csp_SyncProbe" else "csp_SyncProbe${idx + 1}"
@@ -91,17 +94,8 @@ class RepoPullRefreshDeviceTest {
                     }
                     if (path == "/spider.jar") return MockResponse().setBody(okio.Buffer().write(jarBytes))
                     if (path.startsWith("/hit/")) {
-                        val now = inFlight.incrementAndGet()
-                        maxInFlight.updateAndGet { maxOf(it, now) }
-                        try {
-                            if (blockingMode.get()) {
-                                startedBlocks.incrementAndGet()
-                                blockLatch.await(12, TimeUnit.SECONDS)
-                            } else Thread.sleep(250)
-                            return MockResponse().setBody("""{"list":[{"vod_id":"x","vod_name":"ok"}]}""")
-                        } finally {
-                            inFlight.decrementAndGet()
-                        }
+                        Thread.sleep(150)
+                        return MockResponse().setBody("""{"list":[{"vod_id":"x","vod_name":"ok"}]}""")
                     }
                     return MockResponse().setResponseCode(404)
                 }
@@ -120,54 +114,54 @@ class RepoPullRefreshDeviceTest {
                 val model = ViewModelProvider(vmStore,
                     ViewModelProvider.AndroidViewModelFactory.getInstance(app.applicationContext as android.app.Application))[CinemaModel::class.java]
                 model.selected = targetSite
-                val repoJsonCountBefore = paths.count { it == "/repo.json" }
 
-                model.refreshCurrentRepository()
-                withTimeoutOrNull(60_000L) { while (model.repoSync?.running != false || model.repoSync == null) delay(80) }
-                    ?: error("run1 not finished: ${model.repoSync} paths=${paths.takeLast(15)}")
-                val sync = requireNotNull(model.repoSync)
-                assertEquals("All 5 repo sites must have status rows, got ${sync.rows}", keys.size, sync.rows.size)
-                assertEquals("All sites home sync succeeded, rows=${sync.rows}", keys.size, sync.successCount)
-                assertTrue("home requests must overlap, maxInFlight=${maxInFlight.get()}", maxInFlight.get() >= 2)
-                assertTrue("repo config must be re-fetched", paths.count { it == "/repo.json" } > repoJsonCountBefore)
-                for (k in keys) assertTrue("missing /hit/$k", paths.contains("/hit/$k"))
-                val firstRunId = sync.runId
+                // Run 1: pure repository update, reentrant pulls skipped, no sibling site fan-out.
+                val repoCountBefore = repoRequests.get()
+                blockRepo.set(true)
+                repoGate.set(CountDownLatch(1))
+                withContext(Dispatchers.Main.immediate) { model.refreshCurrentRepository() }
+                withTimeoutOrNull(10_000L) { while (!model.repoRefreshing) delay(50) }
+                    ?: error("repoRefreshing did not become true")
+                repeat(3) {
+                    withContext(Dispatchers.Main.immediate) { model.refreshCurrentRepository() }
+                }
+                delay(400)
+                assertEquals("Reentrant pull must not start another catalog.refresh", repoCountBefore + 1, repoRequests.get())
+                repoGate.get().countDown()
+                blockRepo.set(false)
+                withTimeoutOrNull(30_000L) { while (model.repoRefreshing) delay(60) }
+                    ?: error("repoRefreshing stuck true after run 1")
+                assertEquals(repoCountBefore + 1, repoRequests.get())
+                for (sibling in keys.drop(1)) {
+                    assertFalse("Pull refresh must not fan out to sibling site $sibling: ${paths.takeLast(30)}",
+                        paths.contains("/hit/$sibling"))
+                }
 
-                blockingMode.set(true)
-                android.util.Log.i("QaStage", "pull run1 ok rows=${sync.rows.size}")
-                model.selected = catalog.find(targetSite.hash) ?: targetSite
-                model.refreshCurrentRepository()
-                withTimeoutOrNull(25_000L) { while (startedBlocks.get() < 2) delay(60) }
-                    ?: error("run2 blocks not started: started=${startedBlocks.get()} sync=${model.repoSync} paths=${paths.takeLast(20)}")
-                model.cancelRepoSync()
-                withTimeoutOrNull(20_000L) { while (model.repoSync?.running != false) delay(80) }
-                    ?: error("run2 not cancelled: ${model.repoSync}")
-                val cancelled = requireNotNull(model.repoSync)
-                assertTrue(cancelled.summary.contains("已取消"))
-                assertTrue(cancelled.rows.none { it.stage == cn.liuguang.cinema.RepoSyncStage.Running || it.stage == cn.liuguang.cinema.RepoSyncStage.Queued })
-
-                blockingMode.set(false)
-                model.selected = catalog.find(targetSite.hash) ?: targetSite
-                model.refreshCurrentRepository()
-                withTimeoutOrNull(60_000L) { while (model.repoSync?.runId == cancelled.runId || model.repoSync?.running != false) delay(80) }
-                    ?: error("run3 not finished: ${model.repoSync}")
-                val third = requireNotNull(model.repoSync)
-                assertTrue(third.runId > cancelled.runId)
-                assertEquals(5, third.successCount)
-                assertFalse(third.summary.contains("已取消"))
+                // Run 2: removing/cancelling the refreshing repository resets the flag immediately.
+                withContext(Dispatchers.Main.immediate) { model.selected = catalog.find(targetSite.hash) ?: targetSite }
+                blockRepo.set(true)
+                repoGate.set(CountDownLatch(1))
+                withContext(Dispatchers.Main.immediate) { model.refreshCurrentRepository() }
+                withTimeoutOrNull(10_000L) { while (!model.repoRefreshing) delay(50) }
+                    ?: error("run 2 repoRefreshing did not become true")
+                model.remove(repo)
+                withTimeoutOrNull(10_000L) { while (model.repoRefreshing) delay(50) }
+                    ?: error("repoRefreshing stuck true after cancel/remove")
+                blockRepo.set(false)
+                repoGate.get().countDown()
+                tempRepo = null
                 runner.sendStatus(0, android.os.Bundle().apply { putString("stream",
-                    "\n[RepoPullQA] parallel maxInFlight=${maxInFlight.get()} sync1=${sync.summary} sync2=${cancelled.summary} sync3=${third.summary}\n") })
-                vmStore.clear()
+                    "\n[RepoPullQA] repoOnly repoRequests=${repoRequests.get()} reentrantSkipped=true cancelReset=true\n") })
             } finally {
-                blockingMode.set(false)
-                blockLatch.countDown()
+                blockRepo.set(false)
+                repoGate.get().countDown()
                 vmStore.clear()
                 tempRepo?.let { runCatching { catalog.remove(it) } }
                 store.put("repos", reposRawBefore)
                 store.flush("repos")
                 store.put("active", activeBefore)
                 catalog.entries.value = entriesBefore
-                kotlinx.coroutines.delay(500)
+                kotlinx.coroutines.delay(300)
             }
         }
         val restored = store.array("repos")

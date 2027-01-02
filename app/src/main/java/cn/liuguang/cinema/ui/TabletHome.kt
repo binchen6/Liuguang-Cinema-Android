@@ -91,56 +91,72 @@ import cn.liuguang.cinema.data.*
                 }
                 return@Column
             }
-            Row(Modifier.weight(1f).padding(top=6.dp),horizontalArrangement=Arrangement.spacedBy(20.dp)) {
-                if (split) {
-                    if(filters.isNotEmpty()) key(site.hash,page.category) {
-                        TabletFilters(model,filters,Modifier.width(left).fillMaxHeight().padding(bottom=bottom))
-                    } else {
-                        val h = (left * 1.13f).coerceIn(320.dp,470.dp).coerceAtMost(stageLimit)
-                        FeedList(Modifier.width(left).fillMaxHeight(),viewport=Modifier.testTag("tablet-shelf"),
-                            enabled=model.screen == Screen.Home && !model.picker,
-                            verticalArrangement = Arrangement.spacedBy(14.dp),contentPadding = PaddingValues(bottom=bottom)) {
-                            if(featured.isNotEmpty()) item("spotlight") {
-                                Spotlight(model,featured,Modifier.fillMaxWidth().height(h).clip(largeRadius).testTag("vod-featured"))
-                            }
-                            if(history.isNotEmpty()) {
-                                item("history") { Section("继续观看",action="全部") { model.go(Screen.History) } }
-                                items(history,key={ "last."+it.identity }) { film ->
-                                    val resume = remember(revision,film.identity) { model.store.resume(film) }
-                                    Row(Modifier.fillMaxWidth().focusRing().clip(radius).filmAction("继续播放") { model.open(film,playNow=true) },
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {
-                                        Artwork(film,true,Modifier.width(96.dp).aspectRatio(1.65f))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(film.name,style=typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                            Text(if(resume.finished) "已看完" else formatTime(resume.position),
-                                                style=typography.bodySmall,color=palette.onSurfaceVariant)
+            val body: @Composable () -> Unit = {
+                Row(Modifier.fillMaxSize().padding(top=6.dp),horizontalArrangement=Arrangement.spacedBy(20.dp)) {
+                    if (split) {
+                        if(filters.isNotEmpty()) key(site.hash,page.category) {
+                            TabletFilters(model,filters,Modifier.width(left).fillMaxHeight().padding(bottom=bottom))
+                        } else {
+                            val h = (left * 1.13f).coerceIn(320.dp,470.dp).coerceAtMost(stageLimit)
+                            FeedList(Modifier.width(left).fillMaxHeight(),viewport=Modifier.testTag("tablet-shelf"),
+                                enabled=model.screen == Screen.Home && !model.picker,
+                                verticalArrangement = Arrangement.spacedBy(14.dp),contentPadding = PaddingValues(bottom=bottom)) {
+                                if(featured.isNotEmpty()) item("spotlight") {
+                                    Spotlight(model,featured,Modifier.fillMaxWidth().height(h).clip(largeRadius).testTag("vod-featured"))
+                                }
+                                if(history.isNotEmpty()) {
+                                    item("history") { Section("继续观看",action="全部") { model.go(Screen.History) } }
+                                    items(history,key={ "last."+it.identity }) { film ->
+                                        val resume = remember(revision,film.identity) { model.store.resume(film) }
+                                        Row(Modifier.fillMaxWidth().focusRing().clip(radius).filmAction("继续播放") { model.open(film,playNow=true) },
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {
+                                            Artwork(film,true,Modifier.width(96.dp).aspectRatio(1.65f))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(film.name,style=typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                                Text(if(resume.finished) "已看完" else formatTime(resume.position),
+                                                    style=typography.bodySmall,color=palette.onSurfaceVariant)
+                                            }
+                                            Icon(Icons.Outlined.PlayCircle,"继续播放",tint=palette.secondary)
                                         }
-                                        Icon(Icons.Outlined.PlayCircle,"继续播放",tint=palette.secondary)
                                     }
                                 }
                             }
                         }
                     }
-                }
-                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-                    val cols = when(view) {
-                        CatalogLayout.List -> if(maxWidth >= 756.dp * scale) 2 else 1
-                        CatalogLayout.Wide -> layout.columns(maxWidth,true)
-                        else -> layout.columns(maxWidth)
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                        val cols = when(view) {
+                            CatalogLayout.List -> if(maxWidth >= 756.dp * scale) 2 else 1
+                            CatalogLayout.Wide -> layout.columns(maxWidth,true)
+                            else -> layout.columns(maxWidth)
+                        }
+                        val compressed = maxWidth < 461.dp
+                        LazyVerticalGrid(GridCells.Fixed(cols),state=state,modifier=Modifier.fillMaxSize().testTag("vod-list").then(feed.input),
+                            contentPadding = PaddingValues(bottom = feed.bottomInset(bottom,bottom)),
+                            verticalArrangement = Arrangement.spacedBy(17.dp),horizontalArrangement = Arrangement.spacedBy(layout.gap)) {
+                            if (!split && featured.isNotEmpty()) full("featured") { FilmBanner(model,featured.first(),compact=compressed) }
+                            if (!split && history.isNotEmpty() && landing) full("history") { ResumeRail(model,history) }
+                            if (!page.more && page.problem.isNotBlank() || films.isEmpty()) full("status") { CatalogProblem(model) }
+                            items(films.drop(featured.size),key = { it.identity }) { film -> CatalogPoster(model,film,layout=view) }
+                            if (page.more && page.problem.isNotBlank() && films.isNotEmpty()) full("append-error") { CatalogProblem(model) }
+                            if (page.loading && page.more) full("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        }
+                        NextCatalog(model,state,feed,films.size - featured.size)
                     }
-                    val compressed = maxWidth < 461.dp
-                    LazyVerticalGrid(GridCells.Fixed(cols),state=state,modifier=Modifier.fillMaxSize().testTag("vod-list").then(feed.input),
-                        contentPadding = PaddingValues(bottom = feed.bottomInset(bottom,bottom)),
-                        verticalArrangement = Arrangement.spacedBy(17.dp),horizontalArrangement = Arrangement.spacedBy(layout.gap)) {
-                        if (!split && featured.isNotEmpty()) full("featured") { FilmBanner(model,featured.first(),compact=compressed) }
-                        if (!split && history.isNotEmpty() && landing) full("history") { ResumeRail(model,history) }
-                        if (!page.more && page.problem.isNotBlank() || films.isEmpty()) full("status") { CatalogProblem(model) }
-                        items(films.drop(featured.size),key = { it.identity }) { film -> CatalogPoster(model,film,layout=view) }
-                        if (page.more && page.problem.isNotBlank() && films.isNotEmpty()) full("append-error") { CatalogProblem(model) }
-                        if (page.loading && page.more) full("loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    }
-                    NextCatalog(model,state,feed,films.size - featured.size)
                 }
+            }
+            if (layout.tv) Box(Modifier.weight(1f)) { body() }
+            else {
+                val pullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+                androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                    isRefreshing = model.repoRefreshing,
+                    onRefresh = { model.refreshCurrentRepository() },
+                    modifier = Modifier.weight(1f),
+                    state = pullState,
+                    indicator = {
+                        androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                            state = pullState, isRefreshing = model.repoRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp))
+                    }) { body() }
             }
         }
     }

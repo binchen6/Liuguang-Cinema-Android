@@ -7,7 +7,8 @@ import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.liuguang.cinema.BuildConfig
-import cn.liuguang.cinema.RepoSyncEngine
+import cn.liuguang.cinema.RepoRefreshCoordinator
+import cn.liuguang.cinema.RepoRefreshOutcome
 import cn.liuguang.cinema.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
@@ -488,31 +489,32 @@ class TwoRepoAdaptationDeviceTest {
             writeReport(key, report)
             log("$label playback done candidates=${candidates.size} resolved=${resolvedSites.get()} epSelect=${epSelectOk.get()}/${epAttempted.get()} line=${lineSwitchOk.get()}/${lineAttempted.get()}")
 
-            // 5) Real-network RepoSyncEngine check on a slice of sites (bounded parallel + cancel).
-            val slice = allSites.filter { !it.settingsDirectory }.take(16)
-            var finalSync: cn.liuguang.cinema.RepoSyncState? = null
-            val engine = RepoSyncEngine<Site>(
-                parallel = 4, perSiteTimeoutMs = 12_000L,
-                keyOf = { it.hash }, nameOf = { it.name },
-                safeError = { e -> cleanText(e.message, 40) },
-                emit = { s -> if (s.finished) finalSync = s }
-            )
-            runCatching {
-                engine.run(
-                    runId = 1L, origin = grantSiteRepo.origin, repoName = grantSiteRepo.name,
-                    sitesAfterSync = { slice },
-                    syncRepo = { catalog.refresh(grantSiteRepo); "已刷新仓库配置" }
-                ) { s ->
-                    val p = catalog.query(catalog.find(s.hash) ?: s, CatalogRequest("home"), reload = true)
-                    "${p.films.size} 部"
+            // 5) Repository-level pull refresh coordinator check (repo-only update + reentrancy guard).
+            var refreshRunningFlag = false
+            var refreshUpdates = 0
+            val outcomes: Pair<RepoRefreshOutcome, RepoRefreshOutcome> = coroutineScope {
+                val coordinator = RepoRefreshCoordinator(timeoutMs = 25_000L)
+                val refreshGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val refreshStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val firstRun = async {
+                    coordinator.refresh(
+                        origin = grantSiteRepo.origin,
+                        onRunning = { refreshRunningFlag = it },
+                        onMessage = {},
+                        updateRepo = { refreshUpdates++ },
+                        reloadSite = { refreshStarted.complete(Unit); refreshGate.await() }
+                    )
                 }
+                refreshStarted.await()
+                val secondRun = coordinator.refresh(grantSiteRepo.origin, {}, {}, {}, {})
+                refreshGate.complete(Unit)
+                Pair(firstRun.await(), secondRun)
             }
-            val syncState = finalSync
-            report.put("repoSyncEngineDevice", JSONObject().put("finished", syncState?.finished == true)
-                .put("rows", syncState?.rows?.size ?: 0).put("success", syncState?.successCount ?: 0)
-                .put("failed", syncState?.failedCount ?: 0).put("summary", syncState?.summary ?: "未完成"))
+            report.put("repoRefreshCoordinatorDevice", JSONObject()
+                .put("first", outcomes.first.name).put("reentrant", outcomes.second.name)
+                .put("repoUpdates", refreshUpdates).put("runningReset", !refreshRunningFlag))
             writeReport(key, report)
-            log("$label finished sync=${syncState?.summary}")
+            log("$label finished repoRefresh first=${outcomes.first.name} reentrant=${outcomes.second.name}")
         } catch (e: Throwable) {
             report.put("fatalException", cleanText(e.javaClass.name + ": " + e.message, 160))
             writeReport(key, report)
