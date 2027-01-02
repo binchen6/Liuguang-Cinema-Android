@@ -45,11 +45,36 @@ public final class Local {
         scope = current();
         site = siteKey;
     }
+    private static final java.util.regex.Pattern CRED_LOCAL_KEY = java.util.regex.Pattern.compile(
+        "(?i)(cookie|token|(?:^|[._-])ck(?:$|[._-])|auth|session|sessdata|bduss|__puus|__pus|quark|alipan|aliyun|pikpak|tianyi|ctyun|cloud189|xunlei|thunder|115|123|(?:^|[._-])(?:uc|bd|ali)(?:$|[._-]))");
+
+    private String mirrorKey(String key) {
+        String tag = site.replaceAll("[^A-Za-z0-9._-]", "");
+        if (tag.isEmpty()) tag = Integer.toHexString(site.hashCode());
+        if (tag.length() > 24) tag = tag.substring(0, 16) + Integer.toHexString(site.hashCode()).substring(0, 8);
+        return "local.cookie." + tag + "." + key;
+    }
+
     public String get(String key) {
         synchronized (scope) {
             Map<String,String> values = scope.sites.get(site);
-            return values == null ? null : values.get(key);
+            if (values != null && values.containsKey(key)) return values.get(key);
         }
+        if (key != null && CRED_LOCAL_KEY.matcher(key).matches()) {
+            try {
+                String saved = Prefers.get(mirrorKey(key), null);
+                if (saved != null && !saved.isEmpty() && !saved.contains("lg_site=")) {
+                    synchronized (scope) {
+                        scope.sites.computeIfAbsent(site, ignored -> new LinkedHashMap<>()).put(key, saved);
+                    }
+                    cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog("Local credential rehydrated from prefs");
+                    return saved;
+                }
+            } catch (Throwable e) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog("Local read fallback error ex=" + e.getClass().getSimpleName());
+            }
+        }
+        return null;
     }
     public void set(String key, String value) {
         if (key == null || key.length() > 256 || value == null || value.length() > VALUE)
@@ -59,14 +84,42 @@ public final class Local {
             if (values.size() >= KEYS && !values.containsKey(key)) throw new IllegalArgumentException();
             values.put(key, value);
         }
+        if (CRED_LOCAL_KEY.matcher(key).matches() && key.length() <= 180 && !value.isEmpty() && !value.contains("lg_site=")) {
+            try {
+                Prefers.put(mirrorKey(key), value);
+            } catch (Throwable e) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog("Local mirror save failed ex=" + e.getClass().getSimpleName());
+            }
+        }
     }
     public void delete(String key) {
         synchronized (scope) {
             Map<String,String> values = scope.sites.get(site);
             if (values != null) values.remove(key);
         }
+        if (key != null && CRED_LOCAL_KEY.matcher(key).matches() && key.length() <= 180) {
+            try {
+                Prefers.put(mirrorKey(key), "");
+            } catch (Throwable e) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog("Local mirror delete failed ex=" + e.getClass().getSimpleName());
+            }
+        }
     }
-    public void clear() { synchronized (scope) { scope.sites.remove(site); } }
+    public void clear() {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        synchronized (scope) {
+            Map<String,String> values = scope.sites.remove(site);
+            if (values != null) keys.addAll(values.keySet());
+        }
+        for (String key : keys) {
+            if (key != null && CRED_LOCAL_KEY.matcher(key).matches() && key.length() <= 180) {
+                try { Prefers.put(mirrorKey(key), ""); }
+                catch (Throwable e) {
+                    cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog("Local clear mirror failed ex=" + e.getClass().getSimpleName());
+                }
+            }
+        }
+    }
     public static void clearAll() {
         Scope current = current();
         synchronized (current) { current.sites.clear(); }

@@ -100,7 +100,11 @@ class DriveMediaAccess private constructor(
             .removeHeader("Cookie2").removeHeader("X-Emby-Token")
         publicHeaders.forEach { (name,value) -> builder.header(name,value) }
         if (original && credentialed && Servers.allowDriveCookie(login.provider,address)) {
-            val base = login.cookie() ?: throw IOException("网盘账号已变化，请重新选择文件")
+            val base = login.cookie() ?: run {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                    "DriveMediaAccess missing cookie provider=${login.provider.name} expiredOrChanged=true")
+                throw IOException("网盘账号已变化，请重新选择文件")
+            }
             val merged = cookies?.merge(address,base) ?: base
             if (merged.isBlank() || !login.current()) throw IOException("网盘授权已失效，请重新选择文件")
             builder.header("Cookie",merged)

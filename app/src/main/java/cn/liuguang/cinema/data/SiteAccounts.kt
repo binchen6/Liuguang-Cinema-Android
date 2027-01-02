@@ -583,20 +583,28 @@ internal class SiteAccounts(private val store: Vault) {
     suspend fun refreshAccess(site: Site, transport: LoginTransport = officialLogin) {
         val login = LoginSite.ALI
         val (id,account) = synchronized(store) {
-            if (status(site,login) != SiteAccess.SHARED) return
+            if (status(site,login) !in setOf(SiteAccess.SHARED, SiteAccess.LINKED)) return
             val owner = CloudCredentials.preferred(store,Provider.ALI) ?: return
             if (!owner.aliWeb || owner.expiresAt > System.currentTimeMillis()+45_000L) return
             effectiveRow(site,login)?.text("id") to owner
         }
+        cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+            "refreshAccess start site=${site.key.take(16)} oldExp=${account.expiresAt}")
         val active = try { withTimeoutOrNull(15_000L) { AliSession.active(account,store,transport) } }
             catch (e: CancellationException) { throw e }
-            catch (_: Exception) { null }
+            catch (e: Exception) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                    "refreshAccess failed ex=${e.javaClass.simpleName}")
+                null
+            }
         currentCoroutineContext().ensureActive()
         if (active == null) throw UserProblem("阿里云盘续期失败，请检查网络或重新登录")
         synchronized(store) {
-            if (effectiveRow(site,login)?.text("id") != id || status(site,login) != SiteAccess.SHARED ||
+            if (effectiveRow(site,login)?.text("id") != id || status(site,login) !in setOf(SiteAccess.SHARED, SiteAccess.LINKED) ||
                 active != CloudCredentials.preferred(store,Provider.ALI)) throw UserProblem("账号或授权已变化，请重新选择")
         }
+        cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+            "refreshAccess ok newExp=${active.expiresAt} tokenSha=${active.secret.sha256().take(12)}")
     }
 
     private fun pruneWhere(remove: (String,JSONObject) -> Boolean) = synchronized(store) {

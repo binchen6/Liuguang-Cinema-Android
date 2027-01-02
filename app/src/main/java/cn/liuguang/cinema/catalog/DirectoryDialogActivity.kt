@@ -259,6 +259,7 @@ internal class DirectoryWindow private constructor(
         // Flush any credential file or pref edits committed right before dialog dismissal.
         nativeCreds?.let { edits ->
             runCatching { owner.diffNativeCredentialFiles(fileSnapshot, edits) }
+                .onFailure { DirectoryNativeCredentials.debugLog("window cancel diff failed ex=${it.javaClass.simpleName}") }
             edits.changes()?.let { delta -> runCatching { bridge.stageNativeCredentials(delta) } }
         }
         runCatching { bridge.cancelWindow(ticket) }
@@ -356,6 +357,11 @@ internal class DirectoryWindow private constructor(
         if (!closed.compareAndSet(false,true)) return
         windows.remove(ticket,this)
         ready.countDown()
+        nativeCreds?.let { edits ->
+            runCatching { owner.diffNativeCredentialFiles(fileSnapshot, edits) }
+                .onFailure { DirectoryNativeCredentials.debugLog("window close diff failed ex=${it.javaClass.simpleName}") }
+            edits.changes()?.let { delta -> runCatching { bridge.stageNativeCredentials(delta) } }
+        }
         activity?.let { view -> view.runOnUiThread { if (!view.isFinishing) view.finish() } }
     }
 

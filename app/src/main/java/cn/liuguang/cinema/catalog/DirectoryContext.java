@@ -32,6 +32,22 @@ final class DirectoryContext extends Application {
     private final ThreadLocal<DirectoryNativeCredentials.Edits> nativeCreds = new ThreadLocal<>();
     private final java.util.concurrent.CopyOnWriteArrayList<DirectoryNativeCredentials.Edits> nativeCredStack =
         new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final Map<String, String> restoredNativeFileHashes = new HashMap<>();
+    private final Set<String> nativeOwnedRelPaths = new HashSet<>();
+    private final DirectoryNativeCredentials.Edits sessionNativeEdits = new DirectoryNativeCredentials.Edits();
+    private volatile IReadPublic sessionNativeSink;
+    private final com.github.catvod.utils.Path.NativeCredentialHook nativeFileHook =
+        new com.github.catvod.utils.Path.NativeCredentialHook() {
+            @Override public boolean preferLocalFile(File file) {
+                return DirectoryContext.this.preferLocalNativeFile(file);
+            }
+            @Override public void onNativeFileWritten(File file, byte[] bytes) {
+                DirectoryContext.this.captureNativeFileNow(file, bytes, true);
+            }
+            @Override public void onNativeFileDeleted(File file) {
+                DirectoryContext.this.recordNativeFileDeleted(file);
+            }
+        };
     void editSettings(DirectoryOptions.Edits changes) {
         if (changes == null || isolated) edits.remove();
         else edits.set(changes);
@@ -59,8 +75,9 @@ final class DirectoryContext extends Application {
         changes = DirectoryWindow.currentNativeCreds(this);
         if (changes != null) return changes;
         if (isolated) return null;
+        if (sessionNativeSink != null) return sessionNativeEdits;
         int size = nativeCredStack.size();
-        return size > 0 ? nativeCredStack.get(size - 1) : null;
+        return size > 0 ? nativeCredStack.get(size - 1) : sessionNativeEdits;
     }
     synchronized void restoreSettings(String raw) {
         if (isolated || raw == null || raw.isEmpty()) return;
@@ -103,22 +120,29 @@ final class DirectoryContext extends Application {
         try {
             org.json.JSONObject root = new org.json.JSONObject(raw);
             org.json.JSONObject prefsObj = root.optJSONObject("prefs");
+            int restoredPrefs = 0;
             if (prefsObj != null) {
                 java.util.Iterator<String> nsIt = prefsObj.keys();
                 while (nsIt.hasNext()) {
                     String ns = nsIt.next();
                     org.json.JSONObject fields = prefsObj.optJSONObject(ns);
                     if (fields == null) continue;
-                    Preferences prefs = stores.computeIfAbsent(ns, Preferences::new);
+                    Preferences prefs;
+                    synchronized (this) { prefs = stores.computeIfAbsent(ns, Preferences::new); }
                     java.util.Iterator<String> kIt = fields.keys();
                     while (kIt.hasNext()) {
                         String key = kIt.next();
                         Object value = fields.opt(key);
-                        if (value instanceof String && !prefs.localOverrides.contains(key)) prefs.data.put(key, value);
+                        synchronized (prefs) {
+                            boolean before = prefs.data.containsKey(key);
+                            DirectoryNativeCredentials.restorePrefEntry(prefs.data, prefs.localOverrides, prefs.locallyCleared, key, value);
+                            if (value instanceof String && (before || prefs.data.get(key) != null)) restoredPrefs++;
+                        }
                     }
                 }
             }
             org.json.JSONObject filesObj = root.optJSONObject("files");
+            int restoredFiles = 0;
             // Never delete untracked disk credential files during session init:
             // async QR poll writes or previously uncaptured refreshes may live on disk.
             if (filesObj != null) {
@@ -131,19 +155,46 @@ final class DirectoryContext extends Application {
                     if (!DirectoryNativeCredentials.isEligibleFile(rel, bytes)) continue;
                     File target = resolveRelativeScratch(rel);
                     if (target == null || Files.isSymbolicLink(target.toPath())) continue;
-                    try {
-                        if (target.isFile() && !Files.isSymbolicLink(target.toPath()) &&
-                            java.util.Arrays.equals(Files.readAllBytes(target.toPath()), bytes)) continue;
-                        if (!target.getParentFile().isDirectory()) target.getParentFile().mkdirs();
-                        target.setWritable(true, true);
-                        try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
-                            out.write(bytes);
+                    synchronized (syncCredLock) {
+                        String hash = DirectoryNativeCredentials.sha256Hex(bytes);
+                        try {
+                            byte[] diskBytes = target.isFile() && !Files.isSymbolicLink(target.toPath()) &&
+                                target.length() <= DirectoryNativeCredentials.MAX_FILE_BYTES
+                                ? Files.readAllBytes(target.toPath()) : null;
+                            String diskHash = diskBytes != null ? DirectoryNativeCredentials.sha256Hex(diskBytes) : null;
+                            boolean unmodifiedSynced = diskHash != null && syncedCredentialFiles.contains(target) &&
+                                diskHash.equals(syncedFileHashes.get(target));
+                            String priorHash = restoredNativeFileHashes.get(rel);
+                            if (diskHash != null && !hash.equals(diskHash) && priorHash != null &&
+                                !priorHash.equals(diskHash) && !unmodifiedSynced) {
+                                // Local disk changed after our last sync (e.g. async QR poll) — keep it and push it up.
+                                restoredNativeFileHashes.put(rel, diskHash);
+                                String localContent = new String(diskBytes, java.nio.charset.StandardCharsets.UTF_8);
+                                stageSingleNativeFile(rel, localContent);
+                                restoredFiles++;
+                                continue;
+                            }
+                            restoredNativeFileHashes.put(rel, hash);
+                            if (unmodifiedSynced || (diskHash != null && hash.equals(diskHash))) continue;
+                            if (!target.getParentFile().isDirectory()) target.getParentFile().mkdirs();
+                            target.setWritable(true, true);
+                            try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                                out.write(bytes);
+                            }
+                            chmodOwnerOnly(target, false);
+                            restoredFiles++;
+                        } catch (Throwable e) {
+                            DirectoryNativeCredentials.debugLog("restore file failed rel=" + rel + " ex=" + e.getClass().getSimpleName());
                         }
-                        chmodOwnerOnly(target, false);
-                    } catch (Throwable ignored) {}
+                    }
                 }
             }
-        } catch (Throwable ignored) {}
+            if (restoredPrefs > 0 || restoredFiles > 0) {
+                DirectoryNativeCredentials.debugLog("restored native prefs=" + restoredPrefs + " files=" + restoredFiles);
+            }
+        } catch (Throwable e) {
+            DirectoryNativeCredentials.debugLog("restoreNativeCredentials parse failed ex=" + e.getClass().getSimpleName());
+        }
     }
     private File resolveRelativeScratch(String rel) {
         if (isolated || rel == null) return null;
@@ -175,6 +226,7 @@ final class DirectoryContext extends Application {
             nativeSink.set(sink);
             nativeSinkStack.remove(sink);
             nativeSinkStack.add(sink);
+            sessionNativeSink = sink;
         }
     }
     void requestStoragePermission() {
@@ -192,6 +244,7 @@ final class DirectoryContext extends Application {
         if (isolated) return null;
         int size = nativeSinkStack.size();
         if (size > 0) return nativeSinkStack.get(size - 1);
+        if (sessionNativeSink != null) return sessionNativeSink;
         return currentCookieBridge();
     }
     void setCookieBridge(IReadPublic network) {
@@ -275,6 +328,7 @@ final class DirectoryContext extends Application {
     DirectoryContext(Context base, boolean isolated) {
         this.isolated = isolated;
         attachBaseContext(base);
+        if (!isolated) com.github.catvod.utils.Path.addNativeCredentialHook(nativeFileHook);
     }
     @Override public Context getApplicationContext() { return this; }
     // Some catalog adapters resolve their delegate via context.getClassLoader()
@@ -482,12 +536,12 @@ final class DirectoryContext extends Application {
     private final Map<File, Long> syncedFileLengths = new HashMap<>();
     private final Map<File, Long> syncedFileMtimes = new HashMap<>();
     private static final String[][] SHARED_FILE_MAP = {
-        { "quark_cookie", "quark_cookie.txt", "quark.txt", "quark.cookie", "qk.cookie", ".quark", "quark_ck.txt", "quark_cookie", "quarkcookie.txt", "quark_pan_cookie.txt", "quark_token.txt", "quark_token", "qk_cookie.txt", "cookie_quark.txt", "pan_quark.txt" },
+        { "quark_cookie", "quark_cookie.txt", "quark.txt", "quark.cookie", "qk.cookie", ".quark", "quark_ck.txt", "quark_cookie", "quarkcookie.txt", "quark_pan_cookie.txt", "quark_token.txt", "quark_token", "qk_cookie.txt", "cookie_quark.txt", "pan_quark.txt", "qk.txt" },
         { "uc_cookie", "uc_cookie.txt", "uc.txt", "uc.cookie", ".uc", "uc_ck.txt", "uc_ck", "uc_cookie", "uccookie.txt", "uc_pan_cookie.txt", "cookie_uc.txt", "pan_uc.txt", "uc_token.txt", "uc_token", "uctvtoken", "uctvtoken.txt" },
-        { "baidu_cookie", "baidu_cookie.txt", "baidu.txt", "baidu.cookie", "bd.cookie", ".baidu", "baidu_ck.txt", "baiducookie.txt", "baidu_pan_cookie.txt", "bd_cookie.txt", "bd_ck.txt", "bd_cookie", "baidu_cookie", "cookie_baidu.txt" },
-        { "baidu_bduss", "bduss.txt", "baidu_bduss.txt" },
+        { "baidu_cookie", "baidu_cookie.txt", "baidu.txt", "baidu.cookie", "bd.cookie", ".baidu", "baidu_ck.txt", "baiducookie.txt", "baidu_pan_cookie.txt", "bd_cookie.txt", "bd_ck.txt", "bd_cookie", "baidu_cookie", "cookie_baidu.txt", "pan_baidu.txt" },
+        { "baidu_bduss", "bduss.txt", "baidu_bduss.txt", "bduss" },
         { "bili_cookie", "bili_cookie.txt", "bili.cookie", "bilibili_cookie.txt", "bilibili.cookie", "bilicookie.txt", ".bilibili_cookie", "bili.txt", "bilibili.txt", "bili_ck.txt", "bili_cookie", "cookie_bili.txt", "cookie_bilibili.txt" },
-        { "ali_access_token", "ali_access_token.txt", "alipan_access_token.txt", "aliyun_access_token.txt", "ali_token.txt", "aliyun_token.txt", "alipan_token.txt", "ali.cookie", "aliyun.cookie", "alipan.cookie", "ali_tk.txt", "ali_tk", "aliyun.txt", ".ali", ".aliyun" }
+        { "ali_access_token", "ali_access_token.txt", "alipan_access_token.txt", "aliyun_access_token.txt", "ali_token.txt", "aliyun_token.txt", "alipan_token.txt", "ali_token", "aliyun_token", "alipan_token", "alipan_access_token", "ali.txt", "aliyun.txt", "ali.cookie", "aliyun.cookie", "alipan.cookie", "ali_tk.txt", "ali_tk", ".ali", ".aliyun" }
     };
     private static final Set<String> STATIC_FILE_SUBDIRS = new HashSet<>(java.util.Arrays.asList(
         "TV", "tv", "TVBox", "tvbox", "sdcard", "aowu", "Pizazz"
@@ -598,6 +652,23 @@ final class DirectoryContext extends Application {
                         if (shareable) {
                             try {
                                 if (Files.isSymbolicLink(target.toPath())) continue;
+                                String rel = relativeScratchPath(target);
+                                boolean trackedSynced = syncedCredentialFiles.contains(target);
+                                if (target.isFile() && target.length() > 0 && target.length() <= DirectoryNativeCredentials.MAX_FILE_BYTES) {
+                                    String diskHash = sha256Hex(Files.readAllBytes(target.toPath()));
+                                    if (hash.equals(diskHash)) {
+                                        markSyncedFile(target, row[0], hash, bytes.length);
+                                        continue;
+                                    }
+                                    boolean modifiedPlaceholder = trackedSynced && !diskHash.equals(syncedFileHashes.get(target));
+                                    if (modifiedPlaceholder || (rel != null && (nativeOwnedRelPaths.contains(rel) ||
+                                        restoredNativeFileHashes.containsKey(rel)))) {
+                                        // A native scan, Vault restore or Path.write owns this file now.
+                                        untrackSyncedFile(target);
+                                        if (rel != null) nativeOwnedRelPaths.add(rel);
+                                        continue;
+                                    }
+                                }
                                 if (syncedCredentialFiles.contains(target) &&
                                     hash.equals(syncedFileHashes.get(target)) &&
                                     target.isFile() &&
@@ -609,13 +680,11 @@ final class DirectoryContext extends Application {
                                     out.write(bytes);
                                 }
                                 chmodOwnerOnly(target, false);
-                                syncedCredentialFiles.add(target);
-                                syncedFileProviders.put(target, row[0]);
-                                syncedFileHashes.put(target, hash);
-                                syncedFileLengths.put(target, (long) bytes.length);
-                                syncedFileMtimes.put(target, target.lastModified());
+                                markSyncedFile(target, row[0], hash, bytes.length);
                                 writes++;
-                            } catch (Throwable ignored) {}
+                            } catch (Throwable e) {
+                                DirectoryNativeCredentials.debugLog("sync placeholder failed file=" + target.getName() + " ex=" + e.getClass().getSimpleName());
+                            }
                         } else {
                             // Never delete native-scanned credential files that were NOT synced by the host bridge.
                             removeSyncedFileIfUnmodified(target);
@@ -623,7 +692,24 @@ final class DirectoryContext extends Application {
                     }
                 }
             }
+            if (writes > 0) DirectoryNativeCredentials.debugLog("synced shared placeholders writes=" + writes);
         }
+    }
+
+    private void markSyncedFile(File target, String provider, String hash, int length) {
+        syncedCredentialFiles.add(target);
+        syncedFileProviders.put(target, provider);
+        syncedFileHashes.put(target, hash);
+        syncedFileLengths.put(target, (long) length);
+        syncedFileMtimes.put(target, target.lastModified());
+    }
+
+    private void untrackSyncedFile(File target) {
+        syncedCredentialFiles.remove(target);
+        syncedFileProviders.remove(target);
+        syncedFileHashes.remove(target);
+        syncedFileLengths.remove(target);
+        syncedFileMtimes.remove(target);
     }
 
     /** Detect providers whose synced credential file in files/ was explicitly deleted or emptied. */
@@ -649,6 +735,125 @@ final class DirectoryContext extends Application {
 
     private static final String[] SNAPSHOT_DIRS = { "files", "cache", "ext_files", "ext_cache", "no_backup" };
 
+    private String relativeScratchPath(File file) {
+        File root = cachedScratchRoot;
+        if (root == null || file == null) return null;
+        String rr = root.getAbsoluteFile().toPath().normalize().toString();
+        String fp = file.getAbsoluteFile().toPath().normalize().toString();
+        String prefix = rr.endsWith(File.separator) ? rr : rr + File.separator;
+        if (!fp.startsWith(prefix)) return null;
+        String rel = fp.substring(prefix.length()).replace(File.separatorChar, '/');
+        return DirectoryNativeCredentials.safeRelPath(rel) ? rel : null;
+    }
+
+    private File resolveExistingScratch(String rel) {
+        if (isolated || rel == null || !DirectoryNativeCredentials.safeRelPath(rel)) return null;
+        File root = cachedScratchRoot;
+        if (root == null) return null;
+        File candidate = new File(root, rel);
+        if (Files.isSymbolicLink(candidate.toPath())) return null;
+        String normalized = candidate.getAbsoluteFile().toPath().normalize().toString();
+        String rr = root.getAbsoluteFile().toPath().normalize().toString();
+        String prefix = rr.endsWith(File.separator) ? rr : rr + File.separator;
+        return normalized.startsWith(prefix) ? candidate : null;
+    }
+
+    private boolean preferLocalNativeFile(File file) {
+        if (isolated || file == null || !file.isFile() || Files.isSymbolicLink(file.toPath())) return false;
+        long len = file.length();
+        if (len <= 0 || len > DirectoryNativeCredentials.MAX_FILE_BYTES) return false;
+        String rel = relativeScratchPath(file);
+        if (rel == null || !DirectoryNativeCredentials.isEligibleFile(rel, null)) return false;
+        synchronized (syncCredLock) {
+            try {
+                String diskHash = sha256Hex(Files.readAllBytes(file.toPath()));
+                if (syncedCredentialFiles.contains(file)) {
+                    String syncedHash = syncedFileHashes.get(file);
+                    if (syncedHash != null && syncedHash.equals(diskHash)) return false;
+                    // Native credentials overwrote a synced placeholder in place.
+                    nativeOwnedRelPaths.add(rel);
+                    untrackSyncedFile(file);
+                    return true;
+                }
+                boolean owned = nativeOwnedRelPaths.contains(rel) || restoredNativeFileHashes.containsKey(rel);
+                if (owned) {
+                    DirectoryNativeCredentials.debugLog("prefer local native file rel=" + rel + " sha=" + diskHash.substring(0, 12));
+                }
+                return owned;
+            } catch (Throwable e) {
+                DirectoryNativeCredentials.debugLog("preferLocal check failed rel=" + rel + " ex=" + e.getClass().getSimpleName());
+                return false;
+            }
+        }
+    }
+
+    private void stageSingleNativeFile(String rel, String content) {
+        DirectoryNativeCredentials.Edits one = new DirectoryNativeCredentials.Edits();
+        one.recordFile(rel, content);
+        String delta = one.changes();
+        IReadPublic sink = currentNativeSink();
+        if (delta != null && sink != null) {
+            try {
+                sink.stageNativeCredentials(delta);
+            } catch (Throwable e) {
+                DirectoryNativeCredentials.debugLog("stage file failed rel=" + rel + " ex=" + e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private void captureNativeFileNow(File file, byte[] knownBytes, boolean fromPathWrite) {
+        if (isolated || file == null || Files.isSymbolicLink(file.toPath())) return;
+        byte[] bytes = knownBytes;
+        try {
+            if (bytes == null) {
+                if (!file.isFile() || file.length() <= 0 || file.length() > DirectoryNativeCredentials.MAX_FILE_BYTES) return;
+                bytes = Files.readAllBytes(file.toPath());
+            }
+            if (bytes.length == 0 || bytes.length > DirectoryNativeCredentials.MAX_FILE_BYTES) return;
+            final byte[] finalBytes = bytes;
+            String rel;
+            synchronized (syncCredLock) {
+                rel = relativeScratchPath(file);
+                if (rel == null || !DirectoryNativeCredentials.isEligibleFile(rel, finalBytes)) return;
+                if (!DirectoryNativeCredentials.isCredentialCacheCandidate(rel) &&
+                    DirectoryNativeCredentials.providerForFile(rel) == null &&
+                    !restoredNativeFileHashes.containsKey(rel) && !nativeOwnedRelPaths.contains(rel)) return;
+                String hash = sha256Hex(finalBytes);
+                untrackSyncedFile(file);
+                nativeOwnedRelPaths.add(rel);
+                restoredNativeFileHashes.put(rel, hash);
+            }
+            String content = new String(finalBytes, java.nio.charset.StandardCharsets.UTF_8);
+            if (content.contains("lg_site=")) return;
+            sessionNativeEdits.recordFile(rel, content);
+            DirectoryNativeCredentials.Edits active = nativeCreds.get();
+            if (active != null && active != sessionNativeEdits) active.recordFile(rel, content);
+            stageSingleNativeFile(rel, content);
+            DirectoryNativeCredentials.debugLog("captured native write rel=" + rel + " bytes=" + finalBytes.length +
+                " sha=" + sha256Hex(finalBytes).substring(0, 12) + " pathWrite=" + fromPathWrite);
+        } catch (Throwable e) {
+            DirectoryNativeCredentials.debugLog("capture native write failed file=" + file.getName() + " ex=" + e.getClass().getSimpleName());
+        }
+    }
+
+    private void recordNativeFileDeleted(File file) {
+        if (isolated || file == null) return;
+        String rel;
+        synchronized (syncCredLock) {
+            rel = relativeScratchPath(file);
+            if (rel == null) return;
+            untrackSyncedFile(file);
+            nativeOwnedRelPaths.remove(rel);
+            restoredNativeFileHashes.remove(rel);
+        }
+        if (!DirectoryNativeCredentials.isEligibleFile(rel, null)) return;
+        sessionNativeEdits.recordFile(rel, null);
+        DirectoryNativeCredentials.Edits active = nativeCreds.get();
+        if (active != null && active != sessionNativeEdits) active.recordFile(rel, null);
+        stageSingleNativeFile(rel, null);
+        DirectoryNativeCredentials.debugLog("recorded native delete rel=" + rel);
+    }
+
     private void collectSnapshotFiles(File dir, String relDir, int depth, Map<String, String> out) {
         if (depth > 5 || !dir.isDirectory() || Files.isSymbolicLink(dir.toPath())) return;
         File[] children = dir.listFiles();
@@ -666,14 +871,19 @@ final class DirectoryContext extends Application {
             if (!DirectoryNativeCredentials.isEligibleFile(rel, null)) continue;
             if (inCache && !DirectoryNativeCredentials.isCredentialCacheCandidate(rel)) continue;
             long len = f.length();
-            if (len > DirectoryNativeCredentials.MAX_FILE_BYTES) continue;
-            long mtime = f.lastModified();
-            if (syncedCredentialFiles.contains(f) &&
-                Long.valueOf(len).equals(syncedFileLengths.get(f)) &&
-                Long.valueOf(mtime).equals(syncedFileMtimes.get(f))) {
-                continue;
+            if (len <= 0 || len > DirectoryNativeCredentials.MAX_FILE_BYTES) continue;
+            try {
+                byte[] bytes = Files.readAllBytes(f.toPath());
+                String hash = sha256Hex(bytes);
+                if (hash.isEmpty()) continue;
+                if (syncedCredentialFiles.contains(f)) {
+                    String syncedHash = syncedFileHashes.get(f);
+                    if (syncedHash != null && syncedHash.equals(hash)) continue;
+                }
+                out.put(rel, hash);
+            } catch (Throwable e) {
+                DirectoryNativeCredentials.debugLog("snapshot read failed rel=" + rel + " ex=" + e.getClass().getSimpleName());
             }
-            out.put(rel, len + ":" + mtime);
         }
     }
 
@@ -705,29 +915,55 @@ final class DirectoryContext extends Application {
         File root = cachedScratchRoot;
         if (root == null) return;
         synchronized (syncCredLock) {
+            Map<String, String> beforeMap = before != null ? before : Collections.<String, String>emptyMap();
             Map<String, String> after = snapshotTextFiles();
-            for (String removed : before.keySet()) {
-                if (!after.containsKey(removed)) {
-                    File file = resolveRelativeScratch(removed);
-                    if (file != null && syncedCredentialFiles.contains(file)) continue;
-                    target.recordFile(removed, null);
+            Set<String> unmodifiedSyncedRels = new HashSet<>();
+            for (File synced : syncedCredentialFiles) {
+                String rel = relativeScratchPath(synced);
+                if (rel == null || !synced.isFile() || synced.length() > DirectoryNativeCredentials.MAX_FILE_BYTES) continue;
+                try {
+                    String diskHash = sha256Hex(Files.readAllBytes(synced.toPath()));
+                    if (diskHash.equals(syncedFileHashes.get(synced))) unmodifiedSyncedRels.add(rel);
+                    else nativeOwnedRelPaths.add(rel);
+                } catch (Throwable e) {
+                    DirectoryNativeCredentials.debugLog("synced rel check failed rel=" + rel + " ex=" + e.getClass().getSimpleName());
                 }
             }
-            for (Map.Entry<String, String> entry : after.entrySet()) {
-                String rel = entry.getKey();
-                String prev = before.get(rel);
-                String curr = entry.getValue();
-                if (prev != null && prev.equals(curr)) continue;
-                File file = resolveRelativeScratch(rel);
-                if (file == null || !file.isFile() || file.length() > DirectoryNativeCredentials.MAX_FILE_BYTES) continue;
+            Map<String, Boolean> decisions = DirectoryNativeCredentials.fileRelsToPersist(
+                beforeMap, after, new HashMap<>(restoredNativeFileHashes), unmodifiedSyncedRels);
+            int captured = 0, removed = 0;
+            for (Map.Entry<String, Boolean> decision : decisions.entrySet()) {
+                String rel = decision.getKey();
+                if (!decision.getValue()) {
+                    File file = resolveExistingScratch(rel);
+                    if (file != null && syncedCredentialFiles.contains(file)) continue;
+                    target.recordFile(rel, null);
+                    restoredNativeFileHashes.remove(rel);
+                    nativeOwnedRelPaths.remove(rel);
+                    removed++;
+                    continue;
+                }
+                File file = resolveExistingScratch(rel);
+                if (file == null || !file.isFile() || file.length() <= 0 || file.length() > DirectoryNativeCredentials.MAX_FILE_BYTES) continue;
+                if (syncedCredentialFiles.contains(file) && unmodifiedSyncedRels.contains(rel)) continue;
                 try {
                     byte[] bytes = Files.readAllBytes(file.toPath());
-                    String syncedHash = syncedFileHashes.get(file);
-                    if (syncedHash != null && syncedHash.equals(sha256Hex(bytes))) continue;
-                    if (DirectoryNativeCredentials.isEligibleFile(rel, bytes)) {
-                        target.recordFile(rel, new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
-                    }
-                } catch (Throwable ignored) {}
+                    String diskHash = sha256Hex(bytes);
+                    if (!diskHash.equals(after.get(rel))) continue;
+                    if (syncedCredentialFiles.contains(file) && diskHash.equals(syncedFileHashes.get(file))) continue;
+                    String content = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                    if (!DirectoryNativeCredentials.isEligibleFile(rel, bytes) || content.contains("lg_site=")) continue;
+                    target.recordFile(rel, content);
+                    restoredNativeFileHashes.put(rel, diskHash);
+                    nativeOwnedRelPaths.add(rel);
+                    untrackSyncedFile(file);
+                    captured++;
+                } catch (Throwable e) {
+                    DirectoryNativeCredentials.debugLog("diff read failed rel=" + rel + " ex=" + e.getClass().getSimpleName());
+                }
+            }
+            if (captured > 0 || removed > 0) {
+                DirectoryNativeCredentials.debugLog("diff native files captured=" + captured + " removed=" + removed);
             }
         }
     }
@@ -755,6 +991,12 @@ final class DirectoryContext extends Application {
 
     void cleanupScratch() {
         clearSharedCredentialFiles();
+        com.github.catvod.utils.Path.removeNativeCredentialHook(nativeFileHook);
+        sessionNativeSink = null;
+        synchronized (syncCredLock) {
+            restoredNativeFileHashes.clear();
+            nativeOwnedRelPaths.clear();
+        }
         cookieBridgeStack.clear();
         nativeSinkStack.clear();
         nativeCredStack.clear();
@@ -852,12 +1094,30 @@ final class DirectoryContext extends Application {
         return new java.io.FileInputStream(safeStreamFile(name));
     }
 
+    private final class TrackingFileOutputStream extends java.io.FileOutputStream {
+        private final File target;
+        private boolean closed;
+        TrackingFileOutputStream(File target, boolean append) throws java.io.FileNotFoundException {
+            super(target, append);
+            this.target = target;
+        }
+        @Override public synchronized void close() throws java.io.IOException {
+            if (closed) return;
+            closed = true;
+            try {
+                super.close();
+            } finally {
+                captureNativeFileNow(target, null, false);
+            }
+        }
+    }
+
     @Override public java.io.FileOutputStream openFileOutput(String name, int mode) throws java.io.FileNotFoundException {
         if (isolated) return super.openFileOutput(name, mode);
         File target = safeStreamFile(name);
         boolean append = (mode & MODE_APPEND) != 0;
         if (target.exists()) target.setWritable(true, true);
-        return new java.io.FileOutputStream(target, append);
+        return new TrackingFileOutputStream(target, append);
     }
 
     @Override public File getFileStreamPath(String name) {
@@ -874,7 +1134,9 @@ final class DirectoryContext extends Application {
         if (isolated) return super.deleteFile(name);
         File target = safeStreamFile(name);
         if (target.exists()) target.setWritable(true, true);
-        return target.delete();
+        boolean deleted = target.delete();
+        if (deleted) recordNativeFileDeleted(target);
+        return deleted;
     }
 
     @Override public File getDatabasePath(String name) {
@@ -929,6 +1191,7 @@ final class DirectoryContext extends Application {
         }
         private Map<String, Object> data = new HashMap<>();
         private final Set<String> localOverrides = new HashSet<>();
+        private final Set<String> locallyCleared = new HashSet<>();
         private final Set<OnSharedPreferenceChangeListener> listeners = Collections.newSetFromMap(new WeakHashMap<>());
         @Override public synchronized Map<String, ?> getAll() {
             Map<String, Object> out = new HashMap<>(data);
@@ -991,15 +1254,15 @@ final class DirectoryContext extends Application {
             return empty;
         }
         @Override public synchronized String getString(String key, String empty) {
-            if (!(localOverrides.contains(key) && data.containsKey(key))) {
-                String token = mapped(key,false,null);
-                if (token != null) return token.isEmpty() ? empty : token;
+            String value = DirectoryNativeCredentials.resolvePrefString(data, localOverrides, key, empty,
+                k -> mapped(k, false, null));
+            if (DirectoryNativeCredentials.shouldPreferLocalPref(localOverrides, data, key)) {
+                Object raw = data.get(key);
+                String text = raw instanceof String ? (String) raw : "";
+                DirectoryNativeCredentials.debugLog("pref local hit key=" + key + " len=" + text.length() +
+                    " sha=" + (text.isEmpty() ? "empty" : DirectoryNativeCredentials.sha256Hex(text).substring(0, 12)));
             }
-            Object raw = data.get(key);
-            if (raw == null) return empty;
-            if (raw instanceof String s) return s;
-            if (raw instanceof Boolean || raw instanceof Number) return raw.toString();
-            return empty;
+            return value != null ? value : empty;
         }
         @SuppressWarnings("unchecked")
         @Override public synchronized Set<String> getStringSet(String key, Set<String> empty) {
@@ -1050,6 +1313,10 @@ final class DirectoryContext extends Application {
                 Set<String> changed;
                 synchronized (Preferences.this) {
                     Map<String,Object> next = clear ? new HashMap<>() : new HashMap<>(data);
+                    if (clear) {
+                        locallyCleared.addAll(data.keySet());
+                        localOverrides.clear();
+                    }
                     if (clear && currentCookieBridge() != null) {
                         Set<String> clearKeys = new HashSet<>(data.keySet());
                         Collections.addAll(clearKeys, "quark_cookie", "uc_cookie", "baidu_cookie", "bili_cookie",
@@ -1073,14 +1340,29 @@ final class DirectoryContext extends Application {
                             // Never drop a brand-new QR login write when the spider saves fresh credentials!
                             boolean bridgeManaged = token != null && hasLiveCookieBridge() &&
                                 (strVal == null || strVal.isEmpty() || sameAsBridge || opaqueMarker);
-                            if (bridgeManaged) { next.remove(key); localOverrides.remove(key); return; }
+                            if (bridgeManaged) {
+                                next.remove(key);
+                                localOverrides.remove(key);
+                                if (strVal == null) locallyCleared.add(key);
+                                return;
+                            }
                             if (nativeEdits != null && !DirectoryOptions.accepts(namespace, key, value) && !opaqueMarker) {
                                 nativeEdits.recordPref(namespace, false, key, strVal);
+                                DirectoryNativeCredentials.debugLog("capture native pref ns=" + namespace + " key=" + key +
+                                    " len=" + (strVal == null ? 0 : strVal.length()) + " sha=" +
+                                    (strVal == null ? "clear" : DirectoryNativeCredentials.sha256Hex(strVal).substring(0, 12)));
                             }
-                            if (strVal == null) localOverrides.remove(key); else localOverrides.add(key);
+                            if (strVal == null) {
+                                localOverrides.remove(key);
+                                locallyCleared.add(key);
+                            } else {
+                                localOverrides.add(key);
+                                locallyCleared.remove(key);
+                            }
                         } else if (nativeEdits != null && !DirectoryOptions.accepts(namespace, key, value)) {
                             nativeEdits.recordTypedPref(namespace, key, value);
                             localOverrides.add(key);
+                            locallyCleared.remove(key);
                         } else {
                             if (value == null) localOverrides.remove(key); else localOverrides.add(key);
                         }
@@ -1101,7 +1383,11 @@ final class DirectoryContext extends Application {
                         if (sink != null) {
                             String delta = nativeEdits.changes();
                             if (delta != null) {
-                                try { sink.stageNativeCredentials(delta); } catch (Throwable ignored) {}
+                                try {
+                                    sink.stageNativeCredentials(delta);
+                                } catch (Throwable e) {
+                                    DirectoryNativeCredentials.debugLog("stage pref failed ns=" + namespace + " ex=" + e.getClass().getSimpleName());
+                                }
                             }
                         }
                     }

@@ -77,6 +77,90 @@ public final class Path {
         String read(String key);
     }
 
+    /** Session-scoped hook registered by DirectoryContext to distinguish real native
+     * credential files from host-synced placeholders and capture writes from any thread. */
+    public interface NativeCredentialHook {
+        boolean preferLocalFile(File file);
+        void onNativeFileWritten(File file, byte[] bytes);
+        void onNativeFileDeleted(File file);
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArrayList<NativeCredentialHook> NATIVE_HOOKS =
+        new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final java.util.Map<String, Boolean> NATIVE_WRITTEN =
+        java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, Boolean>(128, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Boolean> eldest) {
+                return size() > 512;
+            }
+        });
+    private static final java.util.Set<String> NATIVE_DELETED =
+        java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<String>() {
+            @Override public boolean add(String key) {
+                boolean added = super.add(key);
+                synchronized (this) {
+                    if (size() > 512) {
+                        java.util.Iterator<String> it = iterator();
+                        if (it.hasNext()) { it.next(); it.remove(); }
+                    }
+                }
+                return added;
+            }
+        });
+
+    public static void addNativeCredentialHook(NativeCredentialHook hook) {
+        if (hook != null) NATIVE_HOOKS.addIfAbsent(hook);
+    }
+    public static void removeNativeCredentialHook(NativeCredentialHook hook) {
+        if (hook != null) NATIVE_HOOKS.remove(hook);
+    }
+
+    private static String pathKey(File file) {
+        return file == null ? "" : file.getAbsoluteFile().toPath().normalize().toString();
+    }
+
+    private static boolean preferLocalNativeFile(File file) {
+        if (file == null || !file.isFile() || Files.isSymbolicLink(file.toPath()) || file.length() > MAX) return false;
+        if (Boolean.TRUE.equals(NATIVE_WRITTEN.get(pathKey(file)))) return true;
+        for (NativeCredentialHook hook : NATIVE_HOOKS) {
+            try {
+                if (hook.preferLocalFile(file)) return true;
+            } catch (Throwable ignored) { /* One runtime's failure must not block another. */ }
+        }
+        return false;
+    }
+
+    private static boolean isRecentlyDeletedNativeFile(File file) {
+        return file != null && !file.exists() && NATIVE_DELETED.contains(pathKey(file));
+    }
+
+    private static void notifyNativeWritten(File file, byte[] bytes) {
+        if (file == null || bytes == null) return;
+        String key = pathKey(file);
+        NATIVE_DELETED.remove(key);
+        NATIVE_WRITTEN.put(key, Boolean.TRUE);
+        for (NativeCredentialHook hook : NATIVE_HOOKS) {
+            try { hook.onNativeFileWritten(file, bytes); }
+            catch (Throwable e) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                    "write hook failed file=" + file.getName() + " ex=" + e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private static void notifyNativeDeleted(File file) {
+        if (file == null) return;
+        String key = pathKey(file);
+        NATIVE_WRITTEN.remove(key);
+        NATIVE_DELETED.add(key);
+        for (NativeCredentialHook hook : NATIVE_HOOKS) {
+            try { hook.onNativeFileDeleted(file); }
+            catch (Throwable e) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                    "delete hook failed file=" + file.getName() + " ex=" + e.getClass().getSimpleName());
+            }
+        }
+    }
+
     private static final ThreadLocal<CredentialLookup> CREDENTIAL_BRIDGE = new ThreadLocal<>();
 
     public static CredentialLookup getCredentialBridge() { return CREDENTIAL_BRIDGE.get(); }
@@ -102,6 +186,7 @@ public final class Path {
             case "quark_token":
             case "qk_cookie.txt":
             case "cookie_quark.txt":
+            case "qk.txt":
                 return "quark_cookie";
             case "uc.txt":
             case "uc.cookie":
@@ -132,9 +217,11 @@ public final class Path {
             case "bd_ck.txt":
             case "bd_cookie":
             case "cookie_baidu.txt":
+            case "pan_baidu.txt":
                 return "baidu_cookie";
             case "bduss.txt":
             case "baidu_bduss.txt":
+            case "bduss":
                 return "baidu_bduss";
             case "bili.txt":
             case "bili.cookie":
@@ -159,6 +246,14 @@ public final class Path {
             case "ali_tk":
             case "aliyun.txt":
             case "ali.txt":
+            case "ali_token.txt":
+            case "ali_token":
+            case "alipan_token.txt":
+            case "alipan_token":
+            case "aliyun_token.txt":
+            case "aliyun_token":
+            case "alipan_access_token":
+                return "ali_access_token";
             case ".ali":
             case ".aliyun":
                 return "ali_access_token";
@@ -283,12 +378,31 @@ public final class Path {
     public static byte[] readByte(File file) {
         if (file == null) return new byte[0];
         String path = file.getAbsolutePath();
+        File redirected = redirectExternalTv(path);
+        if (preferLocalNativeFile(redirected) || preferLocalNativeFile(file)) {
+            File local = preferLocalNativeFile(redirected) ? redirected : file;
+            try {
+                byte[] bytes = Files.readAllBytes(local.toPath());
+                if (bytes.length > 0) {
+                    cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                        "readByte local hit file=" + local.getName() + " bytes=" + bytes.length);
+                    return bytes;
+                }
+            } catch (IOException e) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                    "readByte local error file=" + local.getName() + " ex=" + e.getClass().getSimpleName());
+            }
+        }
+        if (isRecentlyDeletedNativeFile(redirected) || isRecentlyDeletedNativeFile(file)) {
+            String cleared = matchVirtual(path);
+            return cleared != null ? cleared.getBytes(StandardCharsets.UTF_8) : new byte[0];
+        }
         String bridged = matchBridge(path);
         if (bridged != null) {
             return bridged.getBytes(StandardCharsets.UTF_8);
         }
-        File target = file.isFile() ? file : redirectExternalTv(path);
-        if (target.isFile() && target.length() <= MAX) {
+        File target = file.isFile() ? file : redirected;
+        if (target != null && target.isFile() && target.length() <= MAX) {
             try {
                 byte[] bytes = Files.readAllBytes(target.toPath());
                 if (bytes.length > 0) {
@@ -321,8 +435,14 @@ public final class Path {
             if (parent != null && !parent.exists()) parent.mkdirs();
             if (mapped.exists()) mapped.setWritable(true, true);
             Files.write(mapped.toPath(), data);
+            if (data.length > 0) notifyNativeWritten(mapped, data);
+            else notifyNativeDeleted(mapped);
             return mapped;
-        } catch (IOException ignored) { return file; }
+        } catch (IOException e) {
+            cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                "write(File,byte[]) failed file=" + file.getName() + " ex=" + e.getClass().getSimpleName());
+            return file;
+        }
     }
     private static File redirectExternalTv(String path) {
         if (path == null) return null;
@@ -377,40 +497,19 @@ public final class Path {
         return path != null && (path.regionMatches(true, 0, "/sdcard/", 0, 8) ||
             path.regionMatches(true, 0, "/storage/emulated/0/", 0, 20));
     }
-    public static boolean exists(String path) {
-        if (path == null) return false;
-        String bridged = matchBridge(path);
-        if (bridged != null) {
-            return true;
-        }
-        String resolved = localPath(path);
-        boolean found = resolved != null && (redirectExternalTv(resolved).exists() ||
-            (canReadPublicExternal(resolved) && new File(resolved).exists()) ||
-            (new File(resolved).exists() && !isExternalPublicPath(resolved))) || matchVirtual(path) != null;
-        return found;
-    }
-    public static String read(File file) {
-        return file == null ? "" : read(file.getAbsolutePath());
-    }
-    public static String read(String path) {
-        String bridged = matchBridge(path);
-        if (bridged != null) {
-            return bridged;
-        }
+    private static File resolveDiskFile(String resolved) {
+        if (resolved == null) return null;
         try {
-            String resolved = localPath(path);
             File file = redirectExternalTv(resolved);
-            if ((file == null || !file.isFile()) && resolved != null && canReadPublicExternal(resolved)) {
+            if ((file == null || !file.isFile()) && canReadPublicExternal(resolved)) {
                 File pub = new File(resolved);
                 if (pub.isFile()) file = pub;
             }
-            if ((file == null || !file.isFile()) && resolved != null) {
+            if ((file == null || !file.isFile()) && !isExternalPublicPath(resolved)) {
                 File direct = new File(resolved);
-                if (direct.isFile() && !isExternalPublicPath(resolved)) {
-                    file = direct;
-                }
+                if (direct.isFile()) file = direct;
             }
-            if ((file == null || !file.isFile()) && resolved != null) {
+            if (file == null || !file.isFile()) {
                 String name = new File(resolved).getName();
                 if (!name.isEmpty() && name.indexOf('/') < 0 && name.indexOf('\\') < 0) {
                     File tvFallback = new File(new File(base("files"), "TV"), name);
@@ -421,6 +520,60 @@ public final class Path {
                     }
                 }
             }
+            return file;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+    public static boolean exists(String path) {
+        if (path == null) return false;
+        String resolved = localPath(path);
+        File disk = resolveDiskFile(resolved);
+        if (preferLocalNativeFile(disk)) return true;
+        if (isRecentlyDeletedNativeFile(disk) || isRecentlyDeletedNativeFile(redirectExternalTv(resolved)))
+            return matchVirtual(path) != null;
+        String bridged = matchBridge(path);
+        if (bridged != null) {
+            return true;
+        }
+        boolean found = resolved != null && ((disk != null && disk.exists()) ||
+            redirectExternalTv(resolved).exists() ||
+            (canReadPublicExternal(resolved) && new File(resolved).exists()) ||
+            (new File(resolved).exists() && !isExternalPublicPath(resolved))) || matchVirtual(path) != null;
+        return found;
+    }
+    public static String read(File file) {
+        return file == null ? "" : read(file.getAbsolutePath());
+    }
+    public static String read(String path) {
+        if (path == null) return "";
+        String resolved = localPath(path);
+        File local = resolveDiskFile(resolved);
+        if (preferLocalNativeFile(local)) {
+            try {
+                byte[] bytes = Files.readAllBytes(local.toPath());
+                String disk = new String(bytes, StandardCharsets.UTF_8);
+                if (!disk.trim().isEmpty()) {
+                    cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                        "read local preferred file=" + local.getName() + " bytes=" + bytes.length +
+                        " sha=" + cn.liuguang.cinema.catalog.DirectoryNativeCredentials.sha256Hex(bytes).substring(0, 12));
+                    return disk;
+                }
+            } catch (Exception e) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                    "read local error file=" + local.getName() + " ex=" + e.getClass().getSimpleName());
+            }
+        }
+        if (isRecentlyDeletedNativeFile(local) || isRecentlyDeletedNativeFile(redirectExternalTv(resolved))) {
+            String seeded = matchVirtual(path);
+            return seeded != null ? seeded : "";
+        }
+        String bridged = matchBridge(path);
+        if (bridged != null) {
+            return bridged;
+        }
+        try {
+            File file = resolveDiskFile(resolved);
             if (file != null && file.isFile() && file.length() <= MAX) {
                 String disk = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
                 if (!disk.trim().isEmpty()) {
@@ -447,8 +600,14 @@ public final class Path {
                 if (file.exists()) { file.setWritable(true, true); file.delete(); }
                 File raw = new File(path);
                 if (!raw.equals(file) && raw.exists()) { raw.setWritable(true, true); raw.delete(); }
+                notifyNativeDeleted(file);
+                notifyNativeDeleted(raw);
                 return file;
-            } catch (Exception ignored) { return null; }
+            } catch (Exception e) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                    "write(empty) failed file=" + name + " ex=" + e.getClass().getSimpleName());
+                return null;
+            }
         }
         if (safe.length() <= 32768 && vmap != null) {
             if (vmap.size() < 64 || vmap.containsKey(name)) vmap.put(name, safe);
@@ -461,8 +620,13 @@ public final class Path {
             byte[] bytes = safe.getBytes(StandardCharsets.UTF_8);
             if (bytes.length > MAX) return null;
             Files.write(file.toPath(), bytes);
+            notifyNativeWritten(file, bytes);
             return file;
-        } catch (IOException ignored) { return null; }
+        } catch (IOException e) {
+            cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                "write(String,String) failed file=" + name + " ex=" + e.getClass().getSimpleName());
+            return null;
+        }
     }
     public static void clear(File file) {
         if (file == null) return;
@@ -474,9 +638,13 @@ public final class Path {
         if (file.isDirectory()) {
             File[] children = file.listFiles();
             if (children != null) for (File child : children) clear(child);
+            return;
         }
         file.setWritable(true, true);
         file.delete();
+        notifyNativeDeleted(file);
+        File raw = new File(file.getAbsolutePath());
+        if (!raw.equals(file)) notifyNativeDeleted(raw);
     }
     public static File download(String url) {
         if (url == null || url.trim().isEmpty()) return null;

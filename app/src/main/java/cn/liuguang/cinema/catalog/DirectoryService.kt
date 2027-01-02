@@ -548,8 +548,8 @@ open class DirectoryService : Service() {
                     window?.awaitDialog(json.isNotBlank())
                     val allowClear = !request.optBoolean("_windowLazy") && op in setOf("action", "detail") && snapshotFiles
                     if (mapped && !isolated && allowClear) runtime.detectClearedSyncedProviders(true)
-                    if (nativeCreds != null && !isolated && snapshotFiles) {
-                        runtime.diffNativeCredentialFiles(fileSnapshot, nativeCreds)
+                    if (nativeCreds != null && !isolated) {
+                        runtime.diffNativeCredentialFiles(if (snapshotFiles) fileSnapshot else emptyMap(), nativeCreds)
                         fileDiffDone = true
                     }
                     if (window != null && window.openFailed && json.isBlank())
@@ -603,12 +603,13 @@ open class DirectoryService : Service() {
                     pending.remove(requestId,work)
                     window?.close()
                     if (!isolated && runtime != null && nativeCreds != null) {
-                        // Ensure credential edits written right before cancel/throw/window close still stage.
+                        // Ensure credential edits written right before cancel/throw/window close still stage,
+                        // and reconcile any disk file whose content differs from Vault-persisted hashes.
                         val pendingCreds = nativeCreds
-                        if (snapshotFiles && !fileDiffDone) {
-                            runCatching { runtime.diffNativeCredentialFiles(fileSnapshot, pendingCreds) }
-                        }
+                        runCatching { runtime.diffNativeCredentialFiles(if (snapshotFiles) fileSnapshot else emptyMap(), pendingCreds) }
+                            .onFailure { DirectoryNativeCredentials.debugLog("finally file diff failed ex=${it.javaClass.simpleName}") }
                         runCatching { pendingCreds.changes()?.let { network.stageNativeCredentials(it) } }
+                            .onFailure { DirectoryNativeCredentials.debugLog("finally cred stage failed ex=${it.javaClass.simpleName}") }
                     }
                     DirectoryWindow.leave()
                     runtime?.cookieBridge(null)

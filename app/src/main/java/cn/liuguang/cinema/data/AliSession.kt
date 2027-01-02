@@ -117,6 +117,16 @@ internal object AliSession {
                 Account.save(store,saved.map { if (it.id == latest.id) renewed else it })
                 if (changed) throw UserProblem("账号选择已变更，请重新打开目录")
             }
+            try {
+                store.flush("accounts")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                    "AliSession renew flush failed ex=${e.javaClass.simpleName}")
+            }
+            cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                "AliSession renewed expiresAt=${renewed.expiresAt} tokenSha=${renewed.secret.sha256().take(12)}")
             renewed
         }
     }
