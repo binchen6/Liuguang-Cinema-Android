@@ -6,8 +6,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -21,6 +24,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.*
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import cn.liuguang.cinema.*
@@ -72,6 +76,47 @@ import kotlinx.coroutines.launch
     }
 }
 
+/** A focusGroup container can take focus itself without showing a focusRing.
+ * Track self-focus and step into the first focusable child instead. */
+internal class GroupFocusEntry(val requester: FocusRequester = FocusRequester()) {
+    var hasFocus = false
+    var selfFocused = false
+}
+
+internal suspend fun GroupFocusEntry.enterFirstChild(focusManager: FocusManager) {
+    repeat(12) {
+        if (hasFocus && !selfFocused) return
+        runCatching {
+            if (selfFocused) focusManager.moveFocus(FocusDirection.Next)
+            else requester.requestFocus()
+        }
+        withFrameNanos { }
+    }
+}
+
+internal fun Modifier.trackGroupFocus(entry: GroupFocusEntry): Modifier = this
+    .focusRequester(entry.requester)
+    .onFocusChanged { entry.hasFocus = it.hasFocus; entry.selfFocused = it.isFocused }
+
+@Composable internal fun rememberTvGroupFocusEntry(enabled: Boolean = true, vararg keys: Any?): GroupFocusEntry {
+    val entry = remember { GroupFocusEntry() }
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(window, enabled, *keys) {
+        if (!enabled) return@LaunchedEffect
+        snapshotFlow { window.isWindowFocused }.first { it }
+        entry.enterFirstChild(focusManager)
+    }
+    return entry
+}
+
+/** Max width of centered TV/tablet sheet dialogs, aligned across Form and CinemaSheet. */
+internal fun sheetDialogMaxWidth(tv: Boolean, rail: Boolean): Dp = when {
+    tv -> 760.dp
+    rail -> 620.dp
+    else -> 640.dp
+}
+
 @Composable private fun SheetClose(dismiss: () -> Unit, requester: FocusRequester? = null) {
     if (LocalLayout.current.tv && requester != null) {
         Box(Modifier.focusRequester(requester)) { Tool(Icons.Outlined.Close,"关闭",dismiss) }
@@ -90,7 +135,7 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
         val scope = rememberCoroutineScope()
         val enter = remember { Animatable(if (reduce) 1f else 0f) }
         var closing by remember { mutableStateOf(false) }
-        val contentFocus = remember { FocusRequester() }
+        val contentEntry = rememberTvGroupFocusEntry(layout.tv && !focusClose)
         val closeFocus = remember { FocusRequester() }
         LaunchedEffect(Unit) {
             if (!reduce) enter.animateTo(1f, overlayAnimation(false, layout.tv, true))
@@ -110,19 +155,21 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
                 }
             }
         }
-        if (layout.tv) TvInitialFocus(if (focusClose) closeFocus else contentFocus)
+        if (layout.tv && focusClose) TvInitialFocus(closeFocus)
         Dialog(onDismissRequest=close,properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal=26.dp,vertical=18.dp)
-                .widthIn(max=if(layout.tv) 780.dp else 620.dp).fillMaxWidth()
-                .overlayMotion(enter.asState())
-                .clip(largeRadius).glass(largeRadius,Optic.Standard,LocalDaylight.current.unifiedHeaderSurface.copy(.96f)).padding(20.dp),
-                verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Text(title,Modifier.weight(1f),style=typography.titleLarge,fontWeight=FontWeight.Bold)
-                    SheetClose(close, closeFocus)
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                .padding(horizontal=26.dp,vertical=18.dp), contentAlignment=Alignment.Center) {
+                Column(Modifier.widthIn(max=sheetDialogMaxWidth(layout.tv, true)).fillMaxWidth()
+                    .overlayMotion(enter.asState())
+                    .clip(largeRadius).glass(largeRadius,Optic.Standard,LocalDaylight.current.unifiedHeaderSurface.copy(.96f)).padding(20.dp),
+                    verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Text(title,Modifier.weight(1f),style=typography.titleLarge,fontWeight=FontWeight.Bold)
+                        SheetClose(close, closeFocus)
+                    }
+                    Column(Modifier.fillMaxWidth().weight(1f, fill = false).trackGroupFocus(contentEntry).focusGroup(),
+                        verticalArrangement=Arrangement.spacedBy(10.dp), content = content)
                 }
-                Column(Modifier.fillMaxWidth().weight(1f, fill = false).focusRequester(contentFocus).focusGroup(),
-                    verticalArrangement=Arrangement.spacedBy(10.dp), content = content)
             }
         }
         return
@@ -225,26 +272,28 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
             }
         }
     }
-    val formContent = remember { FocusRequester() }
+    val formEntry = rememberTvGroupFocusEntry(formLayout.tv, title)
     LaunchedEffect(Unit) {
         if (!formReduce) formEnter.animateTo(1f, overlayAnimation(false, formLayout.tv, true))
     }
-    if (LocalLayout.current.tv) TvInitialFocus(formContent)
     Dialog(onDismissRequest = formClose, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(
-            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
-                .overlayMotion(formEnter.asState()),
-            shape = largeRadius, color = androidx.compose.ui.graphics.Color.Transparent, contentColor = palette.onSurface
-        ) {
-            FeedColumn(Modifier.fillMaxWidth().glass(largeRadius,tint = LocalDaylight.current.unifiedHeaderSurface.copy(.96f)),
-                inside=Modifier.padding(18.dp),tvBack=false,
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, Modifier.weight(1f), style = typography.titleLarge)
-                    SheetClose(formClose)
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+            .padding(horizontal = 20.dp, vertical = 18.dp), contentAlignment = Alignment.Center) {
+            Surface(
+                modifier = Modifier.widthIn(max = sheetDialogMaxWidth(formLayout.tv, formLayout.rail)).fillMaxWidth()
+                    .overlayMotion(formEnter.asState()),
+                shape = largeRadius, color = androidx.compose.ui.graphics.Color.Transparent, contentColor = palette.onSurface
+            ) {
+                FeedColumn(Modifier.fillMaxWidth().glass(largeRadius,tint = LocalDaylight.current.unifiedHeaderSurface.copy(.96f)),
+                    inside=Modifier.padding(18.dp),tvBack=false,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, Modifier.weight(1f), style = typography.titleLarge)
+                        SheetClose(formClose)
+                    }
+                    Column(Modifier.fillMaxWidth().trackGroupFocus(formEntry).focusGroup(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
                 }
-                Column(Modifier.fillMaxWidth().focusRequester(formContent).focusGroup(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
             }
         }
     }

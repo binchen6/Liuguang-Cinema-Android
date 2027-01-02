@@ -96,9 +96,10 @@ internal class FeedScroll(
     val hint = FocusRequester()
     var hintFocused = false
     var focused by mutableStateOf(false)
+    var selfFocused by mutableStateOf(false)
     var forward by mutableStateOf(false)
     var paging = false
-    val focus = Modifier.focusRequester(anchor).onFocusChanged { focused = it.hasFocus }.focusGroup()
+    val focus = Modifier.focusRequester(anchor).onFocusChanged { focused = it.hasFocus; selfFocused = it.isFocused }.focusGroup()
     val input = focus
         .onPreviewKeyEvent { event ->
             if (paging && event.type == KeyEventType.KeyDown) {
@@ -199,6 +200,13 @@ internal class FeedScroll(
 
 /** One request per forward gesture and continuation. Call after the lazy view,
  * with feed.input on the viewport, and suppress while a child owns Back. */
+/** Pure guard so multiple visible/retained lists never compete for the same Back press:
+ * Back-to-top only fires for the list that currently owns focus (or holds its loading viewport). */
+internal fun shouldInterceptFeedBackToTop(active: Boolean, television: Boolean, tvBack: Boolean,
+                                          keyboardVisible: Boolean, scrolled: Boolean,
+                                          focusWithinFeed: Boolean, viewportHeld: Boolean): Boolean =
+    active && television && tvBack && !keyboardVisible && scrolled && (focusWithinFeed || viewportHeld)
+
 @Composable internal fun BoxScope.FeedNavigation(
     feed: FeedScroll, next: Any? = null, loading: Boolean = false, enabled: Boolean = true,
     television: Boolean = LocalLayout.current.tv, bottom: Dp = 12.dp, onTop: (() -> Unit)? = null,
@@ -295,7 +303,8 @@ internal class FeedScroll(
         }
     }
     val keyboard = television && WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    BackHandler(active && television && tvBack && !keyboard && scrolled && (feed.focused || held || onTop != null)) { toTop() }
+    BackHandler(shouldInterceptFeedBackToTop(active, television, tvBack, keyboard, scrolled,
+        feed.focused || feed.selfFocused, held)) { toTop() }
     if (active && !television && scrolled) {
         FeedTopButton(Modifier.align(Alignment.BottomEnd).padding(end=14.dp,bottom=bottom), ::toTop)
     }

@@ -83,6 +83,10 @@ import org.json.JSONArray
         }
     }
     val list = key(current,filter) { rememberLazyListState() }
+    LaunchedEffect(Unit) {
+        val activePos = matches.indexOfFirst { it.second.hash == model.selected?.hash }
+        if (activePos > 0) list.scrollToItem(activePos)
+    }
     CinemaSheet("切换站点",{ model.picker = false }) {
         QuickSearch(filter,"搜索全部仓库与站点",Modifier.fillMaxWidth()) { filter = it }
         if (filter.isBlank() && sources.size > 1) Tags(listOf("全部") + sources.map { it.name },
@@ -98,7 +102,8 @@ import org.json.JSONArray
             }
         }
         FeedList(Modifier.fillMaxWidth().weight(1f,false).heightIn(max = LocalLayout.current.height * .64f),list,tvBack=false,
-            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            contentPadding = PaddingValues(bottom = UiSpacing.Default.small),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (matches.isEmpty()) item { Hint("没有找到站点，试试其他关键词") }
             items(matches,key = { it.second.hash }) { (repo,site) ->
                 val active = site.hash == model.selected?.hash

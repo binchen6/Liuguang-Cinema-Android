@@ -25,6 +25,10 @@ import cn.liuguang.cinema.ui.liveStationOkPlays
 import cn.liuguang.cinema.ui.playerTopOverlayPlan
 import cn.liuguang.cinema.ui.transportVisibleCount
 import cn.liuguang.cinema.ui.phoneCategoryBarTopPx
+import cn.liuguang.cinema.ui.TvSearchLeftRoute
+import cn.liuguang.cinema.ui.sheetDialogMaxWidth
+import cn.liuguang.cinema.ui.shouldInterceptFeedBackToTop
+import cn.liuguang.cinema.ui.tvSearchLeftRoute
 import cn.liuguang.cinema.ui.syncedTvEpisodeIndex
 import cn.liuguang.cinema.ui.tabletDockSpace
 import cn.liuguang.cinema.ui.tvBarHeight
@@ -261,6 +265,29 @@ class LayoutSystemTokensTest {
         assertEquals(widths.size, transportVisibleCount(widths, maxWidth = 600, gapPx = 4, moreWidth = 50))
         assertEquals(0, transportVisibleCount(emptyList(), 400, 4, 50))
         assertEquals(0, transportVisibleCount(widths, 0, 4, 50))
+    }
+
+    @Test fun sheetDialogWidthsAndMultiListBackOwnershipAreBounded() {
+        assertEquals(760.dp, sheetDialogMaxWidth(tv = true, rail = true))
+        assertEquals(620.dp, sheetDialogMaxWidth(tv = false, rail = true))
+        assertEquals(640.dp, sheetDialogMaxWidth(tv = false, rail = false))
+        assertTrue(sheetDialogMaxWidth(tv = true, rail = true) < 960.dp) // never full-width stretch on TV
+
+        // Back-to-top only fires for the list owning focus, never parallel lists that merely set onTop.
+        assertTrue(shouldInterceptFeedBackToTop(true, true, true, false, true, true, false))
+        assertFalse(shouldInterceptFeedBackToTop(true, true, true, false, true, false, false))
+        assertTrue(shouldInterceptFeedBackToTop(true, true, true, false, true, false, true)) // held loading viewport
+        assertFalse(shouldInterceptFeedBackToTop(true, true, true, true, true, true, true))  // IME open
+        assertFalse(shouldInterceptFeedBackToTop(true, true, true, false, false, true, false)) // not scrolled
+        assertFalse(shouldInterceptFeedBackToTop(true, true, false, false, true, true, false)) // child owns Back
+        assertFalse(shouldInterceptFeedBackToTop(false, true, true, false, true, true, false))
+    }
+
+    @Test fun tvSearchLeftKeyRoutesInputSuggestionsToKeypadAndResultsToScope() {
+        assertEquals(TvSearchLeftRoute.KeypadField, tvSearchLeftRoute(inputMode = true, firstColumn = true))
+        assertEquals(TvSearchLeftRoute.ScopeChip, tvSearchLeftRoute(inputMode = false, firstColumn = true))
+        assertEquals(TvSearchLeftRoute.Stay, tvSearchLeftRoute(inputMode = true, firstColumn = false))
+        assertEquals(TvSearchLeftRoute.Stay, tvSearchLeftRoute(inputMode = false, firstColumn = false))
     }
 
     @Test fun focusMemoryConcurrentReadsWritesNeverExceedBoundOrCorrupt() {

@@ -212,6 +212,7 @@ import org.json.JSONArray
         Column(Modifier.fillMaxWidth().headerSurface(feather = 10.dp, divider = true)) {
         Row(Modifier.fillMaxWidth().padding(start = if (layout.rail) 12.dp else 2.dp,
             end = if (layout.rail) 16.dp else 4.dp, top = 6.dp,bottom = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.tiny),
             verticalAlignment=Alignment.CenterVertically) {
             Tool(Icons.AutoMirrored.Outlined.ArrowBack,"返回") { keyboard?.hide();model.back() }
             if (layout.rail) Text("搜索",Modifier.padding(end = 18.dp),style = typography.headlineSmall)

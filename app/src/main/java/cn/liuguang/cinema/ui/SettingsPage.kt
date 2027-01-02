@@ -152,15 +152,10 @@ import kotlinx.coroutines.launch
                         enabled=model.screen == page,tvBack=!searching && !filtering,
                         verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         groups.forEachIndexed { index,group ->
-                            val prevGroup = groups[wrapFocusIndex(index, -1, groups.size)]
-                            val nextGroup = groups[wrapFocusIndex(index, +1, groups.size)]
+                            // Natural vertical order without wrap-around up/down (first item UP must not jump to last).
                             TopicButton(page,group,selected==group.id && !filtering,true,
                                 Modifier.fillMaxWidth().focusRequester(topics.getValue(group.id))
-                                    .tvFocusSelect(enabled = !filtering, selected = selected == group.id, delayMs = 75L) { pick(group.id) }
-                                    .focusProperties {
-                                        up = topics.getValue(prevGroup.id)
-                                        down = topics.getValue(nextGroup.id)
-                                    }) { pick(group.id) }
+                                    .tvFocusSelect(enabled = !filtering, selected = selected == group.id, delayMs = 75L) { pick(group.id) }) { pick(group.id) }
                         }
                     }
                 }
@@ -195,10 +190,8 @@ import kotlinx.coroutines.launch
                             val relatedOnly = layout.tv && matches.isEmpty() && related.isNotEmpty()
                             FeedList(Modifier.fillMaxSize().imePadding(),viewport=Modifier.testTag("settings-list")
                                 .then(if (layout.tv && split) Modifier.focusProperties {
-                                    onExit = {
-                                        if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Left)
-                                            topics.getValue(selected).requestFocus()
-                                    }
+                                    // Declarative target avoids re-entrant requestFocus() inside onExit loops.
+                                    left = topics.getValue(selected)
                                 }.focusGroup() else Modifier),state=list,enabled=key == selected && model.screen == page,
                                 tvBack=!searching && !filtering,topInHeader=true,
                                 verticalArrangement=Arrangement.spacedBy(layout.gap),

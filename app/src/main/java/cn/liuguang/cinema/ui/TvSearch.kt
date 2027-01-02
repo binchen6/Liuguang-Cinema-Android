@@ -33,6 +33,14 @@ private val tvFilter = listSaver<SearchFilter,String>(
     restore={ SearchFilter(it[0],it[1],it[2],SearchSort.valueOf(it[3])) }
 )
 
+internal enum class TvSearchLeftRoute { Stay, KeypadField, ScopeChip }
+
+internal fun tvSearchLeftRoute(inputMode: Boolean, firstColumn: Boolean): TvSearchLeftRoute = when {
+    !firstColumn -> TvSearchLeftRoute.Stay
+    inputMode -> TvSearchLeftRoute.KeypadField
+    else -> TvSearchLeftRoute.ScopeChip
+}
+
 @Composable internal fun TvSearch(model: CinemaModel) {
     val layout = LocalLayout.current
     val live = model.screen == Screen.Search
@@ -102,10 +110,15 @@ private val tvFilter = listSaver<SearchFilter,String>(
     // still queued. Give the continuation hint actual focus for the Down key.
     val pendingBatch = !input && !state.loading && state.results.isEmpty() &&
         state.problem.isNotBlank() && state.problem != BiliDirectory.verification && state.next.values.any { it == 1 }
+    val focusMemory = LocalTvFocusMemory.current
+    val searchBucket = "tv-search:results"
+    val recalledCardKey = focusMemory.recall(searchBucket)?.takeIf { it.sectionKey == "card" }?.itemKey
     val target = when {
         input -> last
         pendingBatch -> "error"
-        else -> groups.firstOrNull { it.film.identity == last }?.film?.identity ?: groups.firstOrNull()?.film?.identity.orEmpty()
+        else -> groups.firstOrNull { it.film.identity == last }?.film?.identity
+            ?: groups.firstOrNull { it.film.identity == recalledCardKey }?.film?.identity
+            ?: groups.firstOrNull()?.film?.identity.orEmpty()
     }
     val entryKey = when {
         !input -> null
@@ -176,10 +189,21 @@ private val tvFilter = listSaver<SearchFilter,String>(
     }
     fun card(id: String): Modifier {
         val modifier = if (id==target) Modifier.focusRequester(result) else Modifier
-        return modifier.onFocusChanged { if (it.isFocused) last=id }.onPreviewKeyEvent { event ->
+        return modifier.onFocusChanged { if (it.isFocused) {
+            last = id
+            val idx = groups.indexOfFirst { g -> g.film.identity == id }.coerceAtLeast(0)
+            focusMemory.remember(searchBucket, id, idx, "card")
+        } }.onPreviewKeyEvent { event ->
             if (event.key != Key.DirectionLeft || event.type != KeyEventType.KeyDown ||
-                grid.layoutInfo.visibleItemsInfo.none { it.key==id && it.column==0 }) false
-            else { restoreScope(); true }
+                event.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent false
+            val info = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return@onPreviewKeyEvent false
+            when (tvSearchLeftRoute(input, info.column == 0)) {
+                TvSearchLeftRoute.Stay -> false
+                // Suggestion/preview cards during input: Left goes back to the letter keypad on the left,
+                // never jumps up to the scope chip row.
+                TvSearchLeftRoute.KeypadField -> runCatching { pad.field.requestFocus() }.getOrDefault(false)
+                TvSearchLeftRoute.ScopeChip -> { restoreScope(); true }
+            }
         }
     }
     if (picking) ScopePicker(model,sites,{ picking=false }) { chosen ->
