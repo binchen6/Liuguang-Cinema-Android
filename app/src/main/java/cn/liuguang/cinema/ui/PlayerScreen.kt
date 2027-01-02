@@ -674,7 +674,7 @@ internal enum class Drawer(val title: String) {
         state.handleKey(it,item,layout.tv || remoteInput,focused,actionFocus,resizable)
     }.tvConfirm(tvControls && focused && !locked && state.drawer == null && !previewing && state.digits.isEmpty(),
         item, state::toggle) { state.quickOptions() }.focusable()
-    val input = Modifier.movieGestures(state,activity,item)
+    val input = Modifier.movieGestures(state,activity,item,pip = pip)
     val hinge = LocalFold.current?.takeIf { !pip && !layout.tv }
     val twoPanes = !state.expanded && layout.twoPanes && layout.width >= layout.height
     val tabletSplit = hinge == null && !pip && twoPanes && !item.audio

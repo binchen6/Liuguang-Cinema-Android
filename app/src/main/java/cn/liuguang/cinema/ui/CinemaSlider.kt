@@ -65,29 +65,65 @@ internal fun DrawScope.railMark(at: Float,color: Color) {
 /** Material can finish its drag coroutine on ACTION_CANCEL as well as UP.
  * Observe the real pointer lifetime before the inner slider, without consuming
  * it. D-pad and accessibility actions have no pointer and finish immediately. */
-private class RailContact {
-    var down = false
-    var changed = false
-    fun release() { down = false; changed = false }
+/** Pure pointer-lifetime tracker shared with Material's delayed onValueChangeFinished.
+ * A CANCEL sets [cancelled] and notifies onCancel before clearing [down]; a real UP
+ * clears [down] while leaving [cancelled] false so the commit happens exactly once. */
+internal class RailGestureTracker {
+    var down: Boolean = false
+        private set
+    var changed: Boolean = false
+        private set
+    var cancelled: Boolean = false
+        private set
+
+    fun onDown() {
+        down = true
+        changed = false
+        cancelled = false
+    }
+
+    fun onValueChange() { if (down && !cancelled) changed = true }
+
+    fun onUp(): Boolean {
+        if (!down || cancelled) return false
+        down = false
+        changed = false
+        return true
+    }
+
+    fun onCancel(): Boolean {
+        if (cancelled) return false
+        cancelled = true
+        down = false
+        changed = false
+        return true
+    }
+
+    fun shouldCommitOnFinish(): Boolean = !down && !cancelled
 }
 
-private data class RailEvents(val contact: RailContact,val cancel: State<()->Unit>) :
+private data class RailEvents(val contact: RailGestureTracker,val cancel: State<()->Unit>) :
     ModifierNodeElement<RailEventNode>() {
     override fun create() = RailEventNode(contact,cancel)
     override fun update(node: RailEventNode) { node.contact = contact; node.cancel = cancel }
 }
 
-private class RailEventNode(var contact: RailContact,var cancel: State<()->Unit>) :
+private class RailEventNode(var contact: RailGestureTracker,var cancel: State<()->Unit>) :
     Modifier.Node(), PointerInputModifierNode {
     override fun onPointerEvent(pointerEvent: PointerEvent,pass: PointerEventPass,bounds: IntSize) {
         if (pass != PointerEventPass.Initial) return
-        if (pointerEvent.changes.any { it.changedToDownIgnoreConsumed() }) contact.down = true
-        if (contact.down && pointerEvent.changes.none { it.pressed }) contact.release()
+        if (pointerEvent.changes.any { it.changedToDownIgnoreConsumed() }) contact.onDown()
+        if (!contact.down) return
+        val realUp = pointerEvent.changes.any { it.changedToUp() }
+        val actionCancel = pointerEvent.changes.any { !it.pressed && !it.changedToUp() }
+        when {
+            realUp -> contact.onUp()
+            actionCancel -> if (contact.onCancel()) cancel.value()
+        }
     }
 
     override fun onCancelPointerInput() {
-        if (contact.down && contact.changed) cancel.value()
-        contact.release()
+        if (contact.onCancel()) cancel.value()
     }
 }
 
@@ -100,7 +136,7 @@ private class RailEventNode(var contact: RailContact,var cancel: State<()->Unit>
     use: RailUse = RailUse.Preference, enabled: Boolean = true, buffered: Float = 0f,
     highlighted: Boolean = false, onCancel: ()->Unit = {}, marks: (DrawScope.()->Unit)? = null
 ) {
-    val contact = remember { RailContact() }
+    val contact = remember { RailGestureTracker() }
     val cancel = rememberUpdatedState(onCancel)
     val change by rememberUpdatedState(onChange)
     val finish by rememberUpdatedState(onFinish)
@@ -134,8 +170,8 @@ private class RailEventNode(var contact: RailContact,var cancel: State<()->Unit>
     }
     Slider(value = if (value.isFinite()) value.coerceIn(range) else range.start,
         onValueChange = { next ->
-            if (next.isFinite()) {
-                if (contact.down) contact.changed = true
+            if (next.isFinite() && !contact.cancelled) {
+                contact.onValueChange()
                 change(next.coerceIn(range))
             }
         },
@@ -147,7 +183,7 @@ private class RailEventNode(var contact: RailContact,var cancel: State<()->Unit>
             stateDescription = description
         },
         enabled = enabled, valueRange = range, steps = 0, interactionSource = interaction,
-        onValueChangeFinished = { if (!contact.down) finish() },
+        onValueChangeFinished = { if (contact.shouldCommitOnFinish()) finish() },
         thumb = {
             Canvas(Modifier.size(railThumbSlot)) {
                 val amount = motion.value
