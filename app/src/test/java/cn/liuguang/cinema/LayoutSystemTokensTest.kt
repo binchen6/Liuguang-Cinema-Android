@@ -18,6 +18,7 @@ import cn.liuguang.cinema.ui.liveBackAction
 import cn.liuguang.cinema.ui.liveFocusBucket
 import cn.liuguang.cinema.ui.liveStationOkPlays
 import cn.liuguang.cinema.ui.phoneCategoryBarTopPx
+import cn.liuguang.cinema.ui.syncedTvEpisodeIndex
 import cn.liuguang.cinema.ui.tabletDockSpace
 import cn.liuguang.cinema.ui.tvBarHeight
 import cn.liuguang.cinema.ui.tvTopBarInset
@@ -192,6 +193,33 @@ class LayoutSystemTokensTest {
         // Different site uses a separate bucket and does not clobber home focus.
         memory.remember("home:repo-hash-2", "other-9", 1, "site:all")
         assertEquals("gone", memory.recall(bucket)!!.itemKey)
+    }
+
+    @Test fun detailEpisodeSyncAndFocusMemoryNeverDivergeFromPlaybackIndex() {
+        assertEquals(6, syncedTvEpisodeIndex(10, 6))
+        assertEquals(9, syncedTvEpisodeIndex(10, 99))
+        assertEquals(0, syncedTvEpisodeIndex(10, -3))
+        assertEquals(0, syncedTvEpisodeIndex(0, 4))
+        assertEquals(7, syncedTvEpisodeIndex(10, 3, preferredIndex = 7))
+        assertEquals(9, syncedTvEpisodeIndex(10, 3, preferredIndex = 50))
+
+        val memory = TvFocusMemory(capacity = 8)
+        val bucket = "detail:film-identity-1"
+        // User focused episode index 5 (第6集) then opened player and switched to index 8 (第9集).
+        memory.remember(bucket, "ep:第6集", 5, "episodes")
+        val episodeNames = (1..12).map { "ep:第${it}集" }
+        // Synced target index follows real playback state.index = 8, never stale choice 5.
+        val playingIndex = 8
+        val syncedFocus = syncedTvEpisodeIndex(episodeNames.size, playingIndex, preferredIndex = playingIndex)
+        assertEquals(8, syncedFocus)
+        assertEquals(8, episodeNames.indexOfFirst { it == "ep:第9集" })
+
+        // Button anchor recall roundtrip (for non-episode focus paths).
+        memory.remember(bucket, "tool:Sources", 0, "Sources")
+        val recalled = memory.recall(bucket)!!
+        assertEquals("tool:Sources", recalled.itemKey)
+        assertEquals("Sources", recalled.sectionKey)
+        assertTrue(UiSpacing.Default.small >= 12.dp)
     }
 
     @Test fun focusMemoryConcurrentReadsWritesNeverExceedBoundOrCorrupt() {

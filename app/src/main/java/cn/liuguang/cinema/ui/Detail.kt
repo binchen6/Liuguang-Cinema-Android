@@ -149,7 +149,9 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
         Text(state.film.name,style=typography.bodyLarge,maxLines=2,overflow=TextOverflow.Ellipsis)
         if (state.finding) LinearProgressIndicator(Modifier.fillMaxWidth())
         else if (state.alternatives.isEmpty()) Hint("没有找到可切换的来源。","重新查找") { model.findSources(refresh=true) }
-        FeedList(Modifier.fillMaxWidth().weight(1f,false),tvBack=false) {
+        FeedList(Modifier.fillMaxWidth().weight(1f,false),tvBack=false,
+            contentPadding = PaddingValues(bottom = UiSpacing.Default.small),
+            verticalArrangement = Arrangement.spacedBy(UiSpacing.Default.tiny)) {
             items(state.alternatives,key = { it.identity }) { target ->
                 val label=labels.getValue(target.identity)
                 Entry(label.name,label.description,Icons.Outlined.Movie) {
@@ -157,13 +159,16 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
                     model.open(target,swap=true)
                 }
             }
-            if (state.alternatives.isNotEmpty() && !state.finding) item {
-                TextButton({ model.findSources(refresh=true) },Modifier.focusRing()) { Text("重新查找片源") }
-            }
         }
-        Action("搜索更多片源",Icons.Outlined.Search,modifier=Modifier.fillMaxWidth()) {
-            close()
-            model.searchFor(state.film.name,"")
+        Row(Modifier.fillMaxWidth().padding(top = UiSpacing.Default.mini, bottom = UiSpacing.Default.mini),
+            horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.small)) {
+            if (!state.finding) Action("重新查找",Icons.Outlined.Refresh,modifier=Modifier.weight(1f)) {
+                model.findSources(refresh=true)
+            }
+            Action("搜索更多片源",Icons.Outlined.Search,primary=true,modifier=Modifier.weight(1f)) {
+                close()
+                model.searchFor(state.film.name,"")
+            }
         }
     }
 }
@@ -192,7 +197,7 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
         model.page.current.films.filter { it.site==film.site && it.id!=film.id }.take(16)
     }
     val metadata: @Composable () -> Unit = {
-        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(if(short) 8.dp else 14.dp)) {
+        Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(if(short) 10.dp else UiSpacing.Default.medium)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
                 val anchor = LocalCoverJourney.current?.top?.takeIf { it.key.identity == film.identity }
                 if (anchor != null) Artwork(film,anchor.key.wide,Modifier.fillMaxWidth(.35f).aspectRatio(.7f)
@@ -277,13 +282,13 @@ internal fun shouldAggregateInline(film: Film, site: Site?): Boolean =
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal=layout.edge)) {
             val split = maxWidth >= 712.dp && maxHeight >= 274.dp
-            Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(22.dp)) {
-                if(split) FeedColumn(Modifier.weight(.94f),enabled=model.screen == Screen.Detail,
-                    inside=Modifier.padding(start=5.dp,top=5.dp,bottom=22.dp,end=5.dp)) { metadata() }
-                FeedList(Modifier.weight(1.27f).fillMaxHeight(),enabled=model.screen == Screen.Detail,
+            Row(Modifier.fillMaxSize(),horizontalArrangement=Arrangement.spacedBy(UiSpacing.Default.large)) {
+                if(split) FeedColumn(Modifier.weight(.92f),enabled=model.screen == Screen.Detail,
+                    inside=Modifier.padding(start=4.dp,top=UiSpacing.Default.small,bottom=UiSpacing.Default.medium,end=4.dp)) { metadata() }
+                FeedList(Modifier.weight(1.28f).fillMaxHeight(),enabled=model.screen == Screen.Detail,
                     viewport=Modifier.testTag("detail-shelf"),
-                    contentPadding=PaddingValues(start=5.dp,end=5.dp,top=5.dp,bottom=26.dp),
-                    verticalArrangement=Arrangement.spacedBy(15.dp)) {
+                    contentPadding=PaddingValues(start=4.dp,end=4.dp,top=UiSpacing.Default.small,bottom=UiSpacing.Default.medium),
+                    verticalArrangement=Arrangement.spacedBy(UiSpacing.Default.medium)) {
                     if(!split) item("overview") { metadata() }
                     if(film.lines.size>1) item("lines") {
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {

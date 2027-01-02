@@ -53,8 +53,8 @@ import cn.liuguang.cinema.data.*
         }
     }
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-        .padding(start = 8.dp,end = 8.dp).heightIn(min = 58.dp),verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        .padding(start = 10.dp,end = 10.dp).heightIn(min = 58.dp),verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.tiny)) {
         LensButton(Icons.AutoMirrored.Outlined.ArrowBack,"返回",onCanvas=onCanvas,action = back)
         Text(title,Modifier.weight(1f),color = if (onCanvas) palette.onSurface else pearl,style = typography.titleMedium,
             fontWeight = FontWeight.SemiBold, maxLines = 1,overflow = TextOverflow.Ellipsis)
@@ -66,7 +66,7 @@ import cn.liuguang.cinema.data.*
     val color = if (selected) Color(0xffffd091) else pearl
     if (LocalLayout.current.small) {
         Row(Modifier.heightIn(min = 48.dp).widthIn(min = 56.dp).focusRing(radius,Optic.Cinema).clip(radius)
-            .clickable(role = Role.Button,onClick = action).padding(horizontal = 6.dp),
+            .clickable(role = Role.Button,onClick = action).padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp,Alignment.CenterHorizontally),verticalAlignment = Alignment.CenterVertically) {
             Icon(icon,null,Modifier.size(19.dp),tint = color)
             Text(text,style=typography.labelMedium,color=color,maxLines=1)
@@ -136,7 +136,7 @@ import cn.liuguang.cinema.data.*
                     }
                     if (!compact && (film.lines.isNotEmpty() || model.catalog.find(film.site) != null)) {
                         val siteName = model.catalog.find(film.site)?.name.orEmpty()
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (siteName.isNotBlank()) {
                                 Box(Modifier.clip(glassPill).background(pearl.copy(.14f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
                                     Text(siteName, style = typography.labelSmall, color = pearl.copy(.94f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -178,7 +178,7 @@ import cn.liuguang.cinema.data.*
                     HeaderTool("授权",Icons.Outlined.VerifiedUser) { model.openUnifiedAuth(siteForAuth) }
                 if (download != null) HeaderTool("下载",Icons.Outlined.Download,action = download)
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.mini)) {
                 when {
                     model.preparingPlayback -> Row(Modifier.heightIn(min = 56.dp).weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(10.dp,Alignment.CenterHorizontally),verticalAlignment = Alignment.CenterVertically) {
@@ -220,7 +220,9 @@ import cn.liuguang.cinema.data.*
                 }
                 if (!compressed) controls()
             }
-            if (compressed) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceEvenly,content = controls)
+            if (compressed) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = UiSpacing.Default.small),
+                horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.small),content = controls)
         }
     }
 }

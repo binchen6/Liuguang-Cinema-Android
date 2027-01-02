@@ -33,6 +33,10 @@ import android.view.KeyEvent as NativeKey
 
 private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Related }
 
+/** Episode index kept in sync with real playback state; preferred override only for explicit user focus. */
+internal fun syncedTvEpisodeIndex(size: Int, stateIndex: Int, preferredIndex: Int? = null): Int =
+    if (size <= 0) 0 else (preferredIndex ?: stateIndex).coerceIn(0, size - 1)
+
 @Composable internal fun TelevisionDetail(model: CinemaModel,state: DetailState) {
     val layout = LocalLayout.current
     val film = state.film
@@ -54,27 +58,67 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
     val aggregateInline = !state.loading && state.error.isEmpty() && shouldAggregateInline(film, site)
     val size = line?.episodes?.size ?: 0
     var episodeFocus by rememberSaveable(film.identity,state.line) { mutableStateOf(false) }
+    var choice by rememberSaveable(film.identity,state.line) { mutableIntStateOf(syncedTvEpisodeIndex(size, state.index)) }
+    val focusMemory = LocalTvFocusMemory.current
+    val focusBucket = "detail:${film.identity}"
     val returnFocus = remember { TvSheet.entries.associateWith { FocusRequester() } }
     var from by rememberSaveable(film.identity) { mutableStateOf<TvSheet?>(null) }
+    val previousScreen = remember { arrayOfNulls<Screen>(1) }
+    var returningFromPlayer by remember { mutableStateOf(false) }
     fun focusFor(target: TvSheet) = Modifier.focusRequester(returnFocus.getValue(target))
-        .onFocusChanged { if(it.isFocused) { from=target; episodeFocus=false } }
+        .onFocusChanged { if(it.isFocused) {
+            from=target; episodeFocus=false
+            focusMemory.remember(focusBucket, "tool:${target.name}", 0, target.name)
+        } }
     val context = LocalContext.current
     var sheet by rememberSaveable { mutableStateOf<TvSheet?>(null) }
     fun start(i:Int?=null) { if(model.screen==Screen.Detail) model.play(model.currentPlayback(i)) }
     val restoring = model.screen==Screen.Detail && !state.loading && sheet==null
-    LaunchedEffect(restoring,ep!=null,state.alternatives.isNotEmpty()) {
+    LaunchedEffect(model.screen) {
+        val prior = previousScreen[0]
+        previousScreen[0] = model.screen
+        returningFromPlayer = model.screen == Screen.Detail && prior == Screen.Player
+    }
+    LaunchedEffect(restoring,returningFromPlayer,ep!=null,state.alternatives.isNotEmpty()) {
         if(!restoring) return@LaunchedEffect
         withFrameNanos { }
         runCatching {
+            val recalled = focusMemory.recall(focusBucket)
+            // Returning from player: land on the episode just played so focus and progress never diverge;
+            // a fresh initial entry still lands on the primary play button below.
+            if (returningFromPlayer && ep!=null && state.error.isEmpty() && size>1) {
+                choice = syncedTvEpisodeIndex(size, state.index)
+                withFrameNanos { }
+                withFrameNanos { }
+                if (runCatching { episodes.requestFocus() }.getOrDefault(false)) {
+                    returningFromPlayer = false
+                    return@runCatching
+                }
+            }
             val previous = from
-            if (previous!=null && !episodeFocus && runCatching { returnFocus.getValue(previous).requestFocus() }.getOrDefault(false)) return@runCatching
+            if (previous!=null && !episodeFocus && runCatching { returnFocus.getValue(previous).requestFocus() }.getOrDefault(false)) {
+                returningFromPlayer = false
+                return@runCatching
+            }
+            if (recalled != null && recalled.sectionKey.startsWith("tool:")) {
+                val tool = runCatching { TvSheet.valueOf(recalled.sectionKey.removePrefix("tool:")) }.getOrNull()
+                if (tool != null && runCatching { returnFocus.getValue(tool).requestFocus() }.getOrDefault(false)) {
+                    returningFromPlayer = false
+                    return@runCatching
+                }
+            }
             if(ep!=null && state.error.isEmpty()) {
-                if(episodeFocus && size>1) episodes.requestFocus() else play.requestFocus()
+                if(episodeFocus && size>1) {
+                    choice = syncedTvEpisodeIndex(size, state.index)
+                    withFrameNanos { }
+                    episodes.requestFocus()
+                } else play.requestFocus()
             } else if (state.error.isNotEmpty()) {
                 if (!runCatching { retryFocus.requestFocus() }.getOrDefault(false)) favFocus.requestFocus()
             } else if (aggregateInline && state.alternatives.isNotEmpty()) {
                 if (!runCatching { play.requestFocus() }.getOrDefault(false)) aggregated.requestFocus()
             } else favFocus.requestFocus()
+            returningFromPlayer = false
         }
     }
     val remote = Modifier.tvRelease(film.identity,enabled=restoring && ep!=null) {
@@ -96,7 +140,7 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
             .padding(horizontal=edge,vertical=edge*.47f)) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                TvIcon(Icons.AutoMirrored.Outlined.ArrowBack,"返回",Modifier.focusProperties { canFocus = false }) { model.back() }
+                TvIcon(Icons.AutoMirrored.Outlined.ArrowBack,"返回") { model.back() }
                 Text(site?.name ?: "影片详情",Modifier.weight(1f),color=pearl.copy(.95f),style=typography.titleLarge,
                     maxLines=1,overflow=TextOverflow.Ellipsis)
                 TvIcon(Icons.Outlined.Search,"搜索同名作品") { model.searchFor(film.name,"") }
@@ -121,7 +165,7 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                             .clickable(role=Role.Button,onClickLabel="查看完整简介") { sheet = TvSheet.Synopsis }
                             .padding(horizontal=6.dp,vertical=4.dp),
                         style=typography.bodyLarge,color=pearl.copy(.87f),maxLines=if(short) 2 else 3,overflow=TextOverflow.Ellipsis)
-                    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
                         when {
                             state.loading -> CircularProgressIndicator(Modifier.size(46.dp),color=pearl)
@@ -133,7 +177,10 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                                     else -> "立即播放" + (if(size>1 && ep.name.length<=8) "   "+ep.name else "")
                                 }
                                 TvCommand(label,Icons.Outlined.PlayArrow,Modifier.testTag("detail-play").focusRequester(play)
-                                    .focusProperties { if(size>1) down=episodes }.onFocusChanged { if(it.isFocused) { episodeFocus=false; from=null } },
+                                    .focusProperties { if(size>1) down=episodes }.onFocusChanged { if(it.isFocused) {
+                                        episodeFocus=false; from=null
+                                        focusMemory.remember(focusBucket, "tool:play", 0, "play")
+                                    } },
                                     true) { start() }
                             }
                             film.webPage.web() -> TvCommand("打开原站",Icons.Outlined.OpenInBrowser,primary=true) {
@@ -174,7 +221,7 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
             }
             if(size>1 || film.lines.size>1 || related.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth()
-                    .focusProperties { if(ep!=null) up=play; if(size>1) down=episodes }
+                    .focusProperties { if(size>1) down=episodes }
                     .horizontalScroll(rememberScrollState()).focusGroup(),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     if (size>1) Text("选集   共 $size 集",style=typography.titleLarge,color=pearl)
@@ -185,11 +232,17 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
             }
             if (line!=null && size>1) key(state.line) {
                 val order = rememberEpisodeOrder(model,film,state.line)
-                var choice by rememberSaveable { mutableIntStateOf(state.index) }
-                val focus = choice.coerceIn(0,size-1)
-                val row=rememberLazyListState(order.position(focus))
+                val focus = syncedTvEpisodeIndex(size, choice)
+                val row=rememberLazyListState(order.position(syncedTvEpisodeIndex(size, state.index)))
                 val epRequesters = remember(size) { (0 until size).associateWith { FocusRequester() } }
                 LaunchedEffect(order) { row.scrollToItem(order.position(focus)) }
+                LaunchedEffect(state.index,order) {
+                    // Playback switched episode (e.g. inside player) -> keep focus anchor and scroll in sync.
+                    val synced = syncedTvEpisodeIndex(size, state.index)
+                    choice = synced
+                    val position = order.position(synced)
+                    if (row.layoutInfo.visibleItemsInfo.none { it.index == position }) row.scrollToItem(position)
+                }
                 val density=LocalDensity.current
                 val available=layout.width-edge*2-14.dp
                 val target=98.dp * (density.fontScale / TV_DEFAULT_FONT_BOOST).coerceIn(.95f,1.6f)
@@ -223,8 +276,10 @@ private enum class TvSheet { Synopsis, Sources, Download, Line, Episodes, Relate
                                 .tvWrapKeys(pos, order.indices.size, horizontal = true) { targetPos ->
                                     scope.tvFocusLazyIndex(row, targetPos, epRequesters)
                                 }
-                                .focusProperties { up=returnFocus.getValue(if(film.lines.size>1) TvSheet.Line else TvSheet.Episodes) }
-                                .onFocusChanged { hot=it.isFocused; if(hot) { episodeFocus=true; choice=i } }
+                                .onFocusChanged { hot=it.isFocused; if(hot) {
+                                    episodeFocus=true; choice=i
+                                    focusMemory.remember(focusBucket, "ep:${episode.name}", i, "episodes")
+                                } }
                                 .focusRing(controlRadius,Optic.Cinema).clip(controlRadius).background(bg)
                                 .semantics { selected=marked; contentDescription=episode.name }
                                 .clickable(role=Role.Button) { start(i) },contentAlignment=Alignment.Center) {
