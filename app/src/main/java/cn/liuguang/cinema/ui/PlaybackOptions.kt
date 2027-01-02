@@ -31,6 +31,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.TrackSelectionOverride
@@ -104,6 +105,33 @@ internal object QualityMenu {
         }
     }
 }
+
+internal data class EpisodeDrawerPlan(
+    val showVideoChoices: Boolean,
+    val showLineTags: Boolean,
+    val showChannelSearch: Boolean,
+    val showChannels: Boolean,
+    val showAudioEpisodes: Boolean,
+) {
+    val primarySectionCount: Int get() =
+        listOf(showVideoChoices, showChannels, showAudioEpisodes).count { it }
+}
+
+internal fun episodeDrawerPlan(live: Boolean, audio: Boolean, lineCount: Int, stationCount: Int): EpisodeDrawerPlan {
+    val showVideoChoices = !live && !audio
+    val showChannels = live && stationCount > 0
+    return EpisodeDrawerPlan(
+        showVideoChoices = showVideoChoices,
+        showLineTags = (live || audio) && lineCount > 1,
+        showChannelSearch = live && stationCount > 8,
+        showChannels = showChannels,
+        showAudioEpisodes = !showVideoChoices && !showChannels,
+    )
+}
+
+internal fun playbackDrawerAutoFocus(tv: Boolean, menu: Drawer, audio: Boolean, openDrawer: Drawer?): Boolean =
+    tv && openDrawer == menu && menu != Drawer.More && menu != Drawer.Speed && menu != Drawer.Video &&
+        menu != Drawer.Timing && menu != Drawer.Match && menu != Drawer.Episodes && (menu != Drawer.Text || audio)
 
 @Composable internal fun PlayerDrawers(model: CinemaModel, item: Playback, state: Overlay, launch: (String) -> Unit) {
     val layout = LocalLayout.current
@@ -312,10 +340,18 @@ internal object QualityMenu {
     }
     if (menu == Drawer.Match) { MatchComments(state,item); return }
     if (layout.tv && menu == Drawer.Episodes) { TvEpisodeChoices(state,item); return }
-    LaunchedEffect(menu) {
-        if (layout.tv && menu != Drawer.More && menu != Drawer.Speed && menu != Drawer.Video &&
-            menu != Drawer.Timing && (menu != Drawer.Text || item.audio) && state.drawer == menu)
-            runCatching { focus.requestFocus() }
+    val focusManager = LocalFocusManager.current
+    var optionsHasFocus by remember { mutableStateOf(false) }
+    var optionsSelfFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(menu,layout.tv,item.audio,state.drawer) {
+        if (!playbackDrawerAutoFocus(layout.tv,menu,item.audio,state.drawer)) return@LaunchedEffect
+        repeat(12) {
+            if (optionsHasFocus && !optionsSelfFocused) return@LaunchedEffect
+            if (optionsSelfFocused) runCatching { focusManager.moveFocus(FocusDirection.Next) }
+            else runCatching { focus.requestFocus() }
+            withFrameNanos { }
+            if (optionsHasFocus && !optionsSelfFocused) return@LaunchedEffect
+        }
     }
     LaunchedEffect(menu,layout.tv) {
         if (!layout.tv || menu != Drawer.Timing || state.drawer != Drawer.Timing) return@LaunchedEffect
@@ -331,7 +367,8 @@ internal object QualityMenu {
     val audioChoices = if (menu == Drawer.Tracks) remember(item.audioStreams) {
         QualityMenu.rows(item.audioStreams,video=false)
     } else emptyList()
-    FeedList(Modifier.fillMaxWidth(),viewport=Modifier.testTag("playback-options").focusGroup().focusRequester(focus),
+    FeedList(Modifier.fillMaxWidth(),viewport=Modifier.testTag("playback-options").focusRequester(focus).focusGroup()
+        .onFocusChanged { optionsHasFocus = it.hasFocus; optionsSelfFocused = it.isFocused },
         enabled=state.drawer==menu,tvBack=false,contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         when (menu) {
@@ -459,39 +496,43 @@ internal object QualityMenu {
                 item { Entry("打开媒体或磁力链接", "播放其他内容", Icons.Outlined.AddLink) { state.dismissDrawer(); model.promptStream = true } }
             }
             Drawer.Episodes -> {
-                if (!item.audio) item { VideoChoices(state,item) }
-                else if (item.film.lines.size > 1) item {
-                    Tags(item.film.lines.map { it.name }, line) { line = it }
+                val plan = episodeDrawerPlan(item.live,item.audio,item.film.lines.size,item.stations.size)
+                if (plan.showVideoChoices) item { VideoChoices(state,item) }
+                if (plan.showLineTags) item {
+                    Tags(item.film.lines.map { it.name },line,Modifier,autoSelectOnTv = false) { line = it }
                 }
-                if (item.live && item.stations.size > 1) {
-                    item {
-                        if (item.stations.size > 8) Field("搜索频道或分组",term,limit = 80) { term = it }
+                if (plan.showChannels) {
+                    if (plan.showChannelSearch) item {
+                        Field("搜索频道或分组",term,limit = 80) { term = it }
                     }
                     items(item.stations.withIndex().filter { it.value.name.contains(term,true) || it.value.group.contains(term,true) },
                         key = { "station-" + it.index }) { (i, station) ->
                         Entry(station.name, station.group, if (i == item.stationIndex) Icons.Outlined.GraphicEq else Icons.Outlined.LiveTv) {
-                            if (i != item.stationIndex) model.play(LiveCodec.tune(item,i))
+                            if (i != item.stationIndex || line != item.line) {
+                                model.play(if (line == item.line) LiveCodec.tune(item,i)
+                                    else LiveCodec.playback(station,line,item.broadcast))
+                            }
                             state.dismissDrawer()
                         }
                     }
-                } else if (item.audio) {
-                val episodes = item.film.lines.getOrNull(line)?.episodes.orEmpty()
-                if (episodes.size > 16) item {
-                    OutlinedTextField(term, { term = it }, Modifier.fillMaxWidth(), label = { Text("搜索集名或编号") }, singleLine = true)
-                }
-                items(episodes.withIndex().filter { term.isEmpty() || it.value.name.contains(term, true) || (it.index+1).toString() == term }) { (i, episode) ->
-                    val selected = line == item.line && i == item.index
-                    Entry(episode.name, if (selected) "正在播放" else "",
-                        if (selected) Icons.Outlined.GraphicEq else Icons.Outlined.PlayArrow) {
-                        if (!selected) {
-                            val same = episode.name == item.episode.name && !item.live
-                            val saved = if (same) null else model.store.resume(item.film,episode.name)
-                            val mark = if (same) state.pos else if (saved==null || saved.finished || !model.store.flag("resume",true)) 0L else saved.resumePosition
-                            model.play(item.selectEpisode(line,i,mark).copy(savedDuration=saved?.duration ?: 0L))
-                        }
-                        state.dismissDrawer()
+                } else if (plan.showAudioEpisodes) {
+                    val episodes = item.film.lines.getOrNull(line)?.episodes.orEmpty()
+                    if (episodes.size > 16) item {
+                        OutlinedTextField(term, { term = it }, Modifier.fillMaxWidth(), label = { Text("搜索集名或编号") }, singleLine = true)
                     }
-                }
+                    items(episodes.withIndex().filter { term.isEmpty() || it.value.name.contains(term, true) || (it.index+1).toString() == term }) { (i, episode) ->
+                        val selected = line == item.line && i == item.index
+                        Entry(episode.name, if (selected) "正在播放" else "",
+                            if (selected) Icons.Outlined.GraphicEq else Icons.Outlined.PlayArrow) {
+                            if (!selected) {
+                                val same = episode.name == item.episode.name && !item.live
+                                val saved = if (same) null else model.store.resume(item.film,episode.name)
+                                val mark = if (same) state.pos else if (saved==null || saved.finished || !model.store.flag("resume",true)) 0L else saved.resumePosition
+                                model.play(item.selectEpisode(line,i,mark).copy(savedDuration=saved?.duration ?: 0L))
+                            }
+                            state.dismissDrawer()
+                        }
+                    }
                 }
             }
             Drawer.Speed -> {

@@ -13,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
@@ -113,16 +115,23 @@ internal fun episodeDisplayName(name: String, wide: Boolean = false): String {
     return if (clean.length > 16) episode + "\n" + (if (wide) clean.middleLabel(7,9) else clean.middleLabel(4,6)) else episode
 }
 
+internal fun episodeShelfFocusPosition(shown: List<Int>, current: Int): Int {
+    if (shown.isEmpty()) return -1
+    return shown.indexOf(current).takeIf { it >= 0 } ?: 0
+}
+
 @Composable private fun EpisodeButton(title: String, current: Boolean, progress: Float,
                                       modifier: Modifier, enabled: Boolean = true, longClick: (() -> Unit)? = null, click: () -> Unit) {
     val shape = RoundedCornerShape(13.dp)
+    val tv = LocalLayout.current.tv
     val fill by animateColorAsState(if (current) LocalDaylight.current.choice else palette.surfaceContainerHigh.copy(.65f),
         tween(if (LocalLayout.current.reduce) 0 else 170),label = "当前分集")
     Box(modifier.heightIn(min = 48.dp).focusRing(shape).clip(shape)
         .glass(shape,Optic.Control,fill).semantics {
             selected = current
             if (progress > 0f) stateDescription = if (progress >= 1f) "已看完" else "已看 ${(progress*100).toInt()}%"
-        }.combinedClickable(enabled = enabled,role = Role.Button,onClick = click,onLongClick = longClick),contentAlignment = Alignment.Center) {
+        }.then(if (tv) Modifier.tvConfirm(enabled = enabled,owner = title,click = click,hold = { longClick?.invoke() }) else Modifier)
+        .combinedClickable(enabled = enabled,role = Role.Button,onClick = click,onLongClick = longClick),contentAlignment = Alignment.Center) {
         Text(title,Modifier.padding(vertical = 10.dp,horizontal = 6.dp),maxLines = 2,textAlign = TextAlign.Center,overflow = TextOverflow.Ellipsis,
             style = typography.labelMedium,fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
             color = when { !enabled -> palette.onSurfaceVariant.copy(.5f); current -> LocalDaylight.current.onChoice; else -> palette.onSurface })
@@ -203,9 +212,11 @@ internal fun episodeDisplayName(name: String, wide: Boolean = false): String {
         }
         if (divided) Column(Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,content=detail)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.SpaceBetween,
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.small),
                 verticalAlignment=Alignment.CenterVertically,content=actions)
-        } else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) { detail(); actions() }
+        } else Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.small),
+            verticalAlignment=Alignment.CenterVertically) { detail(); actions() }
     }
     if (search) Field("输入集号或集名", text,limit = 60) { text = it }
     if (shown.isEmpty()) Hint("没找到这一集","清除搜索") { text = "" }
@@ -232,6 +243,20 @@ internal fun episodeDisplayName(name: String, wide: Boolean = false): String {
         val cols = ((maxWidth + 8.dp)/(min + 8.dp)).toInt().coerceIn(1,if(layout.tablet || layout.tv) 9 else 6)
         val step = (maxWidth + 8.dp)/cols
         val rows = remember(labels,cols,step,size) { episodeRows(labels,cols,(step.value-8f).coerceAtLeast(1f),size) }
+        val focusCellSource = shown.getOrNull(episodeShelfFocusPosition(shown,current))
+        val cellFocus = remember { FocusRequester() }
+        val window = LocalWindowInfo.current
+        var initialFocusDone by remember(film.identity,lineIndex) { mutableStateOf(false) }
+        LaunchedEffect(layout.tv,film.identity,lineIndex,focusCellSource) {
+            if (!layout.tv || initialFocusDone || focusCellSource == null) return@LaunchedEffect
+            var guard = 0
+            while (!window.isWindowFocused && guard++ < 30) withFrameNanos { }
+            repeat(8) {
+                withFrameNanos { }
+                runCatching { cellFocus.requestFocus() }
+            }
+            initialFocusDone = true
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             rows.forEach { row ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -241,7 +266,9 @@ internal fun episodeDisplayName(name: String, wide: Boolean = false): String {
                         val watched = remember(name,film.identity,record) { record.read(film.identity,name) }
                         EpisodeButton(if (i in locked) "已添加" else title, selection?.contains(i) ?: (i == current),
                             if (selection != null) 0f else if (watched.finished) 1f else watched.progress,
-                            Modifier.width((step*span-8.dp).coerceAtLeast(1.dp)).semantics { contentDescription = name },i !in locked && (selection != null || !model.preparingPlayback || i != current),
+                            Modifier.width((step*span-8.dp).coerceAtLeast(1.dp))
+                                .then(if (i == focusCellSource) Modifier.focusRequester(cellFocus) else Modifier)
+                                .semantics { contentDescription = name },i !in locked && (selection != null || !model.preparingPlayback || i != current),
                             longClick = { fullName = name }) { onPlay(i) }
                     }
                 }
@@ -276,30 +303,31 @@ internal fun episodeDisplayName(name: String, wide: Boolean = false): String {
         catch (ex: Exception) { issue = ex.forUser() }
     }
     CinemaSheet("离线下载",dismiss) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-            Text(line.name,Modifier.weight(1f),color = palette.onSurfaceVariant,maxLines = 1,overflow = TextOverflow.Ellipsis)
-            TextButton({ selected = emptySet() }) { Text("清空") }
-            TextButton({ selected = (selected + order.indices.drop(order.position(state.index)).filterNot { it in locked }.take(5)) - locked },
-                enabled = ready) { Text("从当前选 5 集") }
-        }
-        val adaptive = remember(line) { line.episodes.any { it.url.substringBefore('?').substringAfterLast('.').lowercase() in setOf("m3u8","mpd") } }
-        if (adaptive) {
-            Tags(listOf("最佳画质","1080p","720p","480p"),tracks.indexOf(quality)) {
-                quality = tracks[it]
-                model.store.put("downloadHeight",quality)
-            }
-            Text("多档片源按所选上限下载一档。单档保留原画。",style = typography.labelSmall,color = palette.onSurfaceVariant)
-        }
-        if (issue.isNotBlank()) Hint(issue)
-        if (!ready && issue.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (ready) FeedColumn(Modifier.weight(1f,false),tvBack=false,
+        Column(Modifier.fillMaxWidth().weight(1f,fill = true).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            EpisodeShelf(model,state.film,state.line,state.index,selected,locked) { i ->
+            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(UiSpacing.Default.small)) {
+                Text(line.name,Modifier.weight(1f),color = palette.onSurfaceVariant,maxLines = 1,overflow = TextOverflow.Ellipsis)
+                TextButton({ selected = emptySet() },Modifier.heightIn(min = 48.dp)) { Text("清空") }
+                TextButton({ selected = (selected + order.indices.drop(order.position(state.index)).filterNot { it in locked }.take(5)) - locked },
+                    Modifier.heightIn(min = 48.dp),enabled = ready) { Text("从当前选 5 集") }
+            }
+            val adaptive = remember(line) { line.episodes.any { it.url.substringBefore('?').substringAfterLast('.').lowercase() in setOf("m3u8","mpd") } }
+            if (adaptive) {
+                Tags(listOf("最佳画质","1080p","720p","480p"),tracks.indexOf(quality)) {
+                    quality = tracks[it]
+                    model.store.put("downloadHeight",quality)
+                }
+                Text("多档片源按所选上限下载一档。单档保留原画。",style = typography.labelSmall,color = palette.onSurfaceVariant)
+            }
+            if (issue.isNotBlank()) Hint(issue)
+            if (!ready && issue.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (ready) EpisodeShelf(model,state.film,state.line,state.index,selected,locked) { i ->
                 selected = if (i in selected) selected - i else selected + i
             }
         }
         Action("加入下载 · ${selected.size} 集",Icons.Outlined.Download,true,enabled = ready && selected.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth()) {
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             val items = order.indices.filter { it in selected }.map { Playback(state.film,state.line,it,headers = model.catalog.find(state.film.site)?.headers.orEmpty()) }
             dismiss()
             model.work {

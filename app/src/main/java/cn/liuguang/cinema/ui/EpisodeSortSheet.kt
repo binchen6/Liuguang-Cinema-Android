@@ -84,9 +84,9 @@ import kotlinx.coroutines.*
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            TextButton({ pins = emptyList() },Modifier.focusRing(),enabled=enabled && !saving && pins.isNotEmpty()) {
+            TextButton({ pins = emptyList() },Modifier.focusRing().heightIn(min=48.dp),enabled=enabled && !saving && pins.isNotEmpty()) {
                 Text(if (pins.isEmpty()) "清空勾选" else "清空勾选（${pins.size}）")
             }
             Action("保存",primary=true,enabled=!saving && rows!=null,modifier=Modifier.weight(1f)) {

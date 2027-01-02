@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.liuguang.cinema.data.*
+import kotlinx.coroutines.launch
 
 private data class Shortcut(val page: Drawer, val title: String, val icon: ImageVector)
 
@@ -102,7 +103,7 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
         Row(target,horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally),
             verticalAlignment=Alignment.CenterVertically) {
             Icon(button.icon,null,Modifier.size(23.dp),tint=ink)
-            Text(button.title,style=typography.titleMedium,color=ink,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(button.title,Modifier.weight(1f,fill=false),style=typography.titleMedium,color=ink,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
     } else {
         Column(target,horizontalAlignment=Alignment.CenterHorizontally,
@@ -111,6 +112,16 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
             Text(button.title,style=typography.labelMedium,color=ink,maxLines=2,overflow=TextOverflow.Ellipsis)
         }
     }
+}
+
+internal fun tvEpisodePageTarget(current: Int, direction: Int, visibleCount: Int, total: Int): Int {
+    if (total <= 0) return 0
+    val step = when {
+        direction < 0 -> -1
+        direction > 0 -> 1
+        else -> 0
+    }
+    return (current.coerceIn(0, total - 1) + step * visibleCount.coerceAtLeast(1)).coerceIn(0, total - 1)
 }
 
 /** Give the playing entry initial focus even in a list of hundreds. A page move only
@@ -146,27 +157,39 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
     }
     var target by remember(item,line,entries) { mutableIntStateOf(entries.indexOf(selected).coerceAtLeast(0)) }
     val list = rememberLazyListState(target)
-    val anchor = remember { FocusRequester() }
     val edit = remember { FocusRequester() }
     var jump by remember { mutableIntStateOf(0) }
     val initial = remember { FocusRequester() }
     val rowRequesters = remember(entries.size) { (entries.indices).associateWith { FocusRequester() } }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    suspend fun focusRow(pos: Int, center: Boolean): Boolean {
+        if (pos !in entries.indices) return false
+        if (center) {
+            val viewport = list.layoutInfo.viewportSize.height
+            val step = with(density) { 58.dp.roundToPx() }
+            list.scrollToItem(pos, -((viewport-step)/2).coerceIn(0,2*step))
+        } else if (list.layoutInfo.visibleItemsInfo.none { it.index == pos }) {
+            list.scrollToItem(pos)
+        }
+        val requester = rowRequesters[pos] ?: return false
+        repeat(12) {
+            if (state.drawer != Drawer.Episodes) return false
+            if (runCatching { requester.requestFocus() }.getOrDefault(false)) return true
+            withFrameNanos { }
+        }
+        return false
+    }
     LaunchedEffect(line,entries,jump,search) {
         if (state.drawer != Drawer.Episodes) return@LaunchedEffect
         if (search && jump == 0) { runCatching { edit.requestFocus() }; return@LaunchedEffect }
         if (entries.isEmpty()) { runCatching { initial.requestFocus() }; return@LaunchedEffect }
-        val viewport = list.layoutInfo.viewportSize.height
-        val step = with(density) { 58.dp.roundToPx() }
-        if (target != 0 || list.firstVisibleItemIndex != 0)
-            list.scrollToItem(target, -((viewport-step)/2).coerceIn(0,2*step))
-        withFrameNanos { }
-        if(state.drawer == Drawer.Episodes && !runCatching { anchor.requestFocus() }.getOrDefault(false))
-            runCatching { initial.requestFocus() }
+        val next = target.coerceIn(entries.indices)
+        if (target != next) target = next
+        focusRow(next, center = true)
     }
     Column(Modifier.fillMaxSize().padding(horizontal=10.dp).testTag("tv-episodes"),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-        if (item.film.lines.size>1) Tags(item.film.lines.map { it.name },line) { next ->
+        if (item.film.lines.size>1) Tags(item.film.lines.map { it.name },line,Modifier,autoSelectOnTv = false) { next ->
             if (channels && next!=line) state.chooseEpisode(item,next,0)
             else if (line!=next) { line=next; term=""; search=false }
         }
@@ -188,14 +211,15 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
                 NativeKey.KEYCODE_DPAD_RIGHT,NativeKey.KEYCODE_PAGE_DOWN,NativeKey.KEYCODE_CHANNEL_UP -> 1
                 else -> return@onPreviewKeyEvent false
             }
-            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount % 3 == 0 && entries.isNotEmpty()) {
+            if (entries.isEmpty()) return@onPreviewKeyEvent false
+            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount % 3 == 0) {
                 val n = list.layoutInfo.visibleItemsInfo.count { it.offset >= 0 && it.offset+it.size<=list.layoutInfo.viewportEndOffset }
-                target = (target + direction*n.coerceAtLeast(1)).coerceIn(entries.indices)
-                jump++
+                val next = tvEpisodePageTarget(target,direction,n,entries.size)
+                if (next != target) { target = next; jump++ }
             }
             true
         },state=list,contentPadding=PaddingValues(vertical=6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-            itemsIndexed(entries,key={ _,i -> i }) { pos,i ->
+            itemsIndexed(entries,key={ pos,_ -> pos }) { pos,i ->
                 val playing = selected==i && (channels || line==item.line)
                 val title = if(channels) item.stations[i].name else episodes[i].name
                 val label = if(channels) item.stations[i].group else ""
@@ -203,10 +227,9 @@ private data class Shortcut(val page: Drawer, val title: String, val icon: Image
                 val tint = if(highlighted) palette.onPrimary else if(playing) palette.onPrimaryContainer else palette.onSurface
                 Row(Modifier.fillMaxWidth().heightIn(min=64.dp)
                     .focusRequester(rowRequesters.getValue(pos))
-                    .then(if (target==pos) Modifier.focusRequester(anchor) else Modifier)
                     .tvWrapKeys(pos, entries.size, horizontal = false, wrapStart = pos == 0 && !search, wrapEnd = pos == entries.lastIndex) { nextPos ->
                         target = nextPos
-                        scope.tvFocusLazyIndex(list, nextPos, rowRequesters)
+                        scope.launch { focusRow(nextPos, center = false) }
                     }
                     .onFocusChanged { highlighted=it.isFocused; if(highlighted) target=pos }
                     .semantics { this.selected=playing }.focusRing(controlRadius,Optic.Cinema).clip(controlRadius)

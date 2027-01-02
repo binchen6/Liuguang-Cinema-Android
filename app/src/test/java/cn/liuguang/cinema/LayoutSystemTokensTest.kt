@@ -14,7 +14,12 @@ import cn.liuguang.cinema.ui.UiControlMetrics
 import cn.liuguang.cinema.ui.UiRadius
 import cn.liuguang.cinema.ui.UiSpacing
 import cn.liuguang.cinema.ui.UiTypeSpec
+import cn.liuguang.cinema.ui.Drawer
+import cn.liuguang.cinema.ui.episodeDrawerPlan
+import cn.liuguang.cinema.ui.episodeShelfFocusPosition
 import cn.liuguang.cinema.ui.liveBackAction
+import cn.liuguang.cinema.ui.playbackDrawerAutoFocus
+import cn.liuguang.cinema.ui.tvEpisodePageTarget
 import cn.liuguang.cinema.ui.liveFocusBucket
 import cn.liuguang.cinema.ui.liveStationOkPlays
 import cn.liuguang.cinema.ui.playerTopOverlayPlan
@@ -337,5 +342,77 @@ class LayoutSystemTokensTest {
         assertNull(wrapKeyTarget(Key.DirectionUp, 1, count, horizontal = false, wrapStart = true, wrapEnd = true))
         assertNull(wrapKeyTarget(Key.DirectionDown, count - 2, count, horizontal = false, wrapStart = true, wrapEnd = true))
         assertNull(wrapKeyTarget(Key.DirectionUp, 0, 1, horizontal = false, wrapStart = true, wrapEnd = true))
+    }
+
+    @Test fun tvEpisodePagingFocusIndexClampsToRowsAndInitialCellBeatsToolbar() {
+        assertEquals(51, tvEpisodePageTarget(current = 45, direction = 1, visibleCount = 6, total = 100))
+        assertEquals(39, tvEpisodePageTarget(current = 45, direction = -1, visibleCount = 6, total = 100))
+        assertEquals(99, tvEpisodePageTarget(current = 97, direction = 1, visibleCount = 6, total = 100))
+        assertEquals(99, tvEpisodePageTarget(current = 99, direction = 1, visibleCount = 6, total = 100))
+        assertEquals(0, tvEpisodePageTarget(current = 2, direction = -1, visibleCount = 6, total = 100))
+        assertEquals(0, tvEpisodePageTarget(current = 0, direction = -1, visibleCount = 6, total = 100))
+        assertEquals(46, tvEpisodePageTarget(current = 45, direction = 1, visibleCount = 0, total = 100))
+        assertEquals(45, tvEpisodePageTarget(current = 45, direction = 0, visibleCount = 6, total = 100))
+        assertEquals(0, tvEpisodePageTarget(current = 5, direction = 1, visibleCount = 6, total = 0))
+        assertEquals(0, tvEpisodePageTarget(current = -4, direction = -1, visibleCount = 3, total = 10))
+
+        // Position inside the rendered page resolves to a real episode cell source index, never a toolbar slot.
+        val pageTwo = (60 until 90).toList()
+        assertEquals(6, episodeShelfFocusPosition(pageTwo, current = 66))
+        assertEquals(66, pageTwo[episodeShelfFocusPosition(pageTwo, current = 66)])
+        assertEquals(0, episodeShelfFocusPosition(pageTwo, current = -1))
+        assertEquals(60, pageTwo[episodeShelfFocusPosition(pageTwo, current = -1)])
+        assertEquals(0, episodeShelfFocusPosition(listOf(7, 8), current = 7))
+        assertEquals(-1, episodeShelfFocusPosition(emptyList(), current = 3))
+        assertNull(pageTwo.getOrNull(episodeShelfFocusPosition(emptyList(), 3)))
+    }
+
+    @Test fun episodeDrawerBranchesKeepLiveVideoAudioSectionsExclusive() {
+        val live = episodeDrawerPlan(live = true, audio = false, lineCount = 3, stationCount = 40)
+        assertFalse(live.showVideoChoices)
+        assertTrue(live.showLineTags)
+        assertTrue(live.showChannelSearch)
+        assertTrue(live.showChannels)
+        assertFalse(live.showAudioEpisodes)
+
+        val fewChannels = episodeDrawerPlan(live = true, audio = false, lineCount = 2, stationCount = 4)
+        assertFalse(fewChannels.showChannelSearch)
+        assertTrue(fewChannels.showChannels)
+        assertTrue(fewChannels.showLineTags)
+
+        val noStations = episodeDrawerPlan(live = true, audio = false, lineCount = 2, stationCount = 0)
+        assertFalse(noStations.showChannels)
+        assertFalse(noStations.showChannelSearch)
+        assertTrue(noStations.showAudioEpisodes)
+        assertFalse(noStations.showVideoChoices)
+
+        val video = episodeDrawerPlan(live = false, audio = false, lineCount = 3, stationCount = 0)
+        assertTrue(video.showVideoChoices)
+        assertFalse(video.showLineTags)
+        assertFalse(video.showChannels)
+        assertFalse(video.showAudioEpisodes)
+
+        val audio = episodeDrawerPlan(live = false, audio = true, lineCount = 2, stationCount = 0)
+        assertFalse(audio.showVideoChoices)
+        assertTrue(audio.showLineTags)
+        assertFalse(audio.showChannels)
+        assertTrue(audio.showAudioEpisodes)
+
+        for (isLive in listOf(false, true)) for (isAudio in listOf(false, true))
+            for (lines in listOf(0, 1, 4)) for (stations in listOf(0, 1, 9, 50)) {
+                val plan = episodeDrawerPlan(isLive, isAudio, lines, stations)
+                assertEquals("one primary episode section", 1, plan.primarySectionCount)
+                assertTrue(!plan.showChannelSearch || plan.showChannels)
+                assertTrue(!plan.showLineTags || !plan.showVideoChoices)
+            }
+
+        // TV auto-focus enters the focus group for list drawers, never for episode/video/more drawers that own focus.
+        for (menu in listOf(Drawer.Tracks, Drawer.Info, Drawer.Queue, Drawer.Sources, Drawer.Text))
+            assertTrue(playbackDrawerAutoFocus(true, menu, audio = menu == Drawer.Text, openDrawer = menu))
+        assertFalse(playbackDrawerAutoFocus(true, Drawer.Text, audio = false, openDrawer = Drawer.Text))
+        for (menu in listOf(Drawer.More, Drawer.Speed, Drawer.Video, Drawer.Timing, Drawer.Match, Drawer.Episodes))
+            assertFalse(playbackDrawerAutoFocus(true, menu, audio = false, openDrawer = menu))
+        assertFalse(playbackDrawerAutoFocus(false, Drawer.Tracks, audio = false, openDrawer = Drawer.Tracks))
+        assertFalse(playbackDrawerAutoFocus(true, Drawer.Tracks, audio = false, openDrawer = Drawer.More))
     }
 }
