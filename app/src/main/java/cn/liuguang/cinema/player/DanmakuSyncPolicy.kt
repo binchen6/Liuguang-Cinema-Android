@@ -24,6 +24,29 @@ internal object DanmakuSyncPolicy {
     fun shouldReloadWindowImmediately(slotChanged: Boolean, resumedOrPip: Boolean, jumped: Boolean): Boolean =
         slotChanged || resumedOrPip || jumped
 
+    /** PlaybackService coroutine/callback epoch guard against retired source generations. */
+    @JvmStatic fun isCurrentEpoch(epoch: Long, current: Long, closing: Boolean): Boolean =
+        !closing && epoch == current
+
+    /** Pure IJK audio-focus decision wired into [IjkEngine.focusChanged]. */
+    @JvmStatic fun audioFocusAction(change: Int, mixEnabled: Boolean, released: Boolean, hasCore: Boolean,
+                                   prepared: Boolean, requested: Boolean, resumeOnGain: Boolean): AudioFocusDecision {
+        if (mixEnabled || released || !hasCore) return AudioFocusDecision()
+        return when (change) {
+            android.media.AudioManager.AUDIOFOCUS_LOSS -> AudioFocusDecision(
+                handled = true, setResumeFlag = true, resumeFlagValue = false, usePauseMethod = true)
+            android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> AudioFocusDecision(
+                handled = true, setResumeFlag = true, resumeFlagValue = requested,
+                pauseCore = prepared, clearRequested = true)
+            android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> AudioFocusDecision(
+                handled = true, duckVolume = true)
+            android.media.AudioManager.AUDIOFOCUS_GAIN -> AudioFocusDecision(
+                handled = true, restoreVolume = true,
+                setResumeFlag = resumeOnGain, resumeFlagValue = false, play = resumeOnGain)
+            else -> AudioFocusDecision()
+        }
+    }
+
     fun debugLog(message: String) {
         if (!BuildConfig.DEBUG) return
         try {
@@ -34,37 +57,14 @@ internal object DanmakuSyncPolicy {
     }
 }
 
-/** Monotonic epoch tokens: callbacks from retired player/source generations are rejected. */
-internal class GenerationGuard {
-    private var epoch: Long = 0L
-    @Synchronized fun next(): Long { epoch += 1L; return epoch }
-    @Synchronized fun current(): Long = epoch
-    @Synchronized fun isCurrent(token: Long): Boolean = token == epoch
-}
-
-/** Transient audio-focus loss pauses and resumes only if playback was still requested
- * and the user did not explicitly pause during the loss; mix mode never grabs focus. */
-internal class AudioFocusResumePolicy(private val mixEnabled: Boolean = false) {
-    var resumeOnGain: Boolean = false
-        private set
-
-    fun onTransientLoss(playingRequested: Boolean): Boolean {
-        if (mixEnabled) return false
-        resumeOnGain = playingRequested
-        return true
-    }
-
-    fun onPermanentLoss(): Boolean {
-        if (mixEnabled) return false
-        resumeOnGain = false
-        return true
-    }
-
-    fun onUserPause() { resumeOnGain = false }
-
-    fun onGain(): Boolean {
-        val shouldResume = resumeOnGain && !mixEnabled
-        resumeOnGain = false
-        return shouldResume
-    }
-}
+internal data class AudioFocusDecision(
+    val handled: Boolean = false,
+    val setResumeFlag: Boolean = false,
+    val resumeFlagValue: Boolean = false,
+    val usePauseMethod: Boolean = false,
+    val pauseCore: Boolean = false,
+    val clearRequested: Boolean = false,
+    val duckVolume: Boolean = false,
+    val restoreVolume: Boolean = false,
+    val play: Boolean = false
+)

@@ -256,14 +256,21 @@ internal class DirectoryWindow private constructor(
         if (!closed.compareAndSet(false,true)) return
         windows.remove(ticket,this)
         ready.countDown()
-        // Flush any credential file or pref edits committed right before dialog dismissal.
-        nativeCreds?.let { edits ->
-            runCatching { owner.diffNativeCredentialFiles(fileSnapshot, edits) }
-                .onFailure { DirectoryNativeCredentials.debugLog("window cancel diff failed ex=${it.javaClass.simpleName}") }
-            edits.changes()?.let { delta -> runCatching { bridge.stageNativeCredentials(delta) } }
-        }
         runCatching { bridge.cancelWindow(ticket) }
         activity?.let { view -> view.runOnUiThread { if (!view.isFinishing) view.finish() } }
+        // Disk scan/hash and Binder staging never run on the main thread.
+        val flushCreds: () -> Unit = {
+            nativeCreds?.let { edits ->
+                runCatching { owner.diffNativeCredentialFiles(fileSnapshot, edits) }
+                    .onFailure { DirectoryNativeCredentials.debugLog("window cancel diff failed ex=${it.javaClass.simpleName}") }
+                edits.changes()?.let { delta -> runCatching { bridge.stageNativeCredentials(delta) } }
+            }
+        }
+        try {
+            com.github.catvod.Init.executor().execute { flushCreds() }
+        } catch (_: Throwable) {
+            Thread({ flushCreds() }, "directory-cancel-creds").apply { isDaemon = true }.start()
+        }
     }
 
     fun awaitDialog(hasResult: Boolean = false) {
@@ -357,11 +364,8 @@ internal class DirectoryWindow private constructor(
         if (!closed.compareAndSet(false,true)) return
         windows.remove(ticket,this)
         ready.countDown()
-        nativeCreds?.let { edits ->
-            runCatching { owner.diffNativeCredentialFiles(fileSnapshot, edits) }
-                .onFailure { DirectoryNativeCredentials.debugLog("window close diff failed ex=${it.javaClass.simpleName}") }
-            edits.changes()?.let { delta -> runCatching { bridge.stageNativeCredentials(delta) } }
-        }
+        // Credential diff/stage is owned by DirectoryWindow.cancelled() (async) and the
+        // request worker's try/finally, never repeated here on window teardown.
         activity?.let { view -> view.runOnUiThread { if (!view.isFinishing) view.finish() } }
     }
 

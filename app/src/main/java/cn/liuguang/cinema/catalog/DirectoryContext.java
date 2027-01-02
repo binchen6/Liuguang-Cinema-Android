@@ -374,6 +374,12 @@ final class DirectoryContext extends Application {
         if (currentWindow == activity) currentWindow = null;
     }
 
+    public String localScopeToken() {
+        synchronized (scratchInitLock) {
+            return archiveKey != null ? "archive:" + archiveKey : (isolated ? "isolated" : "runtime");
+        }
+    }
+
     void setArchiveKey(String key) {
         if (isolated || key == null || key.isEmpty()) return;
         if (!key.matches("[a-f0-9]{64}")) throw new IllegalArgumentException();
@@ -776,7 +782,7 @@ final class DirectoryContext extends Application {
                     return true;
                 }
                 boolean owned = nativeOwnedRelPaths.contains(rel) || restoredNativeFileHashes.containsKey(rel);
-                if (owned) {
+                if (owned && cn.liuguang.cinema.BuildConfig.DEBUG) {
                     DirectoryNativeCredentials.debugLog("prefer local native file rel=" + rel + " sha=" + diskHash.substring(0, 12));
                 }
                 return owned;
@@ -829,8 +835,10 @@ final class DirectoryContext extends Application {
             DirectoryNativeCredentials.Edits active = nativeCreds.get();
             if (active != null && active != sessionNativeEdits) active.recordFile(rel, content);
             stageSingleNativeFile(rel, content);
-            DirectoryNativeCredentials.debugLog("captured native write rel=" + rel + " bytes=" + finalBytes.length +
-                " sha=" + sha256Hex(finalBytes).substring(0, 12) + " pathWrite=" + fromPathWrite);
+            if (cn.liuguang.cinema.BuildConfig.DEBUG) {
+                DirectoryNativeCredentials.debugLog("captured native write rel=" + rel + " bytes=" + finalBytes.length +
+                    " sha=" + sha256Hex(finalBytes).substring(0, 12) + " pathWrite=" + fromPathWrite);
+            }
         } catch (Throwable e) {
             DirectoryNativeCredentials.debugLog("capture native write failed file=" + file.getName() + " ex=" + e.getClass().getSimpleName());
         }
@@ -915,7 +923,7 @@ final class DirectoryContext extends Application {
         File root = cachedScratchRoot;
         if (root == null) return;
         synchronized (syncCredLock) {
-            Map<String, String> beforeMap = before != null ? before : Collections.<String, String>emptyMap();
+            Map<String, String> beforeMap = before != null ? before : snapshotTextFiles();
             Map<String, String> after = snapshotTextFiles();
             Set<String> unmodifiedSyncedRels = new HashSet<>();
             for (File synced : syncedCredentialFiles) {
@@ -1256,7 +1264,8 @@ final class DirectoryContext extends Application {
         @Override public synchronized String getString(String key, String empty) {
             String value = DirectoryNativeCredentials.resolvePrefString(data, localOverrides, key, empty,
                 k -> mapped(k, false, null));
-            if (DirectoryNativeCredentials.shouldPreferLocalPref(localOverrides, data, key)) {
+            if (cn.liuguang.cinema.BuildConfig.DEBUG &&
+                    DirectoryNativeCredentials.shouldPreferLocalPref(localOverrides, data, key)) {
                 Object raw = data.get(key);
                 String text = raw instanceof String ? (String) raw : "";
                 DirectoryNativeCredentials.debugLog("pref local hit key=" + key + " len=" + text.length() +
@@ -1311,6 +1320,8 @@ final class DirectoryContext extends Application {
             @Override public synchronized boolean commit() {
                 List<OnSharedPreferenceChangeListener> callbacks;
                 Set<String> changed;
+                IReadPublic stageSink = null;
+                String stageDelta = null;
                 synchronized (Preferences.this) {
                     Map<String,Object> next = clear ? new HashMap<>() : new HashMap<>(data);
                     if (clear) {
@@ -1348,9 +1359,11 @@ final class DirectoryContext extends Application {
                             }
                             if (nativeEdits != null && !DirectoryOptions.accepts(namespace, key, value) && !opaqueMarker) {
                                 nativeEdits.recordPref(namespace, false, key, strVal);
-                                DirectoryNativeCredentials.debugLog("capture native pref ns=" + namespace + " key=" + key +
-                                    " len=" + (strVal == null ? 0 : strVal.length()) + " sha=" +
-                                    (strVal == null ? "clear" : DirectoryNativeCredentials.sha256Hex(strVal).substring(0, 12)));
+                                if (cn.liuguang.cinema.BuildConfig.DEBUG) {
+                                    DirectoryNativeCredentials.debugLog("capture native pref ns=" + namespace + " key=" + key +
+                                        " len=" + (strVal == null ? 0 : strVal.length()) + " sha=" +
+                                        (strVal == null ? "clear" : DirectoryNativeCredentials.sha256Hex(strVal).substring(0, 12)));
+                                }
                             }
                             if (strVal == null) {
                                 localOverrides.remove(key);
@@ -1381,14 +1394,18 @@ final class DirectoryContext extends Application {
                     if (nativeEdits != null) {
                         IReadPublic sink = currentNativeSink();
                         if (sink != null) {
-                            String delta = nativeEdits.changes();
-                            if (delta != null) {
-                                try {
-                                    sink.stageNativeCredentials(delta);
-                                } catch (Throwable e) {
-                                    DirectoryNativeCredentials.debugLog("stage pref failed ns=" + namespace + " ex=" + e.getClass().getSimpleName());
-                                }
-                            }
+                            stageDelta = nativeEdits.changes();
+                            if (stageDelta != null) stageSink = sink;
+                        }
+                    }
+                }
+                // Binder staging must run outside Preferences.this so readers/writers never block on IPC.
+                if (stageSink != null && stageDelta != null) {
+                    try {
+                        stageSink.stageNativeCredentials(stageDelta);
+                    } catch (Throwable e) {
+                        if (cn.liuguang.cinema.BuildConfig.DEBUG) {
+                            DirectoryNativeCredentials.debugLog("stage pref failed ns=" + namespace + " ex=" + e.getClass().getSimpleName());
                         }
                     }
                 }

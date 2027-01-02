@@ -986,11 +986,13 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                                 ?: updatedRepo?.sites?.firstOrNull { it.key == originalKey }
                                 ?: updatedRepo?.sites?.firstOrNull()
                             if (replacement != null) {
+                                val currentCategory = page.category
+                                val currentFilters = page.filters
                                 shelves.clear()
                                 catalog.clearLookupCache(keepVerification = true)
                                 selected = replacement
                                 if (!store.flag("private")) store.put("active", replacement.hash)
-                                loadPage("", emptyMap(), more = false, automatic = false, refresh = true)
+                                loadPage(currentCategory, currentFilters, more = false, automatic = false, refresh = true)
                             }
                         }
                     }

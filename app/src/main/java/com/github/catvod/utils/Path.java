@@ -384,13 +384,17 @@ public final class Path {
             try {
                 byte[] bytes = Files.readAllBytes(local.toPath());
                 if (bytes.length > 0) {
-                    cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
-                        "readByte local hit file=" + local.getName() + " bytes=" + bytes.length);
+                    if (cn.liuguang.cinema.BuildConfig.DEBUG) {
+                        cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                            "readByte local hit file=" + local.getName() + " bytes=" + bytes.length);
+                    }
                     return bytes;
                 }
             } catch (IOException e) {
-                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
-                    "readByte local error file=" + local.getName() + " ex=" + e.getClass().getSimpleName());
+                if (cn.liuguang.cinema.BuildConfig.DEBUG) {
+                    cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                        "readByte local error file=" + local.getName() + " ex=" + e.getClass().getSimpleName());
+                }
             }
         }
         if (isRecentlyDeletedNativeFile(redirected) || isRecentlyDeletedNativeFile(file)) {
@@ -554,14 +558,18 @@ public final class Path {
                 byte[] bytes = Files.readAllBytes(local.toPath());
                 String disk = new String(bytes, StandardCharsets.UTF_8);
                 if (!disk.trim().isEmpty()) {
-                    cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
-                        "read local preferred file=" + local.getName() + " bytes=" + bytes.length +
-                        " sha=" + cn.liuguang.cinema.catalog.DirectoryNativeCredentials.sha256Hex(bytes).substring(0, 12));
+                    if (cn.liuguang.cinema.BuildConfig.DEBUG) {
+                        cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                            "read local preferred file=" + local.getName() + " bytes=" + bytes.length +
+                            " sha=" + cn.liuguang.cinema.catalog.DirectoryNativeCredentials.sha256Hex(bytes).substring(0, 12));
+                    }
                     return disk;
                 }
             } catch (Exception e) {
-                cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
-                    "read local error file=" + local.getName() + " ex=" + e.getClass().getSimpleName());
+                if (cn.liuguang.cinema.BuildConfig.DEBUG) {
+                    cn.liuguang.cinema.catalog.DirectoryNativeCredentials.debugLog(
+                        "read local error file=" + local.getName() + " ex=" + e.getClass().getSimpleName());
+                }
             }
         }
         if (isRecentlyDeletedNativeFile(local) || isRecentlyDeletedNativeFile(redirectExternalTv(resolved))) {

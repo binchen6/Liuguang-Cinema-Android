@@ -9,6 +9,7 @@ import cn.liuguang.cinema.platform.FocusIslandNotifier
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
@@ -539,56 +540,50 @@ class DirectoryHost internal constructor(private val context: Context, private v
             return if (interactiveWrite || offered.get()) raw
                 else DirectoryNativeCredentials.filterCredentialsOnly(raw)
         }
-        fun persistNativeCredsBlocking(): Boolean {
-            if (settings == null || siteSource.isBlank() || store.flag("private")) {
-                DirectoryNativeCredentials.debugLog("persist skipped private=${store.flag("private")} hasSettings=${settings != null}")
-                return false
-            }
-            val raw = pendingNativeCreds.get()
-            val changes = nativeChangesForSave(raw) ?: return false
-            val saved = try {
-                DirectoryNativeCredentials.save(store, siteSource, changes)
-            } catch (e: Exception) {
-                DirectoryNativeCredentials.debugLog("native creds save error ex=${e.javaClass.simpleName}")
-                false
-            }
-            try {
-                kotlinx.coroutines.runBlocking {
-                    withTimeoutOrNull(5_000L) { store.flush(DirectoryNativeCredentials.vaultKey(siteSource)) }
+        val nativePersistLock = Any()
+        var nativePersistJob: kotlinx.coroutines.Job? = null
+        val nativePersistMutex = kotlinx.coroutines.sync.Mutex()
+        suspend fun persistNativeCredsSuspend(markCommitted: Boolean = false): Boolean =
+            nativePersistMutex.withLock {
+                if (settings == null || siteSource.isBlank() || store.flag("private")) {
+                    DirectoryNativeCredentials.debugLog("persist skipped private=${store.flag("private")} hasSettings=${settings != null}")
+                    return@withLock false
                 }
-            } catch (e: Exception) {
-                DirectoryNativeCredentials.debugLog("native creds flush error ex=${e.javaClass.simpleName}")
-            }
-            if (saved) DirectoryNativeCredentials.debugLog("persisted staged native creds chars=${changes.length}")
-            return saved
-        }
-        suspend fun persistNativeCredsSuspend(markCommitted: Boolean = false): Boolean {
-            if (settings == null || siteSource.isBlank() || store.flag("private")) {
-                DirectoryNativeCredentials.debugLog("persist skipped private=${store.flag("private")} hasSettings=${settings != null}")
-                return false
-            }
-            val raw = pendingNativeCreds.get()
-            val changes = nativeChangesForSave(raw) ?: return false
-            val saved = try {
-                DirectoryNativeCredentials.save(store, siteSource, changes)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                DirectoryNativeCredentials.debugLog("native creds save error ex=${e.javaClass.simpleName}")
-                false
-            }
-            try {
-                withContext(NonCancellable) {
-                    withTimeoutOrNull(5_000L) { store.flush(DirectoryNativeCredentials.vaultKey(siteSource)) }
+                val raw = pendingNativeCreds.get()
+                val changes = nativeChangesForSave(raw) ?: return@withLock false
+                val saved = try {
+                    DirectoryNativeCredentials.save(store, siteSource, changes)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    DirectoryNativeCredentials.debugLog("native creds save error ex=${e.javaClass.simpleName}")
+                    false
                 }
-            } catch (e: Exception) {
-                DirectoryNativeCredentials.debugLog("native creds flush error ex=${e.javaClass.simpleName}")
+                try {
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(5_000L) { store.flush(DirectoryNativeCredentials.vaultKey(siteSource)) }
+                    }
+                } catch (e: Exception) {
+                    DirectoryNativeCredentials.debugLog("native creds flush error ex=${e.javaClass.simpleName}")
+                }
+                if (saved) {
+                    DirectoryNativeCredentials.debugLog("persisted native creds chars=${changes.length} interactive=${interactiveWrite || offered.get()}")
+                    if (markCommitted && (interactiveWrite || offered.get()) && (allowMemoInvalidate || offered.get())) committed()
+                }
+                saved
             }
-            if (saved) {
-                DirectoryNativeCredentials.debugLog("persisted native creds chars=${changes.length} interactive=${interactiveWrite || offered.get()}")
-                if (markCommitted && (interactiveWrite || offered.get()) && (allowMemoInvalidate || offered.get())) committed()
+        fun scheduleNativeCredsPersist(): Boolean {
+            if (!job.isActive || settings == null || siteSource.isBlank() || store.flag("private")) return false
+            synchronized(nativePersistLock) {
+                if (!job.isActive) return false
+                nativePersistJob?.cancel()
+                nativePersistJob = scope.launch {
+                    kotlinx.coroutines.delay(250L)
+                    if (!job.isActive) return@launch
+                    persistNativeCredsSuspend()
+                }
+                return nativePersistJob?.isActive == true
             }
-            return saved
         }
         val bootstrap = DirectoryBootstrapWatch()
         val requestId = window.ifEmpty { java.util.UUID.randomUUID().toString() }
@@ -635,16 +630,15 @@ class DirectoryHost internal constructor(private val context: Context, private v
                     return DirectoryNativeCredentials.filterOutProviders(raw, blockedNativeProviders)
                 }
                 override fun stageNativeCredentials(changes: String): Boolean {
-                    if (settings == null || siteSource.isBlank() || store.flag("private") ||
-                        changes.length > DirectoryNativeCredentials.MAX_TOTAL ||
+                    if (!job.isActive || settings == null || siteSource.isBlank() || store.flag("private") ||
+                        changes.isBlank() || changes.length > DirectoryNativeCredentials.MAX_TOTAL ||
                         store.siteAccountRevision.value != exchangeAccessStamp)
                         return false
                     pendingNativeCreds.updateAndGet { prev ->
-                        if (prev == null) changes else DirectoryNativeCredentials.mergeDeltas(prev, changes)
+                        if (prev.isNullOrBlank()) changes else DirectoryNativeCredentials.mergeDeltas(prev, changes)
                     }
-                    // Persist immediately: background QR pollers often finish after playerContent/action returns.
-                    persistNativeCredsBlocking()
-                    return true
+                    // Binder callback only merges in memory and schedules debounced async persistence.
+                    return scheduleNativeCredsPersist()
                 }
                 override fun cookie(key: String, write: Boolean, value: String): String {
                     if (!job.isActive || mapped == null || key.length > 48 || value.length > 8192 ||
@@ -800,6 +794,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
                 return raw
             } finally { runCatching { pipe[0].close() } }
         } finally {
+            synchronized(nativePersistLock) { nativePersistJob?.cancel(); nativePersistJob = null }
             withContext(NonCancellable) {
                 try { persistNativeCredsSuspend() }
                 catch (e: Exception) {

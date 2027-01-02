@@ -16,10 +16,27 @@ import androidx.compose.ui.unit.dp
 import cn.liuguang.cinema.data.*
 import cn.liuguang.cinema.player.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
+
+/** Decides whether a conflated follow tick warrants a window reload, reading the latest
+ * atomic force sequence at collection time so forced seek/resume never gets dropped. */
+internal class FollowReloadTracker {
+    private var lastStamp: Long = Long.MIN_VALUE
+    private var lastForceSeq: Long = -1L
+
+    fun onCollect(stamp: Long, forceSeq: Long, slot: (Long) -> Long): Boolean {
+        val forced = forceSeq != lastForceSeq
+        val slotChanged = lastStamp == Long.MIN_VALUE || slot(stamp) != slot(lastStamp)
+        val jumped = lastStamp != Long.MIN_VALUE && DanmakuSyncPolicy.isTimelineJump(lastStamp, stamp, 2_000L)
+        lastStamp = stamp
+        lastForceSeq = forceSeq
+        return DanmakuSyncPolicy.shouldReloadWindowImmediately(slotChanged, forced, jumped)
+    }
+}
 
 @Composable internal fun MatchComments(state: Overlay, item: Playback) = key(item.historyKey) {
     val keyboard = LocalSoftwareKeyboardController.current
@@ -167,38 +184,38 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     LaunchedEffect(window,item.historyKey) {
         fun current() = state.window === window && item.historyKey == state.engine.current?.historyKey
         val player = state.player
-        data class Tick(val stamp: Long, val forceSeq: Long, val reason: String)
         val forceSeq = java.util.concurrent.atomic.AtomicLong(0L)
-        // Real player clock on seek/lifecycle events and a non-UI ticker; slot distinct coalesces
-        // routine ticks while resume/seek/PiP jumps force an immediate window alignment.
+        val reloadTracker = FollowReloadTracker()
+        // Conflated channel coalesces routine ticks; collection reads fresh clock and latest
+        // atomic forceSeq so forced seek/resume is never lost to buffer overflow. Ticker runs on Default.
         kotlinx.coroutines.flow.callbackFlow {
-            var lastPos = player.currentPosition.coerceAtLeast(0L)
-            fun push(pos: Long, reason: String, force: Boolean) {
-                val at = pos.coerceAtLeast(0L)
-                lastPos = at
-                trySend(Tick(state.commentStyle.stamp(at).coerceAtLeast(0L), if (force) forceSeq.incrementAndGet() else forceSeq.get(), reason))
+            val playing = java.util.concurrent.atomic.AtomicBoolean(player.isPlaying)
+            fun push(reason: String, force: Boolean) {
+                if (force) forceSeq.incrementAndGet()
+                trySend(reason)
             }
             val listener = object : androidx.media3.common.Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    playing.set(isPlaying)
+                }
                 override fun onPositionDiscontinuity(old: androidx.media3.common.Player.PositionInfo,
                                                      new: androidx.media3.common.Player.PositionInfo, reason: Int) {
-                    push(player.currentPosition, if (DanmakuSyncPolicy.isSeekDiscontinuity(reason)) "seek" else "source_switch", true)
+                    push(if (DanmakuSyncPolicy.isSeekDiscontinuity(reason)) "seek" else "source_switch", true)
                 }
                 override fun onEvents(p: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
-                    push(p.currentPosition, "tick", false)
+                    push("tick", false)
                 }
             }
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) push(player.currentPosition, "resume", true)
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) push("resume", true)
             }
             player.addListener(listener)
             lifecycleOwner.lifecycle.addObserver(observer)
-            push(player.currentPosition, "resume", true)
-            val ticker = launch {
+            push("resume", true)
+            val ticker = launch(Dispatchers.Default) {
                 while (isActive) {
-                    delay(if (player.isPlaying) 300L else 900L)
-                    val pos = player.currentPosition.coerceAtLeast(0L)
-                    val jumped = player.isPlaying && DanmakuSyncPolicy.isTimelineJump(lastPos, pos, 2_000L)
-                    push(pos, "seek", jumped)
+                    delay(if (playing.get()) 300L else 900L)
+                    push("tick", false)
                 }
             }
             awaitClose {
@@ -206,16 +223,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
                 lifecycleOwner.lifecycle.removeObserver(observer)
                 player.removeListener(listener)
             }
-        }.distinctUntilChanged { a, b ->
-            !DanmakuSyncPolicy.shouldReloadWindowImmediately(
-                window.slot(a.stamp) != window.slot(b.stamp), a.forceSeq != b.forceSeq, false)
-        }
-            .collectLatest { tick ->
+        }.buffer(Channel.CONFLATED)
+            .collectLatest { reason ->
                 if (!current()) return@collectLatest
-                val stamp = tick.stamp
-                if (tick.reason != "tick" && cn.liuguang.cinema.BuildConfig.DEBUG) {
+                val at = player.currentPosition.coerceAtLeast(0L)
+                val stamp = state.commentStyle.stamp(at).coerceAtLeast(0L)
+                if (!reloadTracker.onCollect(stamp, forceSeq.get()) { pos -> window.slot(pos) }) return@collectLatest
+                if (reason != "tick" && cn.liuguang.cinema.BuildConfig.DEBUG) {
                     DanmakuSyncPolicy.debugLog(
-                        "reason=${tick.reason} posMs=${player.currentPosition} windowSlot=${window.slot(stamp)} immediateWindowReload=true")
+                        "reason=$reason posMs=${player.currentPosition} windowSlot=${window.slot(stamp)} immediateWindowReload=true")
                 }
                 val source = window.match.source.label
                 try {

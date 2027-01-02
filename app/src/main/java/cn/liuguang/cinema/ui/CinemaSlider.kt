@@ -82,7 +82,18 @@ internal class RailGestureTracker {
         cancelled = false
     }
 
-    fun onValueChange() { if (down && !cancelled) changed = true }
+    /** Returns true when the new value should be applied. Non-pointer changes (keyboard,
+     * D-pad, TalkBack) clear a prior touch-cancel latch and are allowed to commit. */
+    fun onValueChange(): Boolean {
+        if (!down) {
+            cancelled = false
+            changed = true
+            return true
+        }
+        if (cancelled) return false
+        changed = true
+        return true
+    }
 
     fun onUp(): Boolean {
         if (!down || cancelled) return false
@@ -170,8 +181,7 @@ private class RailEventNode(var contact: RailGestureTracker,var cancel: State<()
     }
     Slider(value = if (value.isFinite()) value.coerceIn(range) else range.start,
         onValueChange = { next ->
-            if (next.isFinite() && !contact.cancelled) {
-                contact.onValueChange()
+            if (next.isFinite() && contact.onValueChange()) {
                 change(next.coerceIn(range))
             }
         },

@@ -462,7 +462,7 @@ open class DirectoryService : Service() {
                 var nativeCreds: DirectoryNativeCredentials.Edits? = null
                 var fileSnapshot: Map<String, String> = emptyMap()
                 var snapshotFiles = false
-                var fileDiffDone = false
+                var nativeCredsStaged = false
                 try {
                     work.enter()
                     val request = JSONObject(query)
@@ -502,7 +502,9 @@ open class DirectoryService : Service() {
                     runtime.editNativeCredentials(nativeCreds)
                     editing = edits != null
                     val preInitSnapshot = runtime.consumePreInitSnapshot()
-                    fileSnapshot = if (nativeCreds != null && snapshotFiles) (preInitSnapshot ?: runtime.snapshotTextFiles()) else emptyMap()
+                    // Always capture a pre-request baseline when credential capture is active so
+                    // non-snapshot requests diff only this request's increments, never pre-existing files.
+                    fileSnapshot = if (nativeCreds != null) (preInitSnapshot ?: runtime.snapshotTextFiles()) else emptyMap()
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     if (!isolated && request.optString("_window") == requestId) {
                         val lazyRequested = request.optBoolean("_windowLazy")
@@ -549,10 +551,6 @@ open class DirectoryService : Service() {
                     window?.awaitDialog(json.isNotBlank())
                     val allowClear = !request.optBoolean("_windowLazy") && op in setOf("action", "detail") && snapshotFiles
                     if (mapped && !isolated && allowClear) runtime.detectClearedSyncedProviders(true)
-                    if (nativeCreds != null && !isolated) {
-                        runtime.diffNativeCredentialFiles(if (snapshotFiles) fileSnapshot else emptyMap(), nativeCreds)
-                        fileDiffDone = true
-                    }
                     if (window != null && window.openFailed && json.isBlank())
                         throw DirectoryWindowException("原生窗口未能完成打开")
                     val note = com.github.catvod.utils.Notify.consumeLast()
@@ -574,7 +572,9 @@ open class DirectoryService : Service() {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     val valid = !value.startsWith("!directory/") || value == DirectoryDetailResult.CLOSED || window?.presented == true
                     if (nativeCreds != null && !isolated) {
+                        runCatching { runtime.diffNativeCredentialFiles(fileSnapshot, nativeCreds) }
                         runCatching { nativeCreds.changes()?.let { network.stageNativeCredentials(it) } }
+                        nativeCredsStaged = true
                     }
                     if (valid) {
                         edits?.changes()?.let { runCatching { network.stageSettings(it) } }
@@ -612,11 +612,10 @@ open class DirectoryService : Service() {
                     com.github.catvod.Init.clearActivity(closedWindowActivity)
                     com.github.catvod.Init.clearActiveWindowContext(closedWindowActivity)
                     com.github.catvod.Init.clearStaleActivity()
-                    if (!isolated && runtime != null && nativeCreds != null) {
-                        // Ensure credential edits written right before cancel/throw/window close still stage,
-                        // and reconcile any disk file whose content differs from Vault-persisted hashes.
+                    if (!nativeCredsStaged && !isolated && runtime != null && nativeCreds != null) {
+                        // Fallback only for exception/cancel paths that never reached normal staging.
                         val pendingCreds = nativeCreds
-                        runCatching { runtime.diffNativeCredentialFiles(if (snapshotFiles) fileSnapshot else emptyMap(), pendingCreds) }
+                        runCatching { runtime.diffNativeCredentialFiles(fileSnapshot, pendingCreds) }
                             .onFailure { DirectoryNativeCredentials.debugLog("finally file diff failed ex=${it.javaClass.simpleName}") }
                         runCatching { pendingCreds.changes()?.let { network.stageNativeCredentials(it) } }
                             .onFailure { DirectoryNativeCredentials.debugLog("finally cred stage failed ex=${it.javaClass.simpleName}") }

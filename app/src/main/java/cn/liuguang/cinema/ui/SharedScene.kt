@@ -13,6 +13,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,12 +91,12 @@ internal class CoverAnchor(val film: Film, val key: SharedArtworkKey) {
 @Stable
 internal class CoverJourney {
     private val frames = mutableStateListOf<CoverAnchor>()
-    var stackDepth by mutableStateOf(0)
+    var stackDepth by mutableIntStateOf(0)
         private set
     /** True from the tap until the cover lifts off. The origin's decorations fade meanwhile. */
     var opening by mutableStateOf(false)
     var flying by mutableStateOf(false)
-    var armSerial by mutableStateOf(0L)
+    var armSerial by mutableLongStateOf(0L)
         private set
     val top: CoverAnchor? get() = frames.lastOrNull()
     val frameCount: Int get() = frames.size
@@ -223,6 +225,18 @@ internal fun coverFlightActive(): Boolean {
     return journey.flying
 }
 
+internal data class CoverFlightScales(val outerX: Float, val outerY: Float, val innerX: Float, val innerY: Float)
+
+/** Outer clip box morphs to (w, h); inner counter-scale makes the artwork's net scale uniform (crop, no stretch). */
+internal fun coverFlightScales(w: Float, h: Float, targetW: Float, targetH: Float): CoverFlightScales {
+    val safeW = targetW.coerceAtLeast(1f)
+    val safeH = targetH.coerceAtLeast(1f)
+    val outerX = (w / safeW).coerceAtLeast(.001f)
+    val outerY = (h / safeH).coerceAtLeast(.001f)
+    val uniform = maxOf(w / safeW, h / safeH).coerceAtLeast(.001f)
+    return CoverFlightScales(outerX, outerY, uniform / outerX, uniform / outerY)
+}
+
 /**
  * The single moving layer. The artwork subtree is measured once at its fixed destination
  * size; every frame interpolates only graphicsLayer translation/scale and a quantized,
@@ -262,8 +276,9 @@ internal fun CoverFlightOverlay(journey: CoverJourney, progress: State<Float>, m
             transformOrigin = TransformOrigin(0f, 0f)
             translationX = from.left + (to.left - from.left) * p - host.x
             translationY = from.top + (to.top - from.top) * p - host.y
-            this.scaleX = scaleX
-            this.scaleY = scaleY
+            val scales = coverFlightScales(w, h, targetSize.width.toFloat(), targetSize.height.toFloat())
+            this.scaleX = scales.outerX
+            this.scaleY = scales.outerY
             val meanScale = ((scaleX + scaleY) * .5f).coerceAtLeast(.05f)
             val a = anchor.corners
             val b = anchor.detailCorners
@@ -284,8 +299,21 @@ internal fun CoverFlightOverlay(journey: CoverJourney, progress: State<Float>, m
             clip = true
             shape = cached
         }) {
-            Artwork(anchor.film, anchor.key.wide, Modifier.fillMaxSize(), edge = true,
-                alignment = anchor.alignment, pin = anchor.pin)
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                val from = anchor.origin()
+                val to = anchor.detail()
+                if (from == null || to == null) return@graphicsLayer
+                val p = progress.value.coerceIn(-.02f, 1.02f)
+                val w = from.width + (to.width - from.width) * p
+                val h = from.height + (to.height - from.height) * p
+                val scales = coverFlightScales(w, h, targetSize.width.toFloat(), targetSize.height.toFloat())
+                transformOrigin = TransformOrigin.Center
+                scaleX = scales.innerX
+                scaleY = scales.innerY
+            }) {
+                Artwork(anchor.film, anchor.key.wide, Modifier.fillMaxSize(), edge = true,
+                    alignment = anchor.alignment, pin = anchor.pin)
+            }
         }
     }
 }

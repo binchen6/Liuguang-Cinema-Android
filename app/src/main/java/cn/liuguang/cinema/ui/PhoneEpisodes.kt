@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
@@ -249,17 +250,23 @@ internal fun episodeShelfFocusPosition(shown: List<Int>, current: Int): Int {
         val cellFocus = remember { FocusRequester() }
         val window = LocalWindowInfo.current
         var initialFocusDone by remember(film.identity,lineIndex) { mutableStateOf(false) }
+        var shelfFocused by remember(film.identity,lineIndex) { mutableStateOf(false) }
         LaunchedEffect(layout.tv,film.identity,lineIndex,focusCellSource) {
             if (!layout.tv || initialFocusDone || focusCellSource == null) return@LaunchedEffect
             var guard = 0
-            while (!window.isWindowFocused && guard++ < 30) withFrameNanos { }
+            while (!window.isWindowFocused && !shelfFocused && guard++ < 30) withFrameNanos { }
+            if (shelfFocused) { initialFocusDone = true; return@LaunchedEffect }
             repeat(8) {
+                if (shelfFocused) return@LaunchedEffect
                 withFrameNanos { }
-                runCatching { cellFocus.requestFocus() }
+                if (shelfFocused) return@LaunchedEffect
+                val ok = runCatching { cellFocus.requestFocus() }.getOrDefault(false)
+                if (ok || shelfFocused) { initialFocusDone = true; return@LaunchedEffect }
             }
             initialFocusDone = true
         }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.onFocusChanged { if (it.hasFocus) shelfFocused = true },
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             rows.forEach { row ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically) {

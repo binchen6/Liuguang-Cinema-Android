@@ -303,11 +303,11 @@ class AuthPersistenceRegressionTest {
         try {
             local.set("cookie", "__puus=local_mirrored_cookie")
             local.set("lg_ref", "lg_site=0123456789abcdef0123456789abcdef")
-            // Simulate cold start where in-memory Local map is gone.
-            Local.clearAll()
+            // Simulate cold start where in-memory Local map is gone (persistent mirror survives).
+            Local.clearInMemory()
             assertEquals("__puus=local_mirrored_cookie", Local(site).get("cookie"))
             local.delete("cookie")
-            Local.clearAll()
+            Local.clearInMemory()
             assertNull(Local(site).get("cookie"))
         } finally {
             Local.clearAll()

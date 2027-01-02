@@ -84,6 +84,16 @@ public final class OkCookieJar implements CookieJar {
         }
         Prefers.put(key, value);
     }
+    private static void removePersisted(android.content.Context context, String key) {
+        android.content.SharedPreferences prefs = prefs(context);
+        if (prefs != null) {
+            try {
+                prefs.edit().remove(key).apply();
+                return;
+            } catch (Throwable ignored) { /* fall back to Prefers */ }
+        }
+        Prefers.put(key, "");
+    }
 
     private void persistDomains(Set<String> domains, ConcurrentHashMap<String, Cookie> store) {
         long now = System.currentTimeMillis();
@@ -95,7 +105,7 @@ public final class OkCookieJar implements CookieJar {
             }
             String prefKey = PREF_PREFIX + domain.toLowerCase(java.util.Locale.ROOT);
             if (list.isEmpty()) {
-                writePersisted(ownerContext, prefKey, "");
+                removePersisted(ownerContext, prefKey);
                 continue;
             }
             StringBuilder sb = new StringBuilder();

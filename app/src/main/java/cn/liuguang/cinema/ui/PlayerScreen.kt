@@ -768,8 +768,6 @@ internal enum class Drawer(val title: String) {
                 // Transient status pills are stacked together below the chrome layer so they never overlap each other.
                 if (!pip) {
                     Box(Modifier.matchParentSize().then(input))
-                    if (connected) Text("实时转写中", Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = if (state.controls) 78.dp else 22.dp)
-                        .clip(radius).background(Color.Black.copy(.7f)).clickable { engine.captions.stop() }.padding(9.dp), color = Color.White, style = typography.labelMedium)
                     CompositionLocalProvider(LocalContentColor provides Color.White, LocalCinema provides true) {
                         val chrome = remember {
                             androidx.compose.animation.core.MutableTransitionState(tvControls || layout.reduce)

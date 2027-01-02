@@ -116,21 +116,16 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
         ContextCompat.registerReceiver(context,noisy,new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),ContextCompat.RECEIVER_NOT_EXPORTED);
     }
     private void focusChanged(int change) {
-        if (released || core == null || settings.getMix()) return;
-        if (change == AudioManager.AUDIOFOCUS_LOSS) {
-            resumeOnGain = false;
-            pause();
-        } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            resumeOnGain = requested;
-            if (prepared) core.pause();
-            requested = false;
-            invalidateState();
-        } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-            core.setVolume(volume * .2f,volume * .2f);
-        } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
-            core.setVolume(volume,volume);
-            if (resumeOnGain) { resumeOnGain = false; play(); }
-        }
+        AudioFocusDecision d = DanmakuSyncPolicy.audioFocusAction(
+            change, settings.getMix(), released, core != null, prepared, requested, resumeOnGain);
+        if (!d.getHandled()) return;
+        if (d.getDuckVolume()) { core.setVolume(volume * .2f,volume * .2f); return; }
+        if (d.getRestoreVolume()) core.setVolume(volume,volume);
+        if (d.getSetResumeFlag()) resumeOnGain = d.getResumeFlagValue();
+        if (d.getUsePauseMethod()) { pause(); return; }
+        if (d.getPauseCore()) core.pause();
+        if (d.getClearRequested()) { requested = false; invalidateState(); }
+        if (d.getPlay()) play();
     }
     private void abandon() {
         resumeOnGain = false;
@@ -629,12 +624,11 @@ public final class IjkEngine extends SimpleBasePlayer implements SurfaceHolder.C
         seeking = false;
         if (source != null) source.cancel();
         if (old != null) {
-            // Mute and detach synchronously before deferred native release so a rapid source
-            // switch never overlaps two live audio streams, and reset target so the next core
-            // re-binds the same Surface rather than treating it as already attached.
+            // Mute and detach the retired core synchronously before deferred native release so a
+            // rapid source switch never overlaps two live audio streams. Keep `target` bound so
+            // the next core reuses the still-valid output Surface instead of losing video output.
             old.setVolume(0f, 0f);
             old.setSurface(null);
-            target = null;
             RELEASES.execute(() -> {
                 try { old.release(); }
                 finally { if (source != null) try { source.close(); } catch (java.io.IOException ignored) {} }

@@ -122,12 +122,13 @@ internal fun sheetDialogMaxWidth(tv: Boolean, rail: Boolean): Dp = when {
     } else Tool(Icons.Outlined.Close,"关闭",dismiss)
 }
 
-// Business callbacks run immediately on submit; the exit spring is interruptible and never locks input.
+// Business callbacks run at most once per sheet via closing; close() itself stays interruptible.
 internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?> { null }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun CinemaSheet(title: String, dismiss: () -> Unit, focusClose: Boolean = false,
                                      content: @Composable ColumnScope.() -> Unit) {
+    val closing = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val layout = LocalLayout.current
     if(layout.rail) {
         val reduce = layout.reduce
@@ -151,8 +152,10 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
             }
         }
         val submit: (() -> Unit) -> Unit = { commit ->
-            commit()
-            close()
+            if (closing.compareAndSet(false, true)) {
+                commit()
+                close()
+            }
         }
         if (layout.tv && focusClose) TvInitialFocus(closeFocus)
         Dialog(onDismissRequest=close,properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
@@ -198,8 +201,10 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
         }
     }
     val submit: (() -> Unit) -> Unit = { commit ->
-        commit()
-        close()
+        if (closing.compareAndSet(false, true)) {
+            commit()
+            close()
+        }
     }
     // ModalBottomSheet owns vertical travel; local enter clock only crossfades opacity.
     ModalBottomSheet(onDismissRequest = {
@@ -244,6 +249,7 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
     val formScope = rememberCoroutineScope()
     val formEnter = remember { Animatable(if (formReduce) 1f else 0f) }
     val formCloseJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    val formClosing = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val formClose: () -> Unit = {
         formCloseJob[0]?.cancel()
         if (formReduce) dismiss()
@@ -256,8 +262,10 @@ internal val LocalSheetSubmit = staticCompositionLocalOf<((() -> Unit) -> Unit)?
         }
     }
     val formSubmit: (() -> Unit) -> Unit = { commit ->
-        commit()
-        formClose()
+        if (formClosing.compareAndSet(false, true)) {
+            commit()
+            formClose()
+        }
     }
     val formEntry = rememberTvGroupFocusEntry(formLayout.tv, title)
     LaunchedEffect(Unit) {

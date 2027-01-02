@@ -737,6 +737,7 @@ private fun PinnedCover(pin: CoverPin, wide: Boolean, light: androidx.compose.ui
     val scope = rememberCoroutineScope()
     val enter = remember { Animatable(if (reduce) 1f else 0f) }
     val closeJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    val closing = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val initial = remember { FocusRequester() }
     val closeUi: () -> Unit = {
         closeJob[0]?.cancel()
@@ -749,10 +750,12 @@ private fun PinnedCover(pin: CoverPin, wide: Boolean, light: androidx.compose.ui
             } finally { if (done) dismiss() }
         }
     }
-    // Business action executes immediately; dismissal only follows if the action itself kept us open.
+    // Business action executes at most once even on double-click; closeUi() remains interruptible.
     val finish: (() -> Unit) -> Unit = { action ->
-        action()
-        closeUi()
+        if (closing.compareAndSet(false, true)) {
+            action()
+            closeUi()
+        }
     }
     LaunchedEffect(Unit) {
         if (!reduce) enter.animateTo(1f, overlayAnimation(false, layout.tv, true))

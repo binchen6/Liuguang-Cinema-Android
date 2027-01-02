@@ -144,10 +144,14 @@ internal object DirectoryNativeCredentials {
                 val filtered = JSONObject()
                 for (key in changes.keys()) {
                     if (key.length !in 1..256 || key.any(Char::isISOControl)) continue
-                    if (changes.isNull(key)) continue
+                    val credentialKey = SiteAccounts.preferenceKey(ns, key) != null || credPrefHint.containsMatchIn(key)
+                    if (changes.isNull(key)) {
+                        if (credentialKey) filtered.put(key, JSONObject.NULL)
+                        continue
+                    }
                     val value = changes.opt(key) as? String ?: continue
                     if (value.isBlank() || value.length > MAX_PREF_VALUE || value.contains("lg_site=")) continue
-                    if (SiteAccounts.preferenceKey(ns, key) != null || credPrefHint.containsMatchIn(key)) {
+                    if (credentialKey) {
                         filtered.put(key, value)
                     }
                 }
@@ -162,7 +166,10 @@ internal object DirectoryNativeCredentials {
         delta.optJSONObject("files")?.let { fileDelta ->
             for (rel in fileDelta.keys()) {
                 if (!isEligibleFile(rel, null) || !isCredentialCacheCandidate(rel)) continue
-                if (fileDelta.isNull(rel)) continue
+                if (fileDelta.isNull(rel)) {
+                    filesOut.put(rel, JSONObject.NULL)
+                    continue
+                }
                 val content = fileDelta.opt(rel) as? String ?: continue
                 if (content.isBlank() || '\u0000' in content || content.contains("lg_site=")) continue
                 if (content.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES) {

@@ -74,18 +74,6 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
 
     init { importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO }
 
-    private fun sameCues(a: List<TimedText.Cue>, b: List<TimedText.Cue>): Boolean {
-        if (a === b) return true
-        if (a.size != b.size) return false
-        if (a.isEmpty()) return true
-        fun sameItem(x: TimedText.Cue, y: TimedText.Cue) = x === y || (
-            x.start == y.start && x.end == y.end && x.text == y.text && x.color == y.color && x.mode == y.mode)
-        if (!sameItem(a[0], b[0])) return false
-        val mid = a.size / 2
-        if (!sameItem(a[mid], b[mid])) return false
-        return sameItem(a[a.size - 1], b[b.size - 1])
-    }
-
     private fun applyPaints(font: Typeface?, next: DanmakuStyle, px: Float) {
         for (p in listOf(measurePaint, fillPaint, strokePaint)) {
             p.typeface = font
@@ -112,7 +100,7 @@ internal class DanmakuView(context: Context, private val report: (String)->Unit)
             if (isAttachedToWindow) source.addListener(events)
         }
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, next.size*textScale,resources.displayMetrics)
-        val sameInput = sameCues(input, cues)
+        val sameInput = input == cues
         val sameRules = rules === filter || rules == filter
         val unchanged = !playerChanged && sameInput && sameRules &&
             style == next && fillPaint.textSize == px && fillPaint.typeface == font

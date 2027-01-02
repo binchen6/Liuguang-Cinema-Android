@@ -347,7 +347,7 @@ class PlaybackService : MediaSessionService() {
         val meter = bandwidth ?: return
         val epoch = selection
         val listener = androidx.media3.exoplayer.upstream.BandwidthMeter.EventListener { ms, count, _ ->
-            if (!closing && epoch == selection && bandwidth === meter && count > 0)
+            if (DanmakuSyncPolicy.isCurrentEpoch(epoch, selection, closing) && bandwidth === meter && count > 0)
                 delivery.record(SystemClock.elapsedRealtime(),count,ms,meter.timeToFirstByteEstimateUs)
         }
         sampleListener = listener
@@ -696,7 +696,7 @@ class PlaybackService : MediaSessionService() {
                 val id = selection
                 scope.launch {
                     yield()
-                    if (id != selection || !ended) return@launch
+                    if (!DanmakuSyncPolicy.isCurrentEpoch(id, selection, closing) || !ended) return@launch
                     if (viewing.loopEnd > viewing.loopStart && player.isCurrentMediaItemSeekable) {
                         player.seekTo(viewing.loopStart)
                         player.play()

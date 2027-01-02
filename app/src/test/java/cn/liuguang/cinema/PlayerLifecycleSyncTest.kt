@@ -1,11 +1,11 @@
 package cn.liuguang.cinema
 
+import android.media.AudioManager
 import androidx.media3.common.Player
-import cn.liuguang.cinema.player.AudioFocusResumePolicy
 import cn.liuguang.cinema.player.DanmakuPlan
 import cn.liuguang.cinema.player.DanmakuStyle
 import cn.liuguang.cinema.player.DanmakuSyncPolicy
-import cn.liuguang.cinema.player.GenerationGuard
+import cn.liuguang.cinema.player.PlaybackArtworkCache
 import cn.liuguang.cinema.player.TimedText
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -69,47 +69,77 @@ class PlayerLifecycleSyncTest {
     }
 
     @Test fun rapidSourceSwitchEpochGuardRejectsAllStaleCallbacks() {
-        val guard = GenerationGuard()
-        val applied = mutableListOf<Pair<Long, String>>()
-        var lastToken = guard.next()
+        // PlaybackService's live epoch guard used by its listeners/coroutines.
+        assertTrue(DanmakuSyncPolicy.isCurrentEpoch(4L, 4L, closing = false))
+        assertFalse(DanmakuSyncPolicy.isCurrentEpoch(3L, 4L, closing = false))
+        assertFalse(DanmakuSyncPolicy.isCurrentEpoch(4L, 4L, closing = true))
 
-        fun callback(token: Long, source: String) {
-            if (guard.isCurrent(token)) applied.add(token to source)
-        }
-
+        // Wired PlaybackArtworkCache generation tokens reject callbacks from retired loads.
+        val cache = PlaybackArtworkCache(maxEntries = 4)
+        val applied = mutableListOf<String>()
+        val firstToken = cache.begin(setOf("k"))
         for (i in 1..25) {
-            val token = guard.next()
-            lastToken = token
-            callback(lastToken - 2, "stale-A-$i")
-            callback(lastToken - 1, "stale-B-$i")
+            val token = cache.begin(setOf("k"))
+            if (cache.putIfCurrent(firstToken, "k", byteArrayOf(1))) applied.add("stale-$i")
+            if (cache.putIfCurrent(token, "k", byteArrayOf(i.toByte()))) applied.add("current-$i")
         }
-        callback(lastToken, "winner-C")
-        assertEquals(listOf(lastToken to "winner-C"), applied)
+        assertEquals(25, applied.size)
+        assertTrue(applied.none { it.startsWith("stale-") })
+        val retired = cache.begin(setOf("k"))
+        cache.invalidate()
+        assertFalse(cache.putIfCurrent(retired, "k", byteArrayOf(9)))
+        assertFalse(cache.isCurrent(retired, "k"))
     }
 
-    @Test fun audioFocusTransientLossResumesOnlyWhenPlaybackStillRequested() {
-        val focus = AudioFocusResumePolicy(mixEnabled = false)
-        assertTrue(focus.onTransientLoss(playingRequested = true))
-        assertTrue(focus.resumeOnGain)
-        assertTrue("gain after transient loss while playing resumes", focus.onGain())
-        assertFalse("focus gain resumes at most once", focus.onGain())
+    @Test fun ijkAudioFocusWiredPolicyPausesAndResumesOnlyWhenPlaybackStillRequested() {
+        // Mirrors the state fields read/updated by IjkEngine.focusChanged on each decision.
+        var resumeOnGain = false
+        var requested = true
+        var playing = true
 
-        // User pauses during a phone call -> focus regain must not surprise-start playback.
-        assertTrue(focus.onTransientLoss(playingRequested = true))
-        focus.onUserPause()
-        assertFalse(focus.onGain())
+        fun applyFocus(change: Int, mix: Boolean = false): Boolean {
+            val d = DanmakuSyncPolicy.audioFocusAction(
+                change, mix, released = false, hasCore = true,
+                prepared = true, requested = requested, resumeOnGain = resumeOnGain)
+            if (!d.handled) return false
+            if (d.restoreVolume) { /* volume restored by IjkEngine */ }
+            if (d.setResumeFlag) resumeOnGain = d.resumeFlagValue
+            if (d.usePauseMethod) { playing = false; requested = false }
+            if (d.pauseCore || d.clearRequested) {
+                if (d.pauseCore) playing = false
+                requested = false
+            }
+            if (d.play) { playing = true; requested = true }
+            return true
+        }
 
-        assertTrue(focus.onPermanentLoss())
-        assertFalse(focus.onGain())
+        // Transient loss pauses and arms resume because playback was requested.
+        assertTrue(applyFocus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT))
+        assertTrue(resumeOnGain)
+        assertFalse(playing)
+        assertFalse(requested)
+        assertTrue(applyFocus(AudioManager.AUDIOFOCUS_GAIN))
+        assertTrue(playing)
+        assertFalse(resumeOnGain)
+        // A second gain does not re-trigger play.
+        applyFocus(AudioManager.AUDIOFOCUS_GAIN)
+        assertFalse("gain only resumes once per transient loss", resumeOnGain)
 
-        // User-initiated pause before transient loss (playingRequested=false) never auto-resumes.
-        assertTrue(focus.onTransientLoss(playingRequested = false))
-        assertFalse(focus.onGain())
+        // User pause during transient loss: IjkEngine.handleSetPlayWhenReady(false) calls abandon(),
+        // which clears resumeOnGain as well as requested -> subsequent GAIN must not resume.
+        requested = true; playing = true
+        applyFocus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        requested = false
+        resumeOnGain = false // IjkEngine.abandon() on user pause
+        applyFocus(AudioManager.AUDIOFOCUS_GAIN)
+        assertFalse("user pause during transient loss must not surprise-resume", playing)
 
-        // Mix-with-others mode never takes over focus or pauses playback.
-        val mixing = AudioFocusResumePolicy(mixEnabled = true)
-        assertFalse(mixing.onTransientLoss(playingRequested = true))
-        assertFalse(mixing.onGain())
-        assertFalse(mixing.onPermanentLoss())
+        // Permanent loss pauses without auto-resume; mix mode never handles focus.
+        requested = true; playing = true
+        applyFocus(AudioManager.AUDIOFOCUS_LOSS)
+        assertFalse(playing)
+        assertFalse(resumeOnGain)
+        assertFalse(applyFocus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, mix = true))
+        assertFalse(applyFocus(AudioManager.AUDIOFOCUS_GAIN, mix = true))
     }
 }

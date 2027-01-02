@@ -470,9 +470,6 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
     private var classes: ClassLoader? = null
     private val spiders = LinkedHashMap<String,Spider>(32,1f,true)
     private val repoInit = RepoInitLifecycle()
-    @Volatile var lastObtainRanArchiveInit: Boolean = false
-        private set
-    fun loaderReady(): Boolean = classes != null
     @Volatile private var initFault: DirectoryFault? = null
     @Volatile private var initError: Throwable? = null
     private val active = java.util.IdentityHashMap<Spider,Int>()
@@ -488,15 +485,12 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
         val token = request.getString("session")
         val digest = request.getString("jar")
         val storage = if (isolated) "" else request.optString("_storage")
-        val fingerprint = RepoInitLifecycle.configFingerprint(storage, mapped, isolated)
-        val op = request.optString("op")
         require(digest.matches(Regex("[0-9a-f]{64}")))
         check(session == null || session == token && archiveDigest == digest && storageScope == storage)
-        classes?.let {
-            repoInit.observeReady(digest, storage, fingerprint)
-            repoInit.decide(digest, storage, fingerprint, caller = "loader", op = op)
-            return it
-        }
+        // Warm loader fast path: no config fingerprint hashing, decide() or archive-init logs.
+        classes?.let { return it }
+        val fingerprint = RepoInitLifecycle.configFingerprint(storage, mapped, isolated)
+        val op = request.optString("op")
         repoInit.decide(digest, storage, fingerprint, caller = "loader", op = op)
         session = token
         archiveDigest = digest
@@ -524,7 +518,6 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                 if (created is JarFirstClassLoader) app.setArchiveLoader(created.bootstrapParent())
                 Thread.currentThread().contextClassLoader = created
                 if (!isolated) network.initializing(true)
-                lastObtainRanArchiveInit = true
                 try {
                     transport.bootstrap { initialize(created) }
                 } finally {
@@ -565,7 +558,6 @@ internal class DirectoryRuntime(private val baseContext: Context, private val is
                mapped: Boolean = false, snapshotFiles: Boolean = false): Spider {
         com.github.catvod.Init.init(app)
         phase = "archive"
-        lastObtainRanArchiveInit = false
         val api = request.getString("api")
         val name = DirectoryInitPolicy.className(api)
         val id = api + ":" + request.getString("site")
