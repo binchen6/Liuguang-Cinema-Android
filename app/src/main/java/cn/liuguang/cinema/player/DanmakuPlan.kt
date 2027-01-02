@@ -7,7 +7,8 @@ import kotlinx.coroutines.ensureActive
 /** A deterministic media-time layout. Check both entry and exit so that a long,
  * faster line cannot catch a short one. Pinned and reverse lines share the same lanes. */
 internal class DanmakuPlan private constructor(
-    val rows: List<Line>, val maxDuration: Long, val lineHeight: Float, val limits: Int
+    val rows: List<Line>, val maxDuration: Long, val lineHeight: Float, val limits: Int,
+    private val buckets: Array<IntArray>
 ) {
     /** Precompute a safe travel rectangle including the rotated text bounds. */
     class Placement(motion: TimedText.Motion, width: Float, height: Float, horizontal: Float, vertical: Float) {
@@ -46,14 +47,86 @@ internal class DanmakuPlan private constructor(
         return low-1
     }
 
+    /** Bucket candidate indices for the 1s media-time bucket containing [stamp].
+     * Returned array is shared and must not be mutated; caller checks exact lifetime. */
+    fun activeRows(stamp: Long): IntArray {
+        val bucket = (stamp.coerceAtLeast(0L) / BUCKET_MS).toInt()
+        return buckets.getOrNull(bucket) ?: EMPTY_INTS
+    }
+
+    val bucketCount: Int get() = buckets.size
+
+    /** Unboxed min-heap over media end times; avoids PriorityQueue<Long> boxing/GC. */
+    private class LongMinHeap(initialCapacity: Int) {
+        private var data = LongArray(initialCapacity.coerceAtLeast(4))
+        private var count = 0
+        val size: Int get() = count
+        fun peek(): Long = data[0]
+        fun offer(value: Long) {
+            if (count == data.size) data = data.copyOf(data.size * 2)
+            var i = count++
+            while (i > 0) {
+                val parent = (i - 1) ushr 1
+                val p = data[parent]
+                if (p <= value) break
+                data[i] = p
+                i = parent
+            }
+            data[i] = value
+        }
+        fun poll() {
+            if (count == 0) return
+            val last = data[--count]
+            if (count == 0) return
+            var i = 0
+            val half = count ushr 1
+            while (i < half) {
+                var child = (i shl 1) + 1
+                var childVal = data[child]
+                val right = child + 1
+                if (right < count && data[right] < childVal) { child = right; childVal = data[right] }
+                if (childVal >= last) break
+                data[i] = childVal
+                i = child
+            }
+            data[i] = last
+        }
+    }
+
     companion object {
         /** Extra travel beyond both edges so the full text (and stroke) clears before `end`. */
         const val EXIT_PAD = 4f
+        private const val BUCKET_MS = 1_000L
+        private val EMPTY_INTS = IntArray(0)
 
         fun positionX(view: Int, lineWidth: Float, mode: Int, fraction: Float): Float = when (mode) {
             TimedText.Cue.TOP, TimedText.Cue.BOTTOM -> (view-lineWidth)*.5f
             TimedText.Cue.REVERSE -> (view+lineWidth+2f*EXIT_PAD)*fraction-lineWidth-EXIT_PAD
             else -> view-(view+lineWidth+EXIT_PAD)*fraction
+        }
+
+        private fun buildBuckets(lines: List<Line>): Array<IntArray> {
+            if (lines.isEmpty()) return arrayOf(IntArray(0))
+            var maxEnd = 0L
+            for (line in lines) if (line.end > maxEnd) maxEnd = line.end
+            val bucketCount = ((maxEnd - 1L).coerceAtLeast(0L) / BUCKET_MS).toInt().coerceAtLeast(0) + 1
+            val counts = IntArray(bucketCount)
+            for (line in lines) {
+                val startB = (line.cue.start.coerceAtLeast(0L) / BUCKET_MS).toInt().coerceIn(0, bucketCount - 1)
+                val endB = ((line.end - 1L).coerceAtLeast(0L) / BUCKET_MS).toInt().coerceIn(startB, bucketCount - 1)
+                for (b in startB..endB) counts[b]++
+            }
+            val out = Array(bucketCount) { IntArray(counts[it]) }
+            val cursors = IntArray(bucketCount)
+            for (i in lines.indices) {
+                val line = lines[i]
+                val startB = (line.cue.start.coerceAtLeast(0L) / BUCKET_MS).toInt().coerceIn(0, bucketCount - 1)
+                val endB = ((line.end - 1L).coerceAtLeast(0L) / BUCKET_MS).toInt().coerceIn(startB, bucketCount - 1)
+                for (b in startB..endB) {
+                    out[b][cursors[b]++] = i
+                }
+            }
+            return out
         }
 
         suspend fun build(input: List<TimedText.Cue>, style: DanmakuStyle, width: Int, height: Int,
@@ -63,10 +136,11 @@ internal class DanmakuPlan private constructor(
             val count = (height*style.coverage/lineHeight).toInt().coerceIn(1,100)
             val gap = (11+(3-style.density)*8)*density
             val capacity = intArrayOf(25,60,110,180)[style.density]
-            val active = java.util.PriorityQueue<Long>()
-            val specials=java.util.PriorityQueue<Long>()
+            val active = LongMinHeap(capacity + 1)
+            val specials = LongMinHeap(minOf(6, count) + 1)
             val tails = arrayOfNulls<Line>(count)
             val lines = ArrayList<Line>()
+            val widthCache = HashMap<String, Float>(minOf(input.size, 1024))
             val previousLines = previous?.let { plan ->
                 java.util.IdentityHashMap<TimedText.Cue,Line>().apply {
                     for (line in plan.rows) putIfAbsent(line.cue,line)
@@ -96,12 +170,15 @@ internal class DanmakuPlan private constructor(
                 if (i%128==0) context.ensureActive()
                 if (cue.start<previousStart || !style.accepts(cue)) continue
                 previousStart=cue.start
-                while (active.isNotEmpty() && active.element()<=cue.start) active.remove()
+                while (active.size > 0 && active.peek()<=cue.start) active.poll()
                 if (active.size>=capacity) continue
-                val w = measure(cue.text)
+                val cachedWidth = widthCache[cue.text]
+                val w = cachedWidth ?: measure(cue.text).also {
+                    if (widthCache.size < 8192) widthCache[cue.text] = it
+                }
                 if (!w.isFinite() || w<=0) continue
                 if (cue.mode==TimedText.Cue.SPECIAL) {
-                    while (specials.isNotEmpty() && specials.element()<=cue.start) specials.remove()
+                    while (specials.size > 0 && specials.peek()<=cue.start) specials.poll()
                     if (specials.size>=minOf(6,count)) continue
                     val motion=cue.motion ?: continue
                     val duration=(cue.end-cue.start).coerceIn(200L,15000L)
@@ -109,8 +186,8 @@ internal class DanmakuPlan private constructor(
                     val placement=Placement(motion,w,lineHeight,width.toFloat(),area)
                     val line=Line(cue,w,0,duration,placement)
                     lines.add(line)
-                    active.add(line.end)
-                    specials.add(line.end)
+                    active.offer(line.end)
+                    specials.offer(line.end)
                     longest=maxOf(longest,duration)
                     continue
                 }
@@ -125,7 +202,7 @@ internal class DanmakuPlan private constructor(
                     tails[lane]=line
                     lines.add(line)
                     longest=maxOf(longest,dur)
-                    active.add(line.end)
+                    active.offer(line.end)
                 }
                 val retained = previousLines?.get(cue)
                 if (retained!=null && retained.placement==null && retained.width==w &&
@@ -149,7 +226,7 @@ internal class DanmakuPlan private constructor(
                     break
                 }
             }
-            return DanmakuPlan(lines,longest,lineHeight,count)
+            return DanmakuPlan(lines,longest,lineHeight,count,buildBuckets(lines))
         }
     }
 }

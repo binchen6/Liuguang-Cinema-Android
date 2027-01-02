@@ -20,29 +20,41 @@ internal data class CommentRules(val words: String = "", val patterns: String = 
         store.put("dm.rules",encode())
     }
 
+    private class Compiled(val strings: List<String>, val expressions: List<Pattern>)
+
+    private val compiled: Compiled by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        compiledFor(words, patterns)
+    }
+
     /** Operates on already parsed data, so removing a rule restores hidden comments without
      * a network request. Existing local lists created before the import limits still work. */
     suspend fun apply(cues: List<TimedText.Cue>): List<TimedText.Cue> {
         if (unreadable) throw UserProblem("屏蔽规则损坏，请在屏蔽页重置")
         if (!basic && words.isBlank() && patterns.isBlank()) return cues
         val ctx = currentCoroutineContext()
-        val items = entries()
-        val strings = items.filterNot { it.regex }.map { it.text.lowercase() }
-        val expressions = items.filter { it.regex }.also {
-            if (it.size>64) throw UserProblem("请在屏蔽页减少正则规则")
-        }.map {
-            Pattern.compile(it.text,Pattern.CASE_INSENSITIVE)
-        }
-        return cues.filterIndexed { index,cue ->
-            if (index%64==0) ctx.ensureActive()
-            val text=cue.text
-            if (basic && text.length<=64 && solicit.matcher(text).matches()) return@filterIndexed false
-            if (strings.isNotEmpty()) {
-                val lower=text.lowercase()
-                if (strings.any { lower.contains(it) }) return@filterIndexed false
+        val compiledRules = compiled
+        val strings = compiledRules.strings
+        val expressions = compiledRules.expressions
+        val hasStrings = strings.isNotEmpty()
+        val out = ArrayList<TimedText.Cue>(cues.size)
+        for (index in cues.indices) {
+            if (index and 63 == 0) ctx.ensureActive()
+            val cue = cues[index]
+            val text = cue.text
+            if (basic && text.length<=64 && solicit.matcher(text).matches()) continue
+            if (hasStrings) {
+                val lower = text.lowercase(java.util.Locale.ROOT)
+                var blocked = false
+                for (w in strings) if (lower.contains(w)) { blocked = true; break }
+                if (blocked) continue
             }
-            expressions.none { it.matcher(text).find() }
+            var keep = true
+            for (pattern in expressions) {
+                if (pattern.matcher(text).find()) { keep = false; break }
+            }
+            if (keep) out.add(cue)
         }
+        return out
     }
 
     fun encode(): String = JSONObject().put("version",1).put("rules",JSONArray(entries().map {
@@ -51,6 +63,23 @@ internal data class CommentRules(val words: String = "", val patterns: String = 
 
     companion object {
         const val LIMIT=256*1024
+        private val compiledCache = object : LinkedHashMap<Pair<String, String>, Compiled>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, Compiled>?): Boolean =
+                size > 8
+        }
+
+        private fun compiledFor(words: String, patterns: String): Compiled {
+            val key = words to patterns
+            synchronized(compiledCache) { compiledCache[key] }?.let { return it }
+            val strings = words.lines().asSequence().map { it.trim() }.filter { it.isNotEmpty() }
+                .map { it.lowercase(java.util.Locale.ROOT) }.distinct().toList()
+            val raw = patterns.lines().asSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            if (raw.size > 64) throw UserProblem("请在屏蔽页减少正则规则")
+            val expressions = raw.map { Pattern.compile(it, Pattern.CASE_INSENSITIVE) }
+            val value = Compiled(strings, expressions)
+            synchronized(compiledCache) { compiledCache[key] = value }
+            return value
+        }
         private val solicit=Pattern.compile(
             """(?i)^\s*(?:(?:(?:请|欢迎)?加(?:微信|微|vx)|(?:广告|商务)合作\s*[:：]?\s*(?:微信|微|vx))\s*[:：]?\s*(?:[a-z][a-z0-9_-]{5,19}|1[3-9][0-9]{9})|(?:(?:请|欢迎)?(?:加|进)(?:qq)?群|qq群|群号|免费领券|扫码领红包)\s*[:：]?\s*[1-9][0-9]{4,11}|(?:全网)?低价(?:代充|代刷)(?:点券|会员|游戏币)?)\s*[！!。.]?\s*$""")
 

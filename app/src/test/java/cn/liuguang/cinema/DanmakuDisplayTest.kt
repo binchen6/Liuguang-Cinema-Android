@@ -175,4 +175,119 @@ class DanmakuDisplayTest {
         assertThrows(UserProblem::class.java) { CommentRules.normalize(List(33) { BlockRule("词$it",true) }) }
         Unit
     }
+
+    @Test fun tenThousandDenseCuesLayoutQuicklyWithMeasureCacheAndNoOverlap() = runBlocking {
+        val items = (0 until 10_000).map { i ->
+            val mode = when (i % 20) { 0 -> 4; 1 -> 5; 2 -> 6; else -> 1 }
+            cue(i * 12L, mode = mode, text = "评论${i % 48}号-${i % 5}")
+        }
+        val style = DanmakuStyle(coverage = 1f, density = 2)
+        val width = 1280
+        val measureCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val measure: (String) -> Float = { s ->
+            measureCount.incrementAndGet()
+            24f + s.length * 11f
+        }
+        val started = System.nanoTime()
+        val plan = withTimeout(10_000L) {
+            DanmakuPlan.build(items, style, width, 420, 34f, 2f, null, measure)
+        }
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+        assertTrue("10k layout took ${elapsedMs}ms", elapsedMs < 3_500L)
+        assertTrue(plan.rows.isNotEmpty())
+        assertTrue(plan.bucketCount > 0)
+        // Only 240 distinct strings exist among 10,000 cues; cache measures each distinct string once.
+        assertTrue("measure cache should avoid re-measuring repeated strings, calls=${measureCount.get()}",
+            measureCount.get() <= 240)
+
+        // Collision invariant across every placed lane pair with overlapping lifetimes.
+        for ((_, laneLines) in plan.rows.groupBy { it.row }) {
+            for (i in laneLines.indices) {
+                val a = laneLines[i]
+                for (j in i + 1 until laneLines.size) {
+                    val b = laneLines[j]
+                    if (b.cue.start >= a.end) break
+                    val stop = minOf(a.end, b.end)
+                    var t = maxOf(a.cue.start, b.cue.start)
+                    while (t <= stop) {
+                        val ax = a.x(width, t)
+                        val bx = b.x(width, t)
+                        assertTrue("overlap in row ${a.row} at $t", bx >= ax + a.width || ax >= bx + b.width)
+                        t += 47L
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun timeBucketActiveIndicesMatchFullScanAtBoundariesAndRandomStamps() = runBlocking {
+        val items = (0 until 600).map { i ->
+            val mode = when (i % 4) { 0 -> 4; 1 -> 5; 2 -> 6; else -> 1 }
+            cue(i * 53L + (i % 7) * 3L, mode = mode, text = "bucket-$i")
+        }
+        val plan = DanmakuPlan.build(items, DanmakuStyle(coverage = .8f, density = 2), 900, 360, 30f, 2f) { 120f }
+        assertTrue(plan.rows.size > 100)
+
+        val stamps = sortedSetOf<Long>(0L, -1L, 999L, 1_000L)
+        val maxEnd = plan.rows.maxOf { it.end }
+        for (line in plan.rows) {
+            stamps.add(line.cue.start - 1)
+            stamps.add(line.cue.start)
+            stamps.add(line.cue.start + 1)
+            stamps.add(line.end - 1)
+            stamps.add(line.end)
+            stamps.add(line.end + 1)
+        }
+        var t = 0L
+        while (t <= maxEnd + 2_000L) { stamps.add(t); t += 37L }
+
+        for (now in stamps) {
+            val expected = plan.rows.indices.filter { i ->
+                val l = plan.rows[i]
+                now >= l.cue.start && now < l.end && now - l.cue.start < plan.maxDuration
+            }.toSet()
+            val raw = plan.activeRows(now)
+            // A bucket never lists the same row index twice (prevents double-draw per frame).
+            assertEquals("duplicate bucket indices at $now", raw.size, raw.toSet().size)
+            val actual = raw.filter { i ->
+                val l = plan.rows[i]
+                now >= l.cue.start && now < l.end && now - l.cue.start < plan.maxDuration
+            }.toSet()
+            assertEquals("bucket mismatch at $now", expected, actual)
+        }
+        // Same bucket lookup returns shared array without allocation.
+        val firstLine = plan.rows.first()
+        if (firstLine.cue.start >= 0L) {
+            val bucketBase = (firstLine.cue.start / 1_000L) * 1_000L
+            assertSame(plan.activeRows(bucketBase), plan.activeRows(bucketBase + 999L))
+        }
+    }
+
+    @Test fun precompiledCommentRulesMatchLegacySemanticsAcrossInstancesAndCalls() = runBlocking {
+        val rules = CommentRules(words = "剧透\nSpoiler\n剧透", patterns = "^AD[0-9]+\\s*\n加群\\s*[0-9]+", basic = true)
+        val samples = listOf(
+            "不剧透预告", "前方剧透预警", "SPOILER alert", "ads", "AD123 好", "ad99", "加群12345",
+            "加群12345 只是举例", "正常弹幕讨论", "正常弹幕 123"
+        )
+        val cues = List(2_000) { i -> cue((i * 37L), text = samples[i % samples.size]) }
+
+        // Reference legacy filter (compile inline for each check, lower-case default semantics).
+        val expressions = listOf("^AD[0-9]+\\s*", "加群\\s*[0-9]+").map { com.google.re2j.Pattern.compile(it, com.google.re2j.Pattern.CASE_INSENSITIVE) }
+        val expected = cues.filter { c ->
+            val lower = c.text.lowercase(java.util.Locale.ROOT)
+            !listOf("剧透", "spoiler").any { lower.contains(it) } && expressions.none { it.matcher(c.text).find() }
+        }
+
+        val first = rules.apply(cues)
+        assertTrue(rules.apply(listOf(cue(0L, text = "加微信 abcdef"))).isEmpty())
+        val second = rules.apply(cues)
+        assertEquals(expected, first)
+        assertEquals(first, second)
+        // Fresh data-class instance with identical strings reuses cached compiled patterns with same result.
+        val twin = CommentRules(words = "剧透\nSpoiler\n剧透", patterns = "^AD[0-9]+\\s*\n加群\\s*[0-9]+", basic = true)
+        assertEquals(first, twin.apply(cues))
+        // Empty custom rules with basic=false short-circuit to the original list unchanged.
+        val disabled = CommentRules(basic = false)
+        assertSame(cues, disabled.apply(cues))
+    }
 }

@@ -16,6 +16,8 @@ import androidx.compose.ui.unit.dp
 import cn.liuguang.cinema.data.*
 import cn.liuguang.cinema.player.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -163,14 +165,34 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     if (!state.showComments || state.activity.inPip || !state.model.showing(cn.liuguang.cinema.Screen.Player)) return
     LaunchedEffect(window,item.historyKey) {
         fun current() = state.window === window && item.historyKey == state.engine.current?.historyKey
-        snapshotFlow { state.commentStyle.stamp(state.pos).coerceAtLeast(0L) }
-            .distinctUntilChanged { a, b -> window.slot(a) == window.slot(b) }
+        val player = state.player
+        // Read the live player clock on seek/events and a lightweight non-UI ticker rather than
+        // the 160ms/800ms controls poller; slot distinctUntilChanged still coalesces to segment slots.
+        kotlinx.coroutines.flow.callbackFlow {
+            val listener = object : androidx.media3.common.Player.Listener {
+                override fun onEvents(p: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                    trySend(state.commentStyle.stamp(p.currentPosition).coerceAtLeast(0L))
+                }
+            }
+            player.addListener(listener)
+            trySend(state.commentStyle.stamp(player.currentPosition).coerceAtLeast(0L))
+            val ticker = launch {
+                while (isActive) {
+                    delay(if (player.isPlaying) 300L else 900L)
+                    trySend(state.commentStyle.stamp(player.currentPosition).coerceAtLeast(0L))
+                }
+            }
+            awaitClose {
+                ticker.cancel()
+                player.removeListener(listener)
+            }
+        }.distinctUntilChanged { a, b -> window.slot(a) == window.slot(b) }
             .collectLatest { stamp ->
                 if (!current()) return@collectLatest
-                delay(130)
                 val source = window.match.source.label
                 try {
-                    window.update(stamp,state.duration) { cues ->
+                    val liveDuration = player.duration.takeIf { it > 0L } ?: state.duration
+                    window.update(stamp,liveDuration) { cues ->
                         if (current()) {
                             val first = state.commentStatus == "正在加载弹幕…"
                             state.comments = cues

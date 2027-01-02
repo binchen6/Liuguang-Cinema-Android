@@ -172,10 +172,12 @@ private fun Modifier.onPointerEvent(type: PointerEventType, callback: AwaitPoint
 @Composable internal fun Preview(item: Playback, mark: Long, network: Boolean, modifier: Modifier, original:Long=mark) {
     val context = LocalContext.current
     var frame by remember(item) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    val second = original / 1000
-    LaunchedEffect(item, second) {
-        delay(115)
-        frame = MediaExtras.preview(context, item, second * 1000, network)
+    // 3s coarse steps + settle debounce: high-speed drags never spin up a retriever per frame.
+    val bucket = original / 3_000L
+    LaunchedEffect(item, bucket) {
+        delay(180)
+        val target = bucket * 3_000L + 1_500L
+        frame = MediaExtras.preview(context, item, target, network)
     }
     Column(modifier.clip(radius).glass(radius,Optic.Cinema).padding(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {

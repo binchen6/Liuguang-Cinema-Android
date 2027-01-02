@@ -746,10 +746,10 @@ internal enum class Drawer(val title: String) {
                         subtitleLook.applyEmbedded(subtitles,compact,pip,tvControls && state.controls && !pip,fonts.face("subtitle"))
                     }
                 }) }
-                if (!pip && engine.failure.isEmpty() && state.showComments && state.comments.isNotEmpty()) AndroidView(factory = { DanmakuView(it,model::alert) },
-                    modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout), onRelease = { it.release() }, update = {
-                        it.configure(player,state.comments,fonts.face("danmaku"),dmStyle,model.textScale,dmFilter)
-                    })
+                if (!pip && engine.failure.isEmpty() && state.showComments && state.comments.isNotEmpty()) {
+                    val reportDanmakuError = remember(model) { { msg: String -> model.alert(msg) } }
+                    PlayerDanmakuLayer(player,state.comments,fonts.face("danmaku"),dmStyle,model.textScale,dmFilter,reportDanmakuError)
+                }
                 if (state.showText) SubtitleLayer(state,subtitleLook,pip,compact,liveText,connected)
                 // A tiny seek or rendition switch shouldn't flash an indeterminate
                 // indicator over the picture. Animate controls, never the video surface.
@@ -880,4 +880,26 @@ internal enum class Drawer(val title: String) {
             }
         }
     }
+}
+
+
+/** Isolated leaf for danmaku: parameters are only the values it renders with. Recomposition
+ * of the controls, progress clock or chrome never re-enters or reconfigures DanmakuView. */
+@Composable
+private fun PlayerDanmakuLayer(
+    player: androidx.media3.common.Player,
+    comments: List<cn.liuguang.cinema.player.TimedText.Cue>,
+    font: android.graphics.Typeface?,
+    style: cn.liuguang.cinema.player.DanmakuStyle,
+    textScale: Float,
+    filter: cn.liuguang.cinema.player.CommentRules,
+    onError: (String) -> Unit
+) {
+    val report by rememberUpdatedState(onError)
+    AndroidView(
+        factory = { ctx -> cn.liuguang.cinema.player.DanmakuView(ctx) { message -> report(message) } },
+        modifier = Modifier.fillMaxSize(),
+        onRelease = { it.release() },
+        update = { view -> view.configure(player, comments, font, style, textScale, filter) }
+    )
 }

@@ -54,7 +54,7 @@ object MediaExtras {
             try {
                 if (ticket != previewTicket.get()) return@withContext null
                 if (ranged != null) reader.setDataSource(ranged as android.media.MediaDataSource)
-                else if (url.web()) reader.setDataSource(url, emptyMap())
+                else if (url.web()) reader.setDataSource(url, item.headers)
                 else reader.setDataSource(context, url.toUri())
                 currentCoroutineContext().ensureActive()
                 val time = position.coerceAtLeast(0L) * 1000
