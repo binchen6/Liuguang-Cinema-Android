@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit
 object MediaNetwork {
     private val base = OkHttpClient.Builder().dns(Net.fastDns)
         .followRedirects(true).followSslRedirects(true).retryOnConnectionFailure(true)
-        .connectTimeout(12, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     private val publicHeaders = setOf("origin","referer","user-agent","accept-language","accept","cache-control")
     private val cloudFamilies = listOf(
         setOf("quark.cn"),
@@ -387,7 +387,8 @@ object Offline {
         if (play.siteMedia != null || play.driveMedia != null || play.headers.keys.any { it.lowercase() !in listOf("user-agent", "accept-language", "referer", "origin") } ||
             play.film.site.startsWith("ephemeral:")) throw UserProblem("该媒体依赖临时授权，暂不支持离线下载")
         val id = downloadId(play)
-        val (request,chosen) = prepare(context,play,id,height)
+        val prepared = CinemaData.catalog.prepareManifest(play)
+        val (request,chosen) = prepare(context,prepared,id,height)
         currentCoroutineContext().ensureActive()
         val info = JSONObject().put("title",play.title).put("audio",play.audio)
             .put("publicOnly",play.publicOnly).put("height",chosen).put("album",play.film.name).put("episode",play.episode.name).put("added",System.currentTimeMillis())

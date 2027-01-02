@@ -92,17 +92,25 @@ internal class CatalogMemo(private val now: () -> Long = { System.nanoTime()/1_0
                 val page = if (key.request.op == "home" || key.request.op == "category") fetched
                     else fetched.copy(filters = null,categories = emptyList())
                 // Traverse a large episode list only once, and never on a UI waiter.
-                Measured(page, estimate(page))
+                val cost = estimate(page).let { measured ->
+                    if (measured == 0 && key.request.op == "search" && page.films.isEmpty()) 512 else measured
+                }
+                Measured(page, cost)
             }).also { running[key] = it }
             next.also { it.users++ }
         }
         try {
             val (result,cost) = flight.work.await()
             currentCoroutineContext().ensureActive()
-            val ttl = if (key.request.op in setOf("home", "category", "detail")) 120_000L else 35_000L
+            val ttl = when {
+                key.request.op in setOf("home", "category", "detail") -> 120_000L
+                key.request.op == "search" && result.films.isEmpty() -> 18_000L
+                key.request.op == "search" -> 75_000L
+                else -> 45_000L
+            }
             synchronized(this) {
                 if (flight.changed) throw UserProblem("站点设置已更新，请刷新页面")
-                val cacheable = !(key.request.op == "search" && result.films.isEmpty())
+                val cacheable = cost > 0
                 if (cacheable && cost > 0 && running[key] === flight && !ready.containsKey(key)) {
                     ready[key] = Hit(result,now()+ttl,cost)
                     weight += cost

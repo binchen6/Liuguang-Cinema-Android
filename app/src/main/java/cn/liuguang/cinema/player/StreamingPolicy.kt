@@ -101,20 +101,37 @@ data class BufferPlan(val min: Int, val max: Int, val start: Int, val resume: In
     }
 }
 
-/** Only transient transfer failures are retried. Refusals, bad certificates and cancellation are terminal. */
+internal object StreamRetryPolicy {
+    fun maxRetries(dataType: Int, underPressure: Boolean): Int =
+        if (dataType == C.DATA_TYPE_MEDIA) (if (underPressure) 2 else 3) else 2
+
+    fun backoffMs(errorCount: Int): Long = when (errorCount) {
+        1 -> 200L
+        2 -> 500L
+        else -> 1_000L
+    }
+
+    fun retryable(status: Int?, failure: Throwable): Boolean {
+        if (status != null && status !in setOf(408, 429, 500, 502, 503, 504)) return false
+        return generateSequence<Throwable>(failure) { it.cause }.take(12).none { it is SSLException ||
+            it is CancellationException || it is cn.liuguang.cinema.data.DiscProblem || it is MediaDocumentFailure ||
+            it is java.io.InterruptedIOException && it !is java.net.SocketTimeoutException }
+    }
+}
+
+/** Only transient transfer failures are retried. Refusals, bad certificates and cancellation are terminal.
+ * Segments fail fast to the player recovery layer instead of sleeping for tens of seconds. */
 class StreamRetry(private val underPressure: () -> Boolean) : DefaultLoadErrorHandlingPolicy(3) {
     constructor(weak: Boolean) : this({ weak })
-    override fun getMinimumLoadableRetryCount(dataType: Int) = if (underPressure()) 6 else 3
+    override fun getMinimumLoadableRetryCount(dataType: Int) = StreamRetryPolicy.maxRetries(dataType, underPressure())
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         val ex = loadErrorInfo.exception
-        if (loadErrorInfo.errorCount > if (underPressure()) 6 else 3) return C.TIME_UNSET
+        val dataType = loadErrorInfo.mediaLoadData.dataType
+        if (loadErrorInfo.errorCount > StreamRetryPolicy.maxRetries(dataType, underPressure())) return C.TIME_UNSET
         val status = (ex as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-        if (status != null && status !in setOf(408, 429, 500, 502, 503, 504)) return C.TIME_UNSET
-        if (generateSequence<Throwable>(ex) { it.cause }.take(12).any { it is SSLException ||
-                it is CancellationException || it is cn.liuguang.cinema.data.DiscProblem || it is MediaDocumentFailure ||
-                it is java.io.InterruptedIOException && it !is java.net.SocketTimeoutException }) return C.TIME_UNSET
+        if (!StreamRetryPolicy.retryable(status, ex)) return C.TIME_UNSET
         if (super.getRetryDelayMsFor(loadErrorInfo) == C.TIME_UNSET) return C.TIME_UNSET
-        return minOf(5600L, 350L shl (loadErrorInfo.errorCount - 1).coerceIn(0,4))
+        return StreamRetryPolicy.backoffMs(loadErrorInfo.errorCount)
     }
 }
 

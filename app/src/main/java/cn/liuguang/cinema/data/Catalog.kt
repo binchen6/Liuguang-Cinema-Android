@@ -13,6 +13,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 
+/** Structural JSON comparison without allocating a whole-document string. */
+internal fun jsonContentEquals(a: Any?, b: Any?): Boolean = when {
+    a === b -> true
+    a == null || b == null || a == JSONObject.NULL || b == JSONObject.NULL ->
+        (a == null && b == JSONObject.NULL) || (b == null && a == JSONObject.NULL) || (a == JSONObject.NULL && b == JSONObject.NULL)
+    a is JSONObject && b is JSONObject -> {
+        if (a.length() != b.length()) false else {
+            val keys = a.keys()
+            var equal = true
+            while (keys.hasNext() && equal) {
+                val key = keys.next()
+                equal = b.has(key) && jsonContentEquals(a.opt(key), b.opt(key))
+            }
+            equal
+        }
+    }
+    a is JSONArray && b is JSONArray -> a.length() == b.length() &&
+        (0 until a.length()).all { jsonContentEquals(a.opt(it), b.opt(it)) }
+    a is Number && b is Number -> runCatching {
+        java.math.BigDecimal(a.toString()).compareTo(java.math.BigDecimal(b.toString())) == 0
+    }.getOrDefault(a.toString() == b.toString())
+    else -> a == b
+}
+
 data class ImportResult(val entries: List<Repository>, val failed: Int, val unread: List<Int> = emptyList()) {
     /** Don't land on an inert placeholder while a usable built-in directory is available. */
     fun preferred(previous: Site?): Site? {
@@ -695,9 +719,18 @@ class Catalog(context: Context, private val store: Vault) {
         }
         lock.withLock {
             ensureActive()
-            val changed = repo.raw.toString() != fresh.raw.toString() || repo.base != fresh.base
+            val changed = !jsonContentEquals(repo.raw, fresh.raw) || repo.base != fresh.base
             val result = if (changed) fresh else fresh.copy(raw = repo.raw,sites = repo.sites,lives = repo.lives)
-            update(repo,result,changed)
+            if (changed) update(repo,result,true)
+            else {
+                // Advance the in-memory attempt clock without staging an unchanged
+                // full-catalog JSON snapshot into the encrypted write queue.
+                val next = entries.value.toMutableList()
+                val index = next.indexOfFirst { it === repo }
+                if (index == -1) throw UserProblem("仓库已更改，请重试")
+                next[index] = result
+                entries.value = next
+            }
             result
         }
     }
@@ -749,6 +782,8 @@ class Catalog(context: Context, private val store: Vault) {
     }
 
     /** Pre-spawn the native helper process and pre-stage the active repo's local components. */
+    internal fun sessionWarm(site: Site): Boolean = host.sessionWarm(site.componentId)
+
     internal fun warmActive(site: Site?) {
         val currentSites = sites()
         if (currentSites.any { it.requiresDirectory && !it.fromPeer && !it.script }) {

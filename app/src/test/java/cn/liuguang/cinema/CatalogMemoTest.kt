@@ -77,6 +77,30 @@ class CatalogMemoTest {
         assertTrue(memo.visiblePages(1,mapOf("a" to 9L)).isEmpty())
     }
 
+    @Test fun searchPagesUse75sTtlAndEmptySearchUses18sNegativeCache() = runBlocking {
+        var tick = 0L
+        val memo = CatalogMemo { tick }
+        val searchKey = key.copy(request=CatalogRequest("search","灯塔"))
+        val emptyKey = key.copy(site="empty",request=CatalogRequest("search","冷门"))
+        var positiveCalls = 0
+        var emptyCalls = 0
+        val emptyPage = CatalogPage()
+        repeat(2) {
+            assertEquals(1,memo.read(searchKey) { positiveCalls++; page }.films.size)
+            assertTrue(memo.read(emptyKey) { emptyCalls++; emptyPage }.films.isEmpty())
+        }
+        assertEquals(1,positiveCalls)
+        assertEquals(1,emptyCalls)
+        tick = 18_001L
+        memo.read(emptyKey) { emptyCalls++; emptyPage }
+        assertEquals(2,emptyCalls)
+        memo.read(searchKey) { positiveCalls++; page }
+        assertEquals(1,positiveCalls)
+        tick = 75_001L
+        memo.read(searchKey) { positiveCalls++; page }
+        assertEquals(2,positiveCalls)
+    }
+
     @Test fun refreshOfNativeCategoriesReplacesPendingReadAndJoinsOtherRefreshes() = runBlocking {
         val memo = CatalogMemo()
         val home = key.copy(request = CatalogRequest("home"))

@@ -104,11 +104,15 @@ class Wave1SearchAndXbpqTest {
         }
     }
 
-    @Test fun emptySearchPagesAreNeverCached() = runBlocking {
-        val memo = CatalogMemo()
+    @Test fun emptySearchPagesUseShortNegativeCacheAndExpire() = runBlocking {
+        var tick = 0L
+        val memo = CatalogMemo { tick }
         val key = CatalogMemo.Key("a", 1, CatalogRequest("search", "x"))
         var calls = 0
         assertTrue(memo.read(key) { calls++; CatalogPage() }.films.isEmpty())
+        assertTrue(memo.read(key) { calls++; CatalogPage(films = listOf(Film("a", "1", "不应命中"))) }.films.isEmpty())
+        assertEquals(1, calls)
+        tick = 18_001L
         val result = memo.read(key) { calls++; CatalogPage(films = listOf(Film("a", "1", "结果"))) }
         assertEquals(1, result.films.size)
         assertEquals(2, calls)

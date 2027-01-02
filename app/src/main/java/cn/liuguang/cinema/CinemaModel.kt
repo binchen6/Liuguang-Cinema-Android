@@ -97,6 +97,12 @@ internal object RecommendationSettings {
     fun preferDouban(store: Vault): Boolean = store.string(SOURCE, "0") == "1"
 }
 
+internal fun doubanSuggestBudget(budgetMs: Long): Long = minOf(2_300L, (budgetMs * 0.6).toLong())
+internal fun doubanHtmlBudget(budgetMs: Long, suggestElapsedMs: Long): Long {
+    val remaining = budgetMs - suggestElapsedMs
+    return if (remaining < 950L) 0L else minOf(2_000L, remaining - 200L)
+}
+
 internal data class DoubanMeta(val score: String = "", val picture: String = "")
 internal data class DoubanSuggestHit(val id: String, val picture: String = "")
 internal object DoubanMetadata {
@@ -1423,7 +1429,8 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
                     append && scope != CUSTOM_SCOPE -> aggregate?.plusSitePage(scope,result)
                     else -> null
                 }
-            })
+            },
+            isSessionWarm = { site -> catalog.sessionWarm(site) })
         startSearchBatch(batch,refresh,next)
     }
 
@@ -1880,19 +1887,24 @@ class CinemaModel(app: Application) : AndroidViewModel(app) {
     private suspend fun doubanLookup(title: String, year: String): DoubanMeta? {
         val clean = CoverArt.cleanTitle(title).ifBlank { title.trim() }
         if (clean.length !in 1..80 || clean.any(Char::isISOControl) || clean.contains("://")) return null
-        val query = java.net.URLEncoder.encode(clean.take(80), "UTF-8")
-        val suggest = Net.read("https://movie.douban.com/j/subject_suggest?q=$query",
-            mapOf("Referer" to "https://movie.douban.com/", "User-Agent" to "Mozilla/5.0"),
-            limit = 128 * 1024, publicOnly = true, timeoutSeconds = 5, follow = false, singleAttempt = true).text()
-        val hit = DoubanMetadata.parseSuggestHit(suggest, clean, year) ?: return null
-        val subject = runCatching {
-            val html = Net.read("https://movie.douban.com/subject/${hit.id}/",
-                mapOf("Referer" to "https://www.douban.com/", "User-Agent" to "Mozilla/5.0"),
-                limit = 256 * 1024, publicOnly = true, timeoutSeconds = 5, follow = false, singleAttempt = true).text()
-            DoubanMetadata.parseSubject(html)
-        }.getOrNull()
+        val budgetMs = 4_200L
+        val started = android.os.SystemClock.elapsedRealtime()
+        val hit = CoverArt.doubanSuggest(clean, year, doubanSuggestBudget(budgetMs)) ?: return null
+        val elapsed = android.os.SystemClock.elapsedRealtime() - started
+        val cover = hit.picture.takeIf { it.web() && Net.isPublicWeb(it) }.orEmpty()
+        val htmlBudget = doubanHtmlBudget(budgetMs, elapsed)
+        if (htmlBudget <= 0L) return DoubanMeta(picture = cover).takeIf { it.picture.isNotBlank() }
+        val subject = try {
+            withTimeoutOrNull(htmlBudget) {
+                val html = Net.read("https://movie.douban.com/subject/${hit.id}/",
+                    mapOf("Referer" to "https://www.douban.com/", "User-Agent" to "Mozilla/5.0"),
+                    limit = 256 * 1024, publicOnly = true, timeoutSeconds = 2, follow = false, singleAttempt = true).text()
+                DoubanMetadata.parseSubject(html)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
         val score = subject?.score.orEmpty()
-        val picture = subject?.picture?.ifBlank { hit.picture } ?: hit.picture
+        val picture = subject?.picture?.ifBlank { cover } ?: cover
         return DoubanMeta(score, picture).takeIf { it.score.isNotBlank() || it.picture.isNotBlank() }
     }
 

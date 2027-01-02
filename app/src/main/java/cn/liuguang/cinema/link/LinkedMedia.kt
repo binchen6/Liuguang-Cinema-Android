@@ -17,6 +17,9 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
+internal fun Playback.relayBlockedByManifest(): Boolean =
+    manifest?.matches(episode.url) == true
+
 /** One relay per authenticated connection. The peer may select an issued
  * episode and byte positions, never a URL, file, header, verb or callback.
  * Keep the data plane on the authenticated stream. No additional listener. */
@@ -47,7 +50,7 @@ internal class LinkedMedia(
         val origin = url.toHttpUrlOrNull() ?: throw UserProblem("media")
         if (playback.cast != null || playback.live || playback.discImage || playback.cacheId.isNotBlank() ||
             playback.davRoot.isNotEmpty() || playback.driveMedia != null || playback.film.site.startsWith("server:") ||
-            playback.audioStream.isNotBlank() || playback.manifest != null || origin.fragment != null ||
+            playback.audioStream.isNotBlank() || playback.relayBlockedByManifest() || origin.fragment != null ||
             origin.username.isNotEmpty() || origin.password.isNotEmpty() || url.hasSiteMarker() ||
             !Net.isPublicEndpoint(url) && !catalog.ownsPlaybackProxy(origin,site.hash)) throw UserProblem("media")
         // Always constrain the relay to the public network and this site's

@@ -2,6 +2,7 @@ package cn.liuguang.cinema.data
 
 import android.content.Context
 import cn.liuguang.cinema.DoubanMetadata
+import cn.liuguang.cinema.DoubanSuggestHit
 import cn.liuguang.cinema.RecommendationSettings
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -15,6 +16,8 @@ import coil3.request.allowRgb565
 import coil3.request.crossfade
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +44,27 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+internal class DoubanSuggestCache(private val now: () -> Long = System::currentTimeMillis) {
+    internal data class Entry(val hit: DoubanSuggestHit?, val expiresAt: Long)
+    private val entries = LinkedHashMap<String, Entry>(64, 0.75f, true)
+
+    @Synchronized fun get(key: String): Entry? {
+        val entry = entries[key] ?: return null
+        if (entry.expiresAt <= now()) { entries.remove(key); return null }
+        return entry
+    }
+
+    @Synchronized fun put(key: String, hit: DoubanSuggestHit?, ttlMs: Long) {
+        if (entries.size >= 240 && !entries.containsKey(key)) {
+            val eldest = entries.entries.iterator().next().key
+            entries.remove(eldest)
+        }
+        entries[key] = Entry(hit, now() + ttlMs)
+    }
+
+    @Synchronized fun clear() = entries.clear()
+}
 
 /**
  * High-throughput poster loader and automatic Douban cover backfill.
@@ -107,6 +131,9 @@ object CoverArt {
     private val installed = AtomicBoolean(false)
     private val memory = ConcurrentHashMap<String, CacheEntry>()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<String>>()
+    private val suggestCache = DoubanSuggestCache()
+    private val suggestInflight = ConcurrentHashMap<String, Deferred<DoubanSuggestHit?>>()
+    private val suggestScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val failedUrls = ConcurrentHashMap<String, Long>()
     private val doubanGate = Semaphore(6)
     private val nextDoubanAt = AtomicLong(0L)
@@ -624,6 +651,7 @@ object CoverArt {
             flushStore = null
         }
         memory.clear()
+        suggestCache.clear()
         failedUrls.clear()
         circuitBreaker.clear()
         diskLoaded = false
@@ -676,28 +704,55 @@ object CoverArt {
         }
     }
 
-    private suspend fun fetchDoubanCoverUrl(cleanTitle: String, year: String): String {
-        suspend fun query(term: String): String {
-            val encoded = URLEncoder.encode(term.take(60), "UTF-8")
-            val json = withTimeoutOrNull(DOUBAN_QUERY_TIMEOUT_MS) {
-                Net.read(
-                    "https://movie.douban.com/j/subject_suggest?q=$encoded",
-                    mapOf("Referer" to "https://movie.douban.com/", "User-Agent" to BROWSER_UA),
-                    limit = 128 * 1024,
-                    publicOnly = true,
-                    timeoutSeconds = 3,
-                    follow = false,
-                    singleAttempt = true
-                ).text()
-            } ?: return ""
-            val hit = DoubanMetadata.parseSuggestHit(json, term, year) ?: return ""
-            val upgraded = upgradeDoubanUrl(hit.picture)
-            return if (upgraded.web() && Net.isPublicWeb(upgraded)) upgraded else ""
+    /** Shared single-flight Douban suggest lookup used by both detail metadata and poster backfill.
+     * Caches positive hits and short-lived misses; caller cancellation does not abort a shared query. */
+    internal suspend fun doubanSuggest(term: String, year: String, timeoutMs: Long = DOUBAN_QUERY_TIMEOUT_MS): DoubanSuggestHit? {
+        val clean = term.trim().take(60)
+        if (clean.isEmpty()) return null
+        val key = "${clean.lowercase()}|${year.take(4)}"
+        suggestCache.get(key)?.let { return it.hit }
+        val existing = suggestInflight[key]
+        val deferred = if (existing != null) existing else {
+            val created = suggestScope.async {
+                val hit = try { fetchSuggest(clean, year, timeoutMs) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+                suggestCache.put(key, hit, if (hit != null) 10L * 60_000L else 60_000L)
+                hit
+            }
+            val prior = suggestInflight.putIfAbsent(key, created)
+            if (prior != null) { created.cancel(); prior }
+            else {
+                created.invokeOnCompletion { suggestInflight.remove(key, created) }
+                created
+            }
         }
+        return deferred.await()
+    }
 
-        val direct = query(cleanTitle)
+    private suspend fun fetchSuggest(term: String, year: String, timeoutMs: Long): DoubanSuggestHit? {
+        val budget = timeoutMs.coerceIn(300L, 6_000L)
+        val encoded = URLEncoder.encode(term, "UTF-8")
+        val json = withTimeoutOrNull(budget) {
+            Net.read(
+                "https://movie.douban.com/j/subject_suggest?q=$encoded",
+                mapOf("Referer" to "https://movie.douban.com/", "User-Agent" to BROWSER_UA),
+                limit = 128 * 1024,
+                publicOnly = true,
+                timeoutSeconds = (budget / 1_000L).coerceIn(1L, 4L),
+                follow = false,
+                singleAttempt = true
+            ).text()
+        } ?: return null
+        val hit = DoubanMetadata.parseSuggestHit(json, term, year) ?: return null
+        return hit.copy(picture = hit.picture.takeIf { it.web() && Net.isPublicWeb(it) }.orEmpty())
+    }
+
+    private suspend fun fetchDoubanCoverUrl(cleanTitle: String, year: String): String {
+        val direct = doubanSuggest(cleanTitle, year)?.picture.orEmpty()
         if (direct.isNotEmpty()) return direct
         val firstToken = cleanTitle.substringBefore(' ').substringBefore('：').substringBefore(':').trim()
-        return if (firstToken.length >= 2 && firstToken != cleanTitle) query(firstToken) else ""
+        return if (firstToken.length >= 2 && firstToken != cleanTitle)
+            doubanSuggest(firstToken, year)?.picture.orEmpty() else ""
     }
 }

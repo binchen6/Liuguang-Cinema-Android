@@ -92,6 +92,65 @@ class PlaybackBudgetsTest {
         assertEquals(8L*1024*1024,bytes(buffered=20_000,speed=2f,estimate=0,bitrate=95_000_000))
     }
 
+    @Test fun segmentRetryBudgetStaysFastAndNeverRetriesAuthOrCertificates() {
+        assertEquals(3,StreamRetryPolicy.maxRetries(androidx.media3.common.C.DATA_TYPE_MEDIA,false))
+        assertEquals(2,StreamRetryPolicy.maxRetries(androidx.media3.common.C.DATA_TYPE_MEDIA,true))
+        assertEquals(200L,StreamRetryPolicy.backoffMs(1))
+        assertEquals(500L,StreamRetryPolicy.backoffMs(2))
+        assertEquals(1_000L,StreamRetryPolicy.backoffMs(3))
+        assertEquals(1_000L,StreamRetryPolicy.backoffMs(6))
+        assertTrue(StreamRetryPolicy.retryable(503,java.io.IOException("timeout")))
+        assertTrue(StreamRetryPolicy.retryable(null,java.net.SocketTimeoutException("read")))
+        assertFalse(StreamRetryPolicy.retryable(403,java.io.IOException("forbidden")))
+        assertFalse(StreamRetryPolicy.retryable(null,javax.net.ssl.SSLException("bad cert")))
+        assertFalse(StreamRetryPolicy.retryable(503,java.io.IOException("wrap",java.io.InterruptedIOException("closed"))))
+    }
+
+    @Test fun expiredStreamReresolveClearsCachedResolutionShortCircuit() {
+        val film = singleFilm("剧", "https://spider.example/ep.m3u8?token=old")
+        val item = Playback(film,stream="https://cdn.example/ep.m3u8?sig=expired",resolvedIndex=0)
+        assertEquals("https://cdn.example/ep.m3u8?sig=expired",item.episode.url)
+        val clean = item.forStreamReresolve(12_345L)
+        assertEquals("",clean.stream)
+        assertEquals(-1,clean.resolvedIndex)
+        assertEquals("https://spider.example/ep.m3u8?token=old",clean.episode.url)
+        assertEquals(12_345L,clean.start)
+    }
+
+    @Test fun doubanLookupBudgetFitsOuter4500msWindowAndSkipsLateHtml() {
+        val suggest = cn.liuguang.cinema.doubanSuggestBudget(4_200L)
+        assertEquals(2_300L,suggest)
+        val html = cn.liuguang.cinema.doubanHtmlBudget(4_200L,suggest)
+        assertTrue(html in 1L..2_000L)
+        assertTrue(suggest + html + 200L <= 4_200L)
+        assertEquals(0L,cn.liuguang.cinema.doubanHtmlBudget(4_200L,3_500L))
+        assertEquals(1_500L,cn.liuguang.cinema.doubanHtmlBudget(4_200L,2_500L))
+    }
+
+    @Test fun vaultQueueConflatesSameKeyAndKeepsBarriersSeparate() {
+        val writes = listOf(
+            Vault.Write("repos","one",cleanup = listOf("legacy-a")),
+            Vault.Write("progress","p1"),
+            Vault.Write("repos","two",cleanup = listOf("legacy-b")),
+            Vault.Write("progress","p2")
+        )
+        val merged = cn.liuguang.cinema.data.conflateVaultWrites(writes)
+        assertEquals(listOf("repos","progress"),merged.map { it.name })
+        assertEquals("two",merged[0].value)
+        assertEquals(listOf("legacy-a","legacy-b"),merged[0].cleanup)
+        assertEquals("p2",merged[1].value)
+    }
+
+    @Test fun repositoryJsonEqualityIsStructuralWithoutStringSerialization() {
+        val a = org.json.JSONObject("""{"sites":[{"id":1,"tags":["x","y"]}],"ok":true}""")
+        val b = org.json.JSONObject("""{"ok":true,"sites":[{"tags":["x","y"],"id":1.0}]}""")
+        val c = org.json.JSONObject("""{"sites":[{"id":1,"tags":["y","x"]}],"ok":true}""")
+        assertTrue(cn.liuguang.cinema.data.jsonContentEquals(a,b))
+        assertFalse(cn.liuguang.cinema.data.jsonContentEquals(a,c))
+        assertFalse(cn.liuguang.cinema.data.jsonContentEquals(a,org.json.JSONObject.NULL))
+        assertTrue(cn.liuguang.cinema.data.jsonContentEquals(null,org.json.JSONObject.NULL))
+    }
+
     @Test fun viewerScopeIsOneDeliberatelyChosenItem() {
         fun movie(url:String,site:String="direct")=Playback(singleFilm("片名",url,site))
         val safe=movie("https://example.org/watch/video.mp4")

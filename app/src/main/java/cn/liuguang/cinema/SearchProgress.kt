@@ -50,6 +50,18 @@ internal class SearchVerification private constructor(
     }
 }
 
+internal const val DEFAULT_SEARCH_TIMEOUT_MS = 18_000L
+internal const val DEFAULT_COLD_SEARCH_TIMEOUT_MS = 38_000L
+internal const val DEFAULT_SCRIPT_SEARCH_TIMEOUT_MS = 24_000L
+
+internal fun searchTimeoutMs(site: Site, warmSession: Boolean, warmMs: Long, coldMs: Long): Long =
+    when {
+        site.script -> if (warmMs == DEFAULT_SEARCH_TIMEOUT_MS) DEFAULT_SCRIPT_SEARCH_TIMEOUT_MS else warmMs
+        site.requiresDirectory && !warmSession ->
+            if (coldMs == DEFAULT_COLD_SEARCH_TIMEOUT_MS && warmMs != DEFAULT_SEARCH_TIMEOUT_MS) warmMs else coldMs
+        else -> warmMs
+    }
+
 /** Main-dispatcher owner for one keyword, scope and catalog generation. Retry
  * joins the same per-component and global limits, never a second global search. */
 internal class SearchBatch(
@@ -62,17 +74,24 @@ internal class SearchBatch(
     private val publish: (SearchState) -> Unit,
     private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     private val secondary: (suspend (Site,String,Int,Boolean)->CatalogPage)? = null,
-    private val firstTimeoutMs: Long = 18_000L
+    private val firstTimeoutMs: Long = DEFAULT_SEARCH_TIMEOUT_MS,
+    private val coldTimeoutMs: Long = DEFAULT_COLD_SEARCH_TIMEOUT_MS,
+    private val publishIntervalMs: Long = 120L,
+    private val scriptConcurrency: Int = 6,
+    private val isSessionWarm: (Site) -> Boolean = { false }
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
     private val slots = Semaphore(concurrency.coerceAtLeast(1))
+    private val scriptSlots = Semaphore(scriptConcurrency.coerceAtLeast(1))
     private val components = mutableMapOf<String,Semaphore>()
     private val apiLanes = mutableMapOf<String,Semaphore>()
     private val progress = initial.sites.toMutableMap()
     private val seen = initial.results.mapTo(hashSetOf(),Film::identity)
-    private var results = initial.results
+    private val resultList = ArrayList<Film>(initial.results)
     private var pending = 0
+    private var publishJob: Job? = null
+    private var dirty = false
     private val alternate=if (secondary!=null) SearchRelevance(initial.keyword).alternate() else null
     private val broaden=if (alternate==null) emptySet() else sites.asSequence().filter {
         !it.bili && !it.curated && !it.settingsDirectory
@@ -92,19 +111,19 @@ internal class SearchBatch(
                 alternate=if (number>1) initial.sites[site.hash]?.alternate.orEmpty() else "")
             pending++
         }
-        emit()
+        emit(force = true)
         sites.forEach { visit(it,refresh) }
     }
 
     val active get() = lifetime.isActive
-    fun cancel() { lifetime.cancel() }
+    fun cancel() { publishJob?.cancel(); lifetime.cancel() }
 
     fun retry(site: Site): Boolean {
         val old = progress[site.hash] ?: return false
         if (!lifetime.isActive || !old.failed) return false
         progress[site.hash] = SiteProgress(site.name,old.page,alternate=old.alternate)
         pending++
-        emit()
+        emit(force = true)
         visit(site,true)
         return true
     }
@@ -115,12 +134,13 @@ internal class SearchBatch(
             val row = progress.getValue(key)
             var started = clock()
             var used = row.alternate
-            suspend fun request() = slots.withPermit {
+            suspend fun perform() : CatalogPage? {
                 ensureActive()
                 progress[key] = row.copy(phase=SearchPhase.Running)
                 emit()
                 started = clock()
-                val result = withTimeoutOrNull(firstTimeoutMs) {
+                val budget = searchTimeoutMs(site, isSessionWarm(site), firstTimeoutMs, coldTimeoutMs)
+                val result = withTimeoutOrNull(budget) {
                     val more=secondary
                     if (more!=null && row.alternate.isNotEmpty()) {
                         return@withTimeoutOrNull matchedPage(more(site,row.alternate,row.page,refresh),row.alternate)
@@ -129,9 +149,7 @@ internal class SearchBatch(
                     ensureActive()
                     if (more==null || row.page!=1 || primary.films.isNotEmpty() || primary.pages>1 ||
                         alternate==null || key !in broaden) return@withTimeoutOrNull primary
-                    // Share both semaphores and the existing timeout. An empty answer
-                    // is valid, a failed secondary attempt cannot turn it into an error.
-                    val remaining=minOf(2400L,(firstTimeoutMs-500L)-(clock()-started))
+                    val remaining=minOf(2400L,(budget-500L)-(clock()-started))
                     if (remaining<750L) return@withTimeoutOrNull primary
                     val extra=try {
                         withTimeoutOrNull(remaining) { matchedPage(more(site,alternate,1,refresh),alternate) }
@@ -142,15 +160,15 @@ internal class SearchBatch(
                     if (extra==null || extra.films.isEmpty()) primary
                     else { used=alternate; extra }
                 }
-                // One cold component can outlive the first query while it is
-                // being prepared. Give its warm session one short chance, using
-                // the same permits. Never send a second fan-out across a catalog.
-                if (result != null || refresh || row.page != 1 || sites.size > 2 ||
-                    !site.requiresDirectory || site.fromPeer || site.settingsDirectory ||
-                    site.curated || site.bili) return@withPermit result
+                // A cold JAR can finish initialization just after the first query budget.
+                // Its warm session gets one short retry regardless of catalog fan-out size.
+                if (result != null || refresh || row.page != 1 || !site.requiresDirectory ||
+                    site.script || site.fromPeer || site.settingsDirectory || site.curated || site.bili) return result
                 ensureActive()
-                withTimeoutOrNull(2_800L) { query(site,1,true) }
+                return withTimeoutOrNull(2_800L) { query(site,1,true) }
             }
+            suspend fun request(): CatalogPage? =
+                (if (site.script) scriptSlots else slots).withPermit { perform() }
             var count = 0
             val phase = try {
                 val answer = if (site.requiresDirectory) {
@@ -167,7 +185,7 @@ internal class SearchBatch(
                     count = add.size
                     if (answer.pages > row.page && count > 0) pages[key] = row.page + 1
                     else pages.remove(key)
-                    if (add.isNotEmpty()) results = results + add
+                    if (add.isNotEmpty()) resultList.addAll(add)
                     SearchPhase.Complete
                 }
             } catch (e: CancellationException) {
@@ -188,8 +206,27 @@ internal class SearchBatch(
         }
     }
 
-    private fun emit() {
+    private fun emit(force: Boolean = false) {
         if (!lifetime.isActive) return
+        dirty = true
+        if (force || pending == 0 || publishIntervalMs <= 0L) {
+            val prior = publishJob
+            publishJob = null
+            prior?.cancel()
+            flushPublish()
+        } else if (publishJob == null) {
+            publishJob = scope.launch {
+                delay(publishIntervalMs)
+                flushPublish()
+            }
+        }
+    }
+
+    private fun flushPublish() {
+        if (!lifetime.isActive || !dirty) return
+        dirty = false
+        publishJob = null
+        val results = resultList.toList()
         val errors = progress.values.count(SiteProgress::failed)
         val problem = when {
             pending != 0 -> ""

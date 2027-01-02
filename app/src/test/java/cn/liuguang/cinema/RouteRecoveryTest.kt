@@ -140,6 +140,29 @@ class RouteRecoveryTest {
         assertNull(item.nextRecovery(site.copy(changeable=false),emptySet(),0))
     }
 
+    @Test fun alternateRoutesRaceWithinBoundedConcurrencyAndCancelLosers() = runBlocking {
+        val active = java.util.concurrent.atomic.AtomicInteger()
+        val peak = java.util.concurrent.atomic.AtomicInteger()
+        val cancelled = java.util.concurrent.atomic.AtomicInteger()
+        val result = withTimeout(2_000L) {
+            resolveSameEpisode(item,site,true,{},timeoutMs=5_000L) { value ->
+                if (value === item) throw EmptyPlaybackAddress()
+                val now = active.incrementAndGet()
+                peak.updateAndGet { maxOf(it,now) }
+                try {
+                    if (value.line == 4) delay(120) else delay(2_000)
+                    value.copy(stream="https://cdn.example/fast-${value.line}.mp4",resolvedIndex=value.index)
+                } finally {
+                    active.decrementAndGet()
+                    if (value.line != 4) cancelled.incrementAndGet()
+                }
+            }
+        }
+        assertEquals(4,result.line)
+        assertTrue("losers cancelled",cancelled.get() >= 1)
+        assertTrue("bounded fan-out peak=${peak.get()}",peak.get() in 2..3)
+    }
+
     @Test fun liveRecoveryStaysOnTheChannelAndDropsPriorCredentials() {
         val channel = item.copy(live=true,film=item.film.copy(site="live",lines=listOf(
             Line("1",listOf(Episode("新闻","https://live.example/one"))),
@@ -175,7 +198,7 @@ class RouteRecoveryTest {
             }
             fail("should time out")
         } catch (_: EmptyPlaybackAddress) { }
-        assertEquals(2,visits)
+        assertEquals(4,visits)
         var current=true
         try {
             resolveSameEpisode(item,site,true,{ if (!current) throw UserProblem("已切仓") }) {

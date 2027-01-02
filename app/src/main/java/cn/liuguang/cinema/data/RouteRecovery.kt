@@ -3,8 +3,12 @@ package cn.liuguang.cinema.data
 import cn.liuguang.cinema.catalog.needsWindow
 import cn.liuguang.cinema.catalog.settingsDirectory
 import cn.liuguang.cinema.player.MagnetStream
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val MAX_AUTO_LINES = 5
@@ -58,6 +62,11 @@ internal fun Playback.nextRecovery(site: Site?, attempted: Set<Int>, position: L
         .firstOrNull()?.copy(unavailableLines=excluded)
 }
 
+private sealed interface RouteProbe {
+    class Resolved(val line: Int, val playback: Playback?) : RouteProbe
+    class Fatal(val error: Throwable) : RouteProbe
+}
+
 /** Only a foreground selection can request an authorization window. Automatic
  * probes share a small time budget and cannot publish partial quality headers. */
 internal suspend fun resolveSameEpisode(
@@ -73,31 +82,86 @@ internal suspend fun resolveSameEpisode(
     }
     if (!automatic || site == null) throw failure
     val alternate = withTimeoutOrNull(timeoutMs) {
-        val failed = (initial.unavailableLines + initial.line).toMutableSet()
-        for (next in initial.sameEpisodeRoutes(site).take((MAX_AUTO_LINES - failed.size).coerceAtLeast(0))) {
-            currentCoroutineContext().ensureActive()
-            checkSession()
-            val resolved = try { withTimeoutOrNull(6500L) { resolve(next) } ?: run { failed += next.line; continue } }
-                catch (_: MissingDirectStream) { failed += next.line; continue }
-                catch (e: cn.liuguang.cinema.catalog.DirectoryGapProblem) {
-                    if (e.gap == cn.liuguang.cinema.catalog.DirectoryGap.EMPTY_PLAYER) { failed += next.line; continue }
-                    else break
+        coroutineScope race@ {
+            val failed = (initial.unavailableLines + initial.line).toMutableSet()
+            val candidates = initial.sameEpisodeRoutes(site)
+                .take((MAX_AUTO_LINES - failed.size).coerceAtLeast(0)).toList()
+            var cursor = 0
+            val inFlight = LinkedHashMap<Playback, kotlinx.coroutines.Deferred<RouteProbe>>()
+
+            fun launchNext() {
+                val next = candidates[cursor++]
+                checkSession()
+                inFlight[next] = async(start = CoroutineStart.UNDISPATCHED) {
+                    val outcome = try {
+                        withTimeoutOrNull(6_500L) { resolve(next) }?.let { resolved ->
+                            val uri = resolved.episode.url
+                            val directProto = uri.startsWith("rtsp://", true) || uri.startsWith("rtmp://", true) || uri.startsWith("rtmps://", true)
+                            if ((uri.web() || directProto) && CloudShare.parse(uri) == null) resolved else null
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: MissingDirectStream) { null }
+                    catch (e: cn.liuguang.cinema.catalog.DirectoryGapProblem) {
+                        if (e.gap == cn.liuguang.cinema.catalog.DirectoryGap.EMPTY_PLAYER) null
+                        else return@async RouteProbe.Fatal(e)
+                    }
+                    catch (e: SitePlaybackInteractionException) { return@async RouteProbe.Fatal(e) }
+                    catch (e: BiliPermissionProblem) { return@async RouteProbe.Fatal(e) }
+                    catch (e: UserProblem) {
+                        val msg = e.message.orEmpty()
+                        if (listOf("登录","授权","会员","付费","验证","403","权限").any(msg::contains))
+                            return@async RouteProbe.Fatal(e)
+                        null
+                    }
+                    catch (e: Throwable) { return@async RouteProbe.Fatal(e) }
+                    RouteProbe.Resolved(next.line, outcome)
                 }
-                catch (_: SitePlaybackInteractionException) { break }
-                catch (_: BiliPermissionProblem) { break }
-                catch (e: UserProblem) {
-                    val msg = e.message.orEmpty()
-                    if (listOf("登录","授权","会员","付费","验证","403","权限").any(msg::contains)) throw e
-                    failed += next.line
-                    continue
+            }
+
+            suspend fun apply(probe: RouteProbe): Playback? = when (probe) {
+                is RouteProbe.Fatal -> throw probe.error
+                is RouteProbe.Resolved -> {
+                    if (probe.playback != null) {
+                        currentCoroutineContext().ensureActive()
+                        checkSession()
+                        probe.playback.copy(unavailableLines = failed.toSet())
+                    } else { failed += probe.line; null }
                 }
-            currentCoroutineContext().ensureActive()
-            checkSession()
-            val uri = resolved.episode.url
-            val directProto = uri.startsWith("rtsp://", true) || uri.startsWith("rtmp://", true) || uri.startsWith("rtmps://", true)
-            if ((uri.web() || directProto) && CloudShare.parse(uri) == null) return@withTimeoutOrNull resolved.copy(unavailableLines=failed.toSet())
+            }
+
+            suspend fun drainReady(): Playback? {
+                val iterator = inFlight.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (!entry.value.isCompleted) continue
+                    val found = apply(entry.value.await())
+                    iterator.remove()
+                    if (found != null) return found
+                }
+                return null
+            }
+
+            try {
+                while (cursor < candidates.size || inFlight.isNotEmpty()) {
+                    drainReady()?.let { return@race it }
+                    while (inFlight.size < 3 && cursor < candidates.size) {
+                        launchNext()
+                        drainReady()?.let { return@race it }
+                    }
+                    if (inFlight.isNotEmpty()) {
+                        val (owner, probe) = select<Pair<kotlinx.coroutines.Deferred<RouteProbe>, RouteProbe>> {
+                            inFlight.values.forEach { deferred -> deferred.onAwait { result -> deferred to result } }
+                        }
+                        val iterator = inFlight.entries.iterator()
+                        while (iterator.hasNext()) if (iterator.next().value === owner) { iterator.remove(); break }
+                        apply(probe)?.let { return@race it }
+                    }
+                }
+                null
+            } finally {
+                inFlight.values.forEach { it.cancel() }
+            }
         }
-        null
     }
     currentCoroutineContext().ensureActive()
     checkSession()

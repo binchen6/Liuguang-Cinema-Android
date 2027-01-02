@@ -172,7 +172,8 @@ import org.json.JSONArray
     val currentRepoHashes = remember(repositories,generation,model.selected?.source) { model.currentRepoSiteHashes() }
     val selectedSiteHash = model.selected?.hash.orEmpty()
     val items = key(state.started,model.searchScope,model.searchSubset,filter,currentRepoHashes,selectedSiteHash) {
-        val groups by produceState<List<SearchGroup>>(emptyList(),state.results) {
+        val groups by produceState<List<SearchGroup>>(emptyList(),state.results,state.keyword) {
+            if (value.isNotEmpty()) kotlinx.coroutines.delay(70)
             value = withContext(Dispatchers.Default) {
                 filter.groups(state.results,state.keyword,currentRepoHashes,selectedSiteHash)
             }

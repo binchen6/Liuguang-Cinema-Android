@@ -100,7 +100,7 @@ class SearchProgressTest {
                 calls += site.hash to refresh
                 if (site == cold && !refresh) awaitCancellation()
                 CatalogPage(films=listOf(row(site)))
-            },publish={ state=it },clock={ 100L },firstTimeoutMs=70)
+            },publish={ state=it },clock={ 100L },firstTimeoutMs=70,coldTimeoutMs=70)
         try {
             batch.start(false,emptyMap())
             withTimeout(2000) { while (state.loading) yield() }
@@ -111,17 +111,17 @@ class SearchProgressTest {
         } finally { batch.cancel() }
     }
 
-    @Test fun noColdRetryAfterCancelOrForLargeSearchPagesAndExplicitReload() = runBlocking {
+    @Test fun noColdRetryAfterCancelOrPageTwoOrExplicitReloadButWideSearchCanWarmRetry() = runBlocking {
         val cold = Site("repo D","d","慢目录",3,"csp_TestDirectory")
-        suspend fun verify(refresh:Boolean=false,page:Int=1,wide:Boolean=false,cancel:Boolean=false) {
+        suspend fun verify(refresh:Boolean=false,page:Int=1,cancel:Boolean=false) {
             val started = CompletableDeferred<Unit>()
             var calls = 0
             var state=SearchState("风起")
-            val batch=SearchBatch(this@runBlocking,state,if(wide) listOf(cold,b,c) else listOf(cold),mutableMapOf(),2,
+            val batch=SearchBatch(this@runBlocking,state,listOf(cold),mutableMapOf(),2,
                 query={ site,_,_ ->
                     if (site==cold) { calls++; started.complete(Unit); awaitCancellation() }
                     CatalogPage(films=listOf(row(site)))
-                },publish={ state=it },clock={100L},firstTimeoutMs=60)
+                },publish={ state=it },clock={100L},firstTimeoutMs=60,coldTimeoutMs=60)
             try {
                 batch.start(refresh,mapOf(cold.hash to page))
                 withTimeout(2000) {
@@ -132,7 +132,24 @@ class SearchProgressTest {
                 if (!cancel) assertEquals(SearchPhase.Timeout,state.sites[cold.hash]?.phase)
             } finally { batch.cancel() }
         }
-        verify(refresh=true); verify(page=2); verify(wide=true); verify(cancel=true)
+        verify(refresh=true); verify(page=2); verify(cancel=true)
+
+        val wideSites = listOf(cold,b,c)
+        val calls = mutableListOf<Boolean>()
+        var state = SearchState("风起")
+        val wide = SearchBatch(this,state,wideSites,mutableMapOf(),3,
+            query = { site,_,reload ->
+                calls += reload
+                if (site==cold && !reload) awaitCancellation()
+                CatalogPage(films=listOf(row(site)))
+            },publish={ state=it },clock={100L},firstTimeoutMs=60,coldTimeoutMs=60)
+        try {
+            wide.start(false,emptyMap())
+            withTimeout(2000) { while (state.loading) yield() }
+            assertEquals(4,calls.size)
+            assertEquals(1,calls.count { it })
+            assertEquals(SearchPhase.Complete,state.sites[cold.hash]?.phase)
+        } finally { wide.cancel() }
     }
 
     @Test fun retryCanFinishWhileAnotherSiteRunsWithoutRefetchingSuccess() = runBlocking {
@@ -215,6 +232,58 @@ class SearchProgressTest {
         repeat(3) { yield() }
         assertEquals(baseline,output)
         assertFalse(batch.retry(a))
+    }
+
+    @Test fun coldWarmScriptTimeoutsAreTiered() {
+        val jar = Site("repo J","j","JAR",3,"csp_TestJar")
+        val script = Site("https://repo.example/box.json","s","脚本",3,"https://example.org/a.js")
+        assertTrue(script.script)
+        assertEquals(38_000L,searchTimeoutMs(jar,false,18_000L,38_000L))
+        assertEquals(18_000L,searchTimeoutMs(jar,true,18_000L,38_000L))
+        assertEquals(18_000L,searchTimeoutMs(a,false,18_000L,38_000L))
+        assertEquals(24_000L,searchTimeoutMs(script,false,18_000L,38_000L))
+        assertEquals(50L,searchTimeoutMs(jar,false,50L,38_000L))
+    }
+
+    @Test fun slowScriptsNeverConsumeDirectHttpGlobalSlots() = runBlocking {
+        val scripts = (1..6).map { Site("https://repo.example/box.json","s$it","脚本$it",3,"https://example.org/$it.js") }
+        val direct = (1..8).map { Site("repo D$it","d$it","直连$it",4,"https://d$it.example.org/api") }
+        val scriptEntered = java.util.concurrent.atomic.AtomicInteger()
+        val directEntered = java.util.concurrent.atomic.AtomicInteger()
+        val release = CompletableDeferred<Unit>()
+        var state = SearchState("风起")
+        val batch = SearchBatch(this,state,scripts+direct,mutableMapOf(),8,
+            query = { site,_,_ ->
+                if (site.script) { scriptEntered.incrementAndGet(); release.await() }
+                else { directEntered.incrementAndGet() }
+                CatalogPage(films=listOf(row(site)))
+            },publish={ state=it },clock={100L},scriptConcurrency=6)
+        try {
+            batch.start(false,emptyMap())
+            withTimeout(2000) {
+                while (scriptEntered.get() < 6 || directEntered.get() < 8) yield()
+            }
+            assertEquals(8,directEntered.get())
+            release.complete(Unit)
+            withTimeout(2000) { while (state.loading) yield() }
+            assertEquals(14,state.results.size)
+        } finally { release.complete(Unit); batch.cancel() }
+    }
+
+    @Test fun rapidSiteCompletionsPublishInCoalescedBatches() = runBlocking {
+        val many = (1..20).map { Site("repo $it","k$it","站$it",4,"https://s$it.example.org/api") }
+        val publishes = java.util.concurrent.atomic.AtomicInteger()
+        var state = SearchState("风起")
+        val batch = SearchBatch(this,state,many,mutableMapOf(),20,
+            query = { site,_,_ -> delay(15); CatalogPage(films=listOf(row(site))) },
+            publish = { state = it; publishes.incrementAndGet() },clock={100L},publishIntervalMs=200)
+        try {
+            batch.start(false,emptyMap())
+            withTimeout(3000) { while (state.loading) yield() }
+            assertEquals(20,state.results.size)
+            assertEquals(20,state.finished)
+            assertTrue("publishes=${publishes.get()}",publishes.get() <= 8)
+        } finally { batch.cancel() }
     }
 
     @Test fun filtersKeepSourceGroupsAndSeparateRemakes() {

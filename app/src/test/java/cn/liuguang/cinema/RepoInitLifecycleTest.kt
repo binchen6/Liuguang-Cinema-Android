@@ -106,6 +106,37 @@ class RepoInitLifecycleTest {
         // Privacy mode (ephemeral) or already-dead connections are never retained.
         assertFalse(shouldRetainSession(true, null))
         assertFalse(shouldRetainSession(false, null, connectionAlive = false))
+        val timeout = runCatching { kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeout(10L) { kotlinx.coroutines.delay(2_000L) }
+        } }.exceptionOrNull()
+        assertTrue(timeout is kotlinx.coroutines.TimeoutCancellationException)
+        assertFalse(shouldRetainSession(false, timeout))
+    }
+
+    @Test fun sessionPoolEvictionClosesDeadFirstThenExactTokenIdleAt24Cap() {
+        class Fake(val token: String, var alive: Boolean = true, var active: Int = 0, var closed: Boolean = false)
+        val map = LinkedHashMap<String,Fake>(32,1f,true)
+        for (i in 0 until 24) map["tok$i"] = Fake("tok$i",active = if (i == 0) 1 else 0)
+        // Access tok1 so tok2 is the LRU idle entry.
+        map["tok1"]
+        val closedTokens = mutableListOf<String>()
+        // Helper must make size < limit before the new connection is inserted.
+        assertTrue(makeRoomForSessions(map,24,token={it.token},alive={it.alive},idle={it.active==0}) { closedTokens += it.token; it.closed = true })
+        assertEquals(23,map.size)
+        assertEquals(listOf("tok2"),closedTokens)
+        map["tok-in"] = Fake("tok-in")
+        assertEquals(24,map.size)
+        // A dead entry is reclaimed before evicting any live idle session.
+        map.values.first { it.token == "tok5" }.alive = false
+        assertTrue(makeRoomForSessions(map,24,token={it.token},alive={it.alive},idle={it.active==0}) { closedTokens += it.token; it.closed = true })
+        assertTrue("tok5" in closedTokens)
+        assertEquals(23,map.size)
+        // All slots occupied by active readers refuses cleanly without closing any.
+        map["tok-active"] = Fake("tok-active")
+        map.values.forEach { it.active = 1 }
+        assertEquals(24,map.size)
+        assertFalse(makeRoomForSessions(map,24,token={it.token},alive={it.alive},idle={it.active==0}) { it.closed = true })
+        assertEquals(24,map.size)
     }
 
     @Test fun initStatusNoticeDedupesOnlyNonInteractiveRepeatsAndKeepsLoginAndInteractivePrompts() {

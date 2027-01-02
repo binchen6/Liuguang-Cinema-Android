@@ -2,10 +2,36 @@ package cn.liuguang.cinema
 
 import cn.liuguang.cinema.data.UserProblem
 import cn.liuguang.cinema.link.LinkedMedia
+import cn.liuguang.cinema.link.relayBlockedByManifest
 import org.junit.Assert.*
 import org.junit.Test
 
 class LinkedMediaTest {
+    @Test fun onlyMatchingInlineManifestBlocksProgressiveRelay() {
+        val film = cn.liuguang.cinema.data.singleFilm("片", "https://cdn.example.org/movie.mp4")
+        val item = cn.liuguang.cinema.data.Playback(film)
+        assertFalse(item.relayBlockedByManifest())
+        val other = requireNotNull(cn.liuguang.cinema.player.PreparedManifest.detect(
+            "https://cdn.example.org/other.m3u8", "#EXTM3U\n#EXTINF:5,\nseg.ts\n".toByteArray()))
+        assertFalse(item.copy(manifest = other).relayBlockedByManifest())
+        val own = requireNotNull(cn.liuguang.cinema.player.PreparedManifest.detect(
+            item.episode.url, "#EXTM3U\n#EXTINF:5,\nseg.ts\n".toByteArray()))
+        assertTrue(item.copy(manifest = own).relayBlockedByManifest())
+    }
+
+    @Test fun doubanSuggestCacheStoresPositiveAndNegativeEntriesWithTtl() {
+        var now = 10_000L
+        val cache = cn.liuguang.cinema.data.DoubanSuggestCache { now }
+        cache.put("a|2025", cn.liuguang.cinema.DoubanSuggestHit("123"), 60_000L)
+        assertEquals("123",cache.get("a|2025")?.hit?.id)
+        cache.put("miss|2025", null, 15_000L)
+        assertNotNull(cache.get("miss|2025"))
+        assertNull(cache.get("miss|2025")?.hit)
+        now += 15_001L
+        assertNull(cache.get("miss|2025"))
+        assertNotNull(cache.get("a|2025"))
+    }
+
     @Test fun onlyExactBoundedBytePositionsCanBeRequested() {
         val limit = LinkedMedia.LIMIT
         fun request(offset: String,size: String) = mapOf("offset" to offset,"length" to size)

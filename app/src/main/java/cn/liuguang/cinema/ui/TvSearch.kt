@@ -80,7 +80,8 @@ internal fun tvSearchLeftRoute(inputMode: Boolean, firstColumn: Boolean): TvSear
     val currentRepoHashes = remember(repos,generation,model.selected?.source) { model.currentRepoSiteHashes() }
     val selectedSiteHash = model.selected?.hash.orEmpty()
     val groups = key(state.started,scope,subset,filter,currentRepoHashes,selectedSiteHash) {
-        val items by produceState<List<SearchGroup>>(emptyList(),state.results) {
+        val items by produceState<List<SearchGroup>>(emptyList(),state.results,state.keyword) {
+            if (value.isNotEmpty()) kotlinx.coroutines.delay(70)
             value = withContext(Dispatchers.Default) {
                 filter.groups(state.results,state.keyword,currentRepoHashes,selectedSiteHash)
             }

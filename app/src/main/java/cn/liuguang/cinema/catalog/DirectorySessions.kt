@@ -27,8 +27,26 @@ internal class DirectorySessionCallTimeoutException : UserProblem("目录响应�
 internal fun shouldRetainSession(ephemeral: Boolean, failure: Throwable?, connectionAlive: Boolean = true): Boolean {
     if (ephemeral || !connectionAlive) return false
     if (failure == null) return true
+    if (failure is TimeoutCancellationException) return false
     if (failure is DirectorySessionFatal || failure is android.os.RemoteException) return false
     if (failure is kotlinx.coroutines.CancellationException) return true
+    return true
+}
+
+/** Keep at most [limit] live sessions by dropping dead entries first, then the
+ * least-recently-used idle session. Never closes a connection with active callers. */
+internal fun <T> makeRoomForSessions(
+    live: MutableMap<String, T>, limit: Int,
+    token: (T) -> String, alive: (T) -> Boolean, idle: (T) -> Boolean,
+    close: (T) -> Unit
+): Boolean {
+    live.values.filterNot(alive).forEach { dead ->
+        if (live.remove(token(dead)) != null) close(dead)
+    }
+    while (live.size >= limit) {
+        val victim = live.entries.firstOrNull { idle(it.value) }?.value ?: return false
+        if (live.remove(token(victim)) != null) close(victim)
+    }
     return true
 }
 
@@ -54,6 +72,10 @@ internal class DirectorySessions(private val context: Context) {
             context.bindService(Intent(context, NativeDirectoryService::class.java), conn, Context.BIND_AUTO_CREATE)
         }.getOrDefault(false)
         if (bound) warmConn = conn
+    }
+
+    fun isWarm(component: String): Boolean = synchronized(live) {
+        live.values.any { it.alive && !it.retired && it.key.contains(".$component.") }
     }
 
     fun clear(reason: String = "explicit") {
@@ -127,11 +149,10 @@ internal class DirectorySessions(private val context: Context) {
                     val previous = live.values.firstOrNull { !it.retired && it.key == key }
                     val current = previous?.takeIf { it.alive }?.let { live[it.token] } ?: run {
                         if (previous != null) live.remove(previous.token)?.close()
-                        if (live.size >= limit) {
-                            // A live body can retain a lease after returning its query permit.
-                            val idle = live.entries.firstOrNull { it.value.active.isEmpty() }
-                                ?: throw UserProblem("正在使用的目录过多，请关闭其他播放后重试")
-                            live.remove(idle.key)?.close()
+                        if (!makeRoomForSessions(live, limit,
+                                token = { it.token }, alive = { it.alive },
+                                idle = { it.active.isEmpty() }) { it.close() }) {
+                            throw UserProblem("正在使用的目录过多，请关闭其他播放后重试")
                         }
                         Connection(native,key,optionGroup).also { it.open(); live[it.token] = it; openedNew = true }
                     }

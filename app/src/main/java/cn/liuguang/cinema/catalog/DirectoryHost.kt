@@ -173,6 +173,7 @@ class DirectoryHost internal constructor(private val context: Context, private v
 
     fun clearSessions(reason: String = "explicit") = sessions.clear(reason)
     fun warmNative() = sessions.warmNative()
+    internal fun sessionWarm(component: String) = sessions.isWarm(component)
 
     suspend fun read(site: Site, request: CatalogRequest, linked: Boolean = false): String {
         val query = JSONObject().put("op",request.op).put("value",request.value).put("page",request.page)

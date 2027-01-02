@@ -810,7 +810,7 @@ internal suspend fun Catalog.preparePlayback(request: Playback, recoverEmpty: Bo
                 preparePlaybackCurrent(candidate) { qualities = it }
             })
             if (prepared.siteMedia?.usable(this) == false) throw UserProblem("站点账号授权已变化，请重新选择片源")
-            prepareManifest(prepared)
+            prepared
         }
     }
     catch (e: BiliVerificationNeeded) {

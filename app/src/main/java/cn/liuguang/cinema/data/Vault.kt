@@ -16,6 +16,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Coalesce same-key writes that accumulated behind slower disk work. Later values win
+ * while cleanup targets from superseded writes are retained. */
+internal fun conflateVaultWrites(writes: List<Vault.Write>): List<Vault.Write> {
+    val merged = LinkedHashMap<String, Vault.Write>()
+    for (write in writes) {
+        if (write.barrier != null) continue
+        val prior = merged[write.name]
+        merged[write.name] = if (prior == null) write
+            else write.copy(cleanup = (prior.cleanup + write.cleanup).distinct())
+    }
+    return merged.values.toList()
+}
+
 /** The cache is read synchronously after initialization. A single writer serializes durable updates. */
 class Vault(context: Context) {
     internal val commentHealth = cn.liuguang.cinema.player.CommentHealth()
@@ -26,8 +39,8 @@ class Vault(context: Context) {
     }
     private val directory = File(context.noBackupFilesDir, "vault").apply { mkdirs() }
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private data class Write(val name: String, val value: String, val barrier: CompletableDeferred<Unit>? = null,
-                             val cleanup:List<String> = emptyList())
+    internal data class Write(val name: String, val value: String, val barrier: CompletableDeferred<Unit>? = null,
+                              val cleanup:List<String> = emptyList())
     private val requests = Channel<Write>(Channel.UNLIMITED)
     val syncChanges = MutableStateFlow(0L)
     internal val historyChanges = MutableStateFlow(0L)
@@ -79,35 +92,52 @@ class Vault(context: Context) {
     init {
         io.launch {
             val failed = linkedMapOf<String, String>()
-            for ((name, value, barrier, cleanup) in requests) {
-                if (barrier != null) {
-                    if (failed.isNotEmpty()) {
-                        val targets = if (name.isEmpty()) failed.keys.toList() else listOfNotNull(name.takeIf { it in failed })
-                        for (k in targets) {
-                            val pendingVal = failed[k] ?: continue
-                            try {
-                                save(k, pendingVal)
-                                failed.remove(k)
-                            } catch (_: Exception) { }
+            var held: Write? = null
+
+            fun handleBarrier(barrierWrite: Write) {
+                val name = barrierWrite.name
+                val barrier = barrierWrite.barrier ?: return
+                if (failed.isNotEmpty()) {
+                    val targets = if (name.isEmpty()) failed.keys.toList() else listOfNotNull(name.takeIf { it in failed })
+                    for (k in targets) {
+                        val pendingVal = failed[k] ?: continue
+                        try {
+                            save(k, pendingVal)
+                            failed.remove(k)
+                        } catch (_: Exception) { }
+                    }
+                }
+                if (failed.isEmpty() || name.isNotEmpty() && name !in failed) barrier.complete(Unit)
+                else barrier.completeExceptionally(UserProblem("无法保存本机数据，请在重试前检查存储空间与设备密钥"))
+            }
+
+            for (first in requests) {
+                if (first.barrier != null) { handleBarrier(first); continue }
+                val batch = ArrayList<Write>()
+                batch.add(first)
+                while (batch.size < 256) {
+                    val next = requests.tryReceive().getOrNull() ?: break
+                    if (next.barrier != null) { held = next; break }
+                    batch.add(next)
+                }
+                for (write in conflateVaultWrites(batch)) {
+                    try {
+                        save(write.name, write.value)
+                        if (write.cleanup.isNotEmpty()) {
+                            val committed = read(write.name) == write.value
+                            if (write.name == BiliVaultRecord.KEY) check(committed)
+                            if (committed) write.cleanup.forEach { file(it).delete() }
                         }
+                        failed.remove(write.name)
+                    } catch (_: Exception) {
+                        failed[write.name] = write.value
+                        errors.value = "无法保存本机数据，请检查存储空间与设备密钥"
                     }
-                    if (failed.isEmpty() || name.isNotEmpty() && name !in failed) barrier.complete(Unit)
-                    else barrier.completeExceptionally(UserProblem("无法保存本机数据，请在重试前检查存储空间与设备密钥"))
-                    continue
                 }
-                try {
-                    save(name, value)
-                    // Never discard a v1 field before the complete v2 record is durable.
-                    if (cleanup.isNotEmpty()) {
-                        val committed = read(name) == value
-                        if (name == BiliVaultRecord.KEY) check(committed)
-                        if (committed) cleanup.forEach { file(it).delete() }
-                    }
-                    failed.remove(name)
-                }
-                catch (_: Exception) {
-                    failed[name] = value
-                    errors.value = "无法保存本机数据，请检查存储空间与设备密钥"
+                while (held != null) {
+                    val pendingBarrier = held ?: break
+                    held = null
+                    handleBarrier(pendingBarrier)
                 }
             }
         }
