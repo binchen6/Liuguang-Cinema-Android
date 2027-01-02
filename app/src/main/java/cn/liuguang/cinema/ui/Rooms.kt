@@ -45,19 +45,21 @@ import java.time.format.DateTimeFormatter
             0f to ink.copy(.86f), .38f to ink.copy(.65f), .80f to ink.copy(.08f),1f to Color.Transparent)))
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(ink.copy(.48f),Color.Transparent,ink.copy(.55f)))))
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-            .padding(start = 19.dp,end = 12.dp,top = 4.dp,bottom = if (landscape) 24.dp else 36.dp)) {
+            .padding(start = 16.dp,end = 12.dp,top = 4.dp,
+                bottom = if (landscape) 20.dp else if (compact) 20.dp else 28.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f),verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) { mark(backdrop) }
                 tools()
             }
-            if (!landscape) Spacer(Modifier.height(if (compact) 9.dp else 36.dp))
+            if (!landscape) Spacer(Modifier.height(if (compact) 8.dp else 24.dp))
+            val largeFont = LocalDensity.current.fontScale > 1.2f
             Text(title,style = if (compact || landscape) typography.headlineMedium else typography.headlineLarge,
-                color = pearl,fontWeight = FontWeight.Bold,maxLines = 1,overflow = TextOverflow.Ellipsis)
+                color = pearl,fontWeight = FontWeight.Bold,maxLines = if (largeFont && !landscape) 2 else 1,overflow = TextOverflow.Ellipsis)
             if (summary.isNotEmpty() && !landscape) Text(summary,Modifier.padding(top = 6.dp),
                 style = typography.bodyMedium,color = pearl.copy(.9f),maxLines = 2,overflow = TextOverflow.Ellipsis)
             if (footer != null) {
-                Spacer(Modifier.height(if (landscape) 4.dp else 18.dp))
+                Spacer(Modifier.height(if (landscape) 4.dp else if (largeFont) 12.dp else 16.dp))
                 footer()
             }
         }
@@ -115,13 +117,15 @@ import java.time.format.DateTimeFormatter
     val preview = show != null && now !in show.start until show.end
     val small = LocalLayout.current.small
     val compact = small || LocalLayout.current.width < 364.dp || LocalDensity.current.fontScale >= 1.18f
-    Row(Modifier.fillMaxWidth().heightIn(min = if(small) 62.dp else 78.dp).padding(horizontal = if(small) 6.dp else 12.dp).clip(radius)
+    val largeFont = LocalDensity.current.fontScale >= 1.2f
+    Row(Modifier.fillMaxWidth().heightIn(min = if(small) 64.dp else 78.dp).padding(horizontal = if(small) 6.dp else 10.dp,vertical = 2.dp).clip(radius)
         .then(if (active) Modifier.glass(radius,Optic.Control,accent.copy(.10f)) else Modifier),
         verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).heightIn(min = if(small) 62.dp else 74.dp).focusRing().clip(radius).clickable(role = Role.Button,
-            onClickLabel = if (preview) "查看节目时间和回看" else "播放频道",onClick = if (preview) guide else tune).padding(start = 6.dp,top = 9.dp,bottom = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 9.dp else 13.dp),verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(if (small) 32.dp else if (compact) 40.dp else 46.dp).stationGlass(station.logo.web(),accent),
+        Row(Modifier.weight(1f).heightIn(min = if(small) 60.dp else 72.dp).focusRing().clip(radius).clickable(role = Role.Button,
+            onClickLabel = if (preview) "查看节目时间和回看" else "播放频道",onClick = if (preview) guide else tune)
+            .padding(start = 6.dp,end = if (compact) 2.dp else 6.dp,top = 10.dp,bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 9.dp else 12.dp),verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(if (small) 34.dp else if (compact) 40.dp else 46.dp).stationGlass(station.logo.web(),accent),
                 contentAlignment = Alignment.Center) {
                 val label: @Composable () -> Unit = {
                     if (active) Icon(Icons.Outlined.GraphicEq,"上次观看",tint = accent)
@@ -135,7 +139,7 @@ import java.time.format.DateTimeFormatter
             }
             Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(station.name,style = typography.titleMedium,fontWeight = FontWeight.Bold,
-                    maxLines = 1,overflow = TextOverflow.Ellipsis)
+                    maxLines = if (largeFont) 2 else 1,overflow = TextOverflow.Ellipsis)
                 val title = when {
                     show == null -> if (upcoming) "暂无后续节目" else "${station.group}  ·  ${station.urls.size} 条线路"
                     now in show.start until show.end -> show.title

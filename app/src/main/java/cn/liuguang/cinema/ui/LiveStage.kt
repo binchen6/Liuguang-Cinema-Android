@@ -49,25 +49,39 @@ import coil3.compose.SubcomposeAsyncImage
 }
 
 @Composable internal fun StationTile(channel: Channel,number: Int,show: Programme?,now: Long,active: Boolean,
-    marked: Boolean, preview: (() -> Unit)?,select: () -> Unit, play: () -> Unit,favorite: () -> Unit) {
+    marked: Boolean, preview: (() -> Unit)?,select: () -> Unit, play: () -> Unit,favorite: () -> Unit,
+    onFocused: (() -> Unit)? = null, onEnterGuide: (() -> Unit)? = null, selectLabel: String? = null) {
     val sky = LocalDaylight.current
     val accent = if(active) sky.link else palette.onSurfaceVariant
     val layout = LocalLayout.current
-    val station = if (preview != null) Modifier.onFocusChanged { if (it.isFocused) preview() }
-        .onPreviewKeyEvent {
-            if (it.nativeKeyEvent.keyCode != android.view.KeyEvent.KEYCODE_MEDIA_PLAY) false
-            else {
-                if(it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) play()
-                true
+    val station = Modifier
+        .onFocusChanged { if (it.isFocused) { onFocused?.invoke(); preview?.invoke() } }
+        .onPreviewKeyEvent { event ->
+            val code = event.nativeKeyEvent.keyCode
+            when {
+                code == android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) play()
+                    true
+                }
+                code == android.view.KeyEvent.KEYCODE_BOOKMARK -> {
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) favorite()
+                    true
+                }
+                onEnterGuide != null && event.key == Key.DirectionRight &&
+                    event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 -> {
+                    onEnterGuide.invoke()
+                    true
+                }
+                else -> false
             }
-        } else Modifier
+        }
     val current = show != null && now in show.start until show.end
     val focused = if(active) palette.secondary.copy(.13f) else palette.surface.copy(.58f)
     Row(Modifier.fillMaxWidth().glass(radius,Optic.Control,focused),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).then(station).testTag("station-$number").focusRing().clip(radius)
             .semantics { selected = active }
-            .clickable(role=Role.Button,onClickLabel=if(preview != null && (current || show == null)) "播放频道" else "查看节目单",onClick=select)
+            .clickable(role=Role.Button,onClickLabel=selectLabel ?: if(preview != null && (current || show == null)) "播放频道" else "查看节目单",onClick=select)
             .heightIn(min=68.dp).padding(horizontal=10.dp,vertical=8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
             val badge: @Composable () -> Unit = {
@@ -109,7 +123,7 @@ import coil3.compose.SubcomposeAsyncImage
 /** With limited vertical room, the source name also opens source management. */
 @Composable internal fun CompactStationBar(name: String,select: () -> Unit,find: () -> Unit,refresh: () -> Unit,add: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(palette.background).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-        .padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+        .padding(horizontal=LocalLayout.current.edge,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min=48.dp).focusRing(radius,Optic.Control).clip(radius)
             .clickable(role=Role.Button,onClickLabel="切换直播源",onClick=select).padding(horizontal=6.dp),
             horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {

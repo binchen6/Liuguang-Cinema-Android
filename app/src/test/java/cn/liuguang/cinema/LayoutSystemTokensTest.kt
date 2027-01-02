@@ -1,22 +1,28 @@
 package cn.liuguang.cinema
 
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.liuguang.cinema.data.LayoutMode
 import cn.liuguang.cinema.ui.FocusAnchor
 import cn.liuguang.cinema.ui.Layout
+import cn.liuguang.cinema.ui.LiveBackAction
 import cn.liuguang.cinema.ui.TV_DEFAULT_FONT_BOOST
 import cn.liuguang.cinema.ui.TvFocusMemory
 import cn.liuguang.cinema.ui.UiControlMetrics
 import cn.liuguang.cinema.ui.UiRadius
 import cn.liuguang.cinema.ui.UiSpacing
 import cn.liuguang.cinema.ui.UiTypeSpec
+import cn.liuguang.cinema.ui.liveBackAction
+import cn.liuguang.cinema.ui.liveFocusBucket
+import cn.liuguang.cinema.ui.liveStationOkPlays
 import cn.liuguang.cinema.ui.phoneCategoryBarTopPx
 import cn.liuguang.cinema.ui.tabletDockSpace
 import cn.liuguang.cinema.ui.tvBarHeight
 import cn.liuguang.cinema.ui.tvTopBarInset
 import cn.liuguang.cinema.ui.tvTopBarTopOffset
+import cn.liuguang.cinema.ui.wrapKeyTarget
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import org.json.JSONObject
@@ -209,5 +215,63 @@ class LayoutSystemTokensTest {
         threads.forEach { it.join(5_000L) }
         assertTrue("concurrency errors: $errors", errors.isEmpty())
         assertTrue(memory.size <= 16)
+    }
+
+    @Test fun liveTvConfirmAndBackMappingsSeparatePreviewFromPlayback() {
+        // TV dual-pane OK uniformly plays the focused station; non-split OK opens single guide.
+        assertTrue(liveStationOkPlays(tv = true, split = true))
+        assertFalse(liveStationOkPlays(tv = true, split = false))
+        assertFalse(liveStationOkPlays(tv = false, split = true))
+        assertFalse(liveStationOkPlays(tv = false, split = false))
+
+        // Split-pane focus preview never leaves a pending selection that eats Back.
+        assertEquals(LiveBackAction.None, liveBackAction(search = false, hasSelection = false, dual = true))
+        assertEquals(LiveBackAction.None, liveBackAction(search = false, hasSelection = false, dual = false))
+        assertEquals(LiveBackAction.ExitSearch, liveBackAction(search = true, hasSelection = false, dual = true))
+        assertEquals(LiveBackAction.ExitSearch, liveBackAction(search = true, hasSelection = true, dual = true))
+        // Non-split single guide closes before exiting search and restores the station focus.
+        assertEquals(LiveBackAction.CloseGuide, liveBackAction(search = false, hasSelection = true, dual = false))
+        assertEquals(LiveBackAction.CloseGuide, liveBackAction(search = true, hasSelection = true, dual = false))
+
+        assertEquals("live:src-1", liveFocusBucket("src-1"))
+        assertEquals("", liveFocusBucket(""))
+    }
+
+    @Test fun liveFocusMemoryRestoresChannelAndGroupAcrossPlayerAndGuideReturns() {
+        val memory = TvFocusMemory(capacity = 8)
+        val bucket = liveFocusBucket("srcA")
+        memory.remember(bucket, "ch-20", 20, "新闻")
+        memory.remember("live:srcB", "other-ch", 1, "全部")
+
+        // Playlist refreshed/reordered: exact key match wins instead of stale index or top item.
+        val refreshed = (0 until 30).map { "ch-$it" }.filter { it != "ch-20" }.toMutableList().apply { add(25, "ch-20") }
+        assertEquals(25, memory.resolveIndex(bucket, refreshed))
+        assertNotEquals(0, memory.resolveIndex(bucket, refreshed))
+
+        // Group stored in sectionKey restores original group before resolving the channel.
+        val anchor = memory.recall(bucket)!!
+        assertEquals("新闻", anchor.sectionKey)
+        val newsGroup = listOf("全部", "收藏", "新闻", "电影")
+        assertEquals(2, newsGroup.indexOf(anchor.sectionKey))
+
+        // Anchor temporarily filtered out (e.g. group/favorites filter): index fallback stays in bounds.
+        val filteredKeys = listOf("ch-1", "ch-2", "ch-3")
+        val fallback = memory.resolveIndex(bucket, filteredKeys, defaultIndex = 0)
+        assertTrue(fallback in filteredKeys.indices)
+
+        // Per-source buckets stay isolated and blank buckets are ignored.
+        assertEquals("other-ch", memory.recall("live:srcB")!!.itemKey)
+        memory.remember("", "ignored", 0)
+        assertNull(memory.recall(""))
+    }
+
+    @Test fun liveStationWrapConfigWrapsFocusBothWaysWithoutMutatingSelection() {
+        val count = 6
+        // Symmetric wrap at both ends; boundary indices 1 and count-2 do not wrap.
+        assertEquals(5, wrapKeyTarget(Key.DirectionUp, 0, count, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertEquals(0, wrapKeyTarget(Key.DirectionDown, count - 1, count, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertNull(wrapKeyTarget(Key.DirectionUp, 1, count, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertNull(wrapKeyTarget(Key.DirectionDown, count - 2, count, horizontal = false, wrapStart = true, wrapEnd = true))
+        assertNull(wrapKeyTarget(Key.DirectionUp, 0, 1, horizontal = false, wrapStart = true, wrapEnd = true))
     }
 }

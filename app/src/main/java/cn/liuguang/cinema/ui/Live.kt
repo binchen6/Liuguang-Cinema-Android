@@ -30,6 +30,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
 
 
+internal enum class LiveBackAction { CloseGuide, ExitSearch, None }
+
+internal fun liveBackAction(search: Boolean, hasSelection: Boolean, dual: Boolean): LiveBackAction = when {
+    !dual && hasSelection -> LiveBackAction.CloseGuide
+    search -> LiveBackAction.ExitSearch
+    else -> LiveBackAction.None
+}
+
+internal fun liveFocusBucket(sourceKey: String): String =
+    if (sourceKey.isBlank()) "" else "live:$sourceKey"
+
+internal fun liveStationOkPlays(tv: Boolean, split: Boolean): Boolean = tv && split
+
 @Composable fun Live(model: CinemaModel) {
     val layout = LocalLayout.current
     val store = model.store
@@ -48,6 +61,8 @@ import androidx.compose.ui.platform.testTag
     var busy by remember(source) { mutableStateOf(false) }
     var force by remember { mutableIntStateOf(0) }
     var pick by rememberSaveable { mutableStateOf("") }
+    var previewKey by rememberSaveable { mutableStateOf("") }
+    var returnFocusKey by remember { mutableStateOf<String?>(null) }
     var group by rememberSaveable { mutableStateOf("全部") }
     var query by rememberSaveable { mutableStateOf("") }
     var later by rememberSaveable { mutableStateOf(false) }
@@ -80,7 +95,7 @@ import androidx.compose.ui.platform.testTag
         changes++
         force++
         group = "全部"; query = ""; search = false; later = false
-        pick = ""
+        pick = ""; previewKey = ""
         name = ""; input = ""; epgUrl = ""
         adding = false
     }
@@ -194,6 +209,7 @@ import androidx.compose.ui.platform.testTag
             (it.name.contains(filter,true) || match(it) != null)
     } }
     val selected = remember(pick, list) { if (pick.isEmpty()) null else list.firstOrNull { it.key == pick } }
+    val previewed = remember(previewKey, list) { if (previewKey.isEmpty()) null else list.firstOrNull { it.key == previewKey } }
     val savedCount = remember(list,favorite) { if (favorite.isEmpty()) 0 else list.count { it.key in favorite } }
     val compact = layout.compactCatalog
     val dual = layout.wide && layout.height >= 420.dp
@@ -201,7 +217,7 @@ import androidx.compose.ui.platform.testTag
     fun select(value: LiveSource) {
         id = value.key
         store.put("live.source", id)
-        pick = ""; group = "全部"; query = ""; search = false; manage = false; later = false
+        pick = ""; previewKey = ""; group = "全部"; query = ""; search = false; manage = false; later = false
     }
     fun toggle(channel: Channel) {
         val key = channel.key
@@ -217,10 +233,17 @@ import androidx.compose.ui.platform.testTag
     fun openFile() {
         runCatching { selectFile.launch(arrayOf("*/*")) }.onFailure { model.alert("系统没有文件选择器，可订阅直播链接或从仓库读取") }
     }
-    BackHandler(activePage && (pick.isNotEmpty() || selected != null && !dual || search)) {
-        if (pick.isNotEmpty()) pick = ""
-        else if (!dual && selected != null) pick = ""
-        else { search = false; query = ""; pick = ""; jump = null }
+    val backAction = liveBackAction(search, selected != null || pick.isNotEmpty(), dual)
+    BackHandler(activePage && backAction != LiveBackAction.None) {
+        when (backAction) {
+            LiveBackAction.CloseGuide -> {
+                val restoreKey = selected?.key
+                pick = ""; jump = null
+                if (layout.tv && restoreKey != null) returnFocusKey = restoreKey
+            }
+            LiveBackAction.ExitSearch -> { search = false; query = "" }
+            LiveBackAction.None -> Unit
+        }
     }
     if (!layout.rail && source == null) {
         val state = rememberLazyListState()
@@ -373,19 +396,97 @@ import androidx.compose.ui.platform.testTag
         }
     } else {
         val split = dual
-        val rows = key(source?.key,group,search) { rememberLazyListState() }
-        val active = selected?.takeIf { it in shown } ?: if (split) shown.firstOrNull() else null
+        val focusMemory = LocalTvFocusMemory.current
+        val liveBucket = liveFocusBucket(source?.key.orEmpty())
+        val guideFocus = remember { FocusRequester() }
         val focus = remember { FocusRequester() }
+        val rows = key(source?.key,group,search) {
+            val anchor = if (layout.tv) focusMemory.recall(liveBucket) else null
+            val initialIndex = anchor?.takeIf { it.sectionKey.isBlank() || it.sectionKey == group }
+                ?.index?.coerceIn(0,(shown.size-1).coerceAtLeast(0)) ?: 0
+            rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+        }
+        val active = if (split)
+            previewed?.takeIf { it in shown } ?: selected?.takeIf { it in shown } ?: shown.firstOrNull()
+            else selected
         val guide = { edited = override; editGuide = true }
         val numbers = remember(list) { list.mapIndexed { i,ch -> ch.key to (i+1) }.toMap() }
         val mainList = active == null || split
+        val stationRequesters = remember(shown.size) { (shown.indices).associateWith { FocusRequester() } }
+        val tvFocus = LocalTvFocus.current
+        var restoreMemoryFocus by remember { mutableStateOf(layout.tv && tvFocus?.inHeader != true) }
+        var restoreMemoryScroll by remember { mutableStateOf(layout.tv) }
+        val previousScreen = remember { arrayOfNulls<Screen>(1) }
+
+        fun rememberStation(ch: Channel, index: Int) {
+            if (layout.tv && liveBucket.isNotEmpty()) focusMemory.remember(liveBucket, ch.key, index, group)
+        }
+        fun closeSingleGuide() {
+            val restoreKey = selected?.key
+            pick = ""; jump = null
+            if (layout.tv && restoreKey != null) returnFocusKey = restoreKey
+        }
+        suspend fun focusStationAt(index: Int) {
+            if (index !in shown.indices) return
+            if (rows.layoutInfo.visibleItemsInfo.none { it.index == index }) rows.scrollToItem(index)
+            withFrameNanos { }
+            repeat(4) {
+                val ok = stationRequesters[index]?.let { runCatching { it.requestFocus() }.getOrDefault(false) } ?: false
+                if (ok) return
+                withFrameNanos { }
+            }
+        }
+
+        LaunchedEffect(model.screen, activePage) {
+            val prior = previousScreen[0]
+            previousScreen[0] = model.screen
+            if (model.screen == Screen.Live && activePage && prior != null && prior != Screen.Live) {
+                restoreMemoryFocus = true
+                restoreMemoryScroll = true
+            }
+        }
         LaunchedEffect(search,mainList,activePage) {
             if (activePage && search && mainList) { withFrameNanos { }; runCatching { focus.requestFocus() } }
         }
-        Column(Modifier.fillMaxSize().padding(horizontal = layout.edge)
-            .padding(bottom=if(layout.tablet) 4.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LaunchedEffect(mainList,activePage) {
+            if (activePage && !mainList) { withFrameNanos { }; runCatching { guideFocus.requestFocus() } }
+        }
+        LaunchedEffect(returnFocusKey, restoreMemoryFocus, restoreMemoryScroll, shown.isNotEmpty(), mainList, group, source?.key, search) {
+            if (!activePage || !mainList || shown.isEmpty() || search) return@LaunchedEffect
+            if (manage || adding || editGuide || remove != null || model.picker) return@LaunchedEffect
+            val returnKey = returnFocusKey
+            if (returnKey != null) {
+                returnFocusKey = null
+                val target = shown.indexOfFirst { it.key == returnKey }.takeIf { it >= 0 }
+                    ?: focusMemory.resolveIndex(liveBucket, shown.map { it.key }, 0)
+                focusStationAt(target)
+                return@LaunchedEffect
+            }
+            if (!restoreMemoryFocus && !restoreMemoryScroll) return@LaunchedEffect
+            val anchor = focusMemory.recall(liveBucket)
+            if (anchor == null) {
+                restoreMemoryFocus = false; restoreMemoryScroll = false
+                return@LaunchedEffect
+            }
+            if (anchor.sectionKey.isNotBlank() && anchor.sectionKey != group &&
+                shown.none { it.key == anchor.itemKey } && anchor.sectionKey in groups) {
+                group = anchor.sectionKey
+                return@LaunchedEffect
+            }
+            val target = focusMemory.resolveIndex(liveBucket, shown.map { it.key }, anchor.index)
+                .coerceIn(0, shown.lastIndex)
+            val focusToo = restoreMemoryFocus
+            restoreMemoryFocus = false
+            restoreMemoryScroll = false
+            if (focusToo) focusStationAt(target)
+            else if (rows.layoutInfo.visibleItemsInfo.none { it.index == target }) rows.scrollToItem(target)
+        }
+        Column(Modifier.fillMaxSize()
+            .padding(horizontal = if (layout.tv) 0.dp else layout.edge)
+            .padding(bottom = if (layout.tv) layout.safeTv * .5f else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(if (layout.tv) 6.dp else 8.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min=54.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!mainList) Tool(Icons.Outlined.ChevronLeft,"返回频道") { pick = "" }
+                if (!mainList) Tool(Icons.Outlined.ChevronLeft,"返回频道") { closeSingleGuide() }
                 if (source == null) Text("电视直播",Modifier.weight(1f),style = typography.headlineMedium)
                 else {
                     Row(Modifier.weight(1f).heightIn(min=48.dp).focusRing().clip(radius)
@@ -419,44 +520,47 @@ import androidx.compose.ui.platform.testTag
                 if (error.isNotEmpty()) Hint(error,"重新加载") { force++ }
                 if (epgError.isNotEmpty()) Text(epgError, color=palette.onSurfaceVariant, style=typography.bodySmall)
                 if (list.isNotEmpty() && mainList && !search) {
-                    CategoryStrip(groups,groups.indexOf(group),Modifier.fillMaxWidth()) { group=groups[it]; pick=""; jump=null }
+                    CategoryStrip(groups,groups.indexOf(group),Modifier.fillMaxWidth()) { group=groups[it]; pick=""; previewKey=""; jump=null }
                 }
-                Row(Modifier.weight(1f).padding(top=4.dp),horizontalArrangement=Arrangement.spacedBy(layout.gap)) {
-                    val stationRequesters = remember(shown.size) { (shown.indices).associateWith { FocusRequester() } }
+                Row(Modifier.weight(1f).padding(top=2.dp),horizontalArrangement=Arrangement.spacedBy(layout.gap)) {
                     if (mainList) {
-                        val size = if(split) Modifier.weight(if(layout.tv) .98f else .85f) else Modifier.fillMaxWidth()
+                        val size = if(split) Modifier.weight(.95f) else Modifier.fillMaxWidth()
                         FeedList(size.fillMaxHeight(),state=rows,viewport=Modifier.testTag("live-stations"),
-                            enabled=model.screen == Screen.Live,tvBack=!search && (selected == null || dual),
-                            contentPadding=PaddingValues(start=4.dp,end=4.dp,top=5.dp,bottom=18.dp),
+                            enabled=model.screen == Screen.Live,tvBack=!search,bottom=12.dp,
+                            contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=10.dp),
                             verticalArrangement=Arrangement.spacedBy(6.dp)) {
                             if (shown.isEmpty() && list.isNotEmpty()) item {
                                 Hint(if(group=="收藏") "选择频道旁的爱心即可收藏。" else "未找到匹配频道。")
                             }
                             itemsIndexed(shown,key = { _, it -> it.key }) { idx, ch ->
                                 val slot = match(ch) ?: programmes(ch).firstOrNull { now in it.start until it.end }
-                                val choose = { pick=ch.key; jump=slot?.start }
                                 Box(if (layout.tv) Modifier.focusRequester(stationRequesters.getValue(idx))
-                                    .tvWrapKeys(idx, shown.size, horizontal = false, wrapStart = false, wrapEnd = idx == shown.lastIndex) { targetIdx ->
-                                        scope.tvFocusLazyIndex(rows, targetIdx, stationRequesters) { i ->
-                                            shown.getOrNull(i)?.let { targetCh ->
-                                                val s = match(targetCh) ?: programmes(targetCh).firstOrNull { now in it.start until it.end }
-                                                pick = targetCh.key; jump = s?.start
-                                            }
-                                        }
+                                    .tvWrapKeys(idx, shown.size, horizontal = false, wrapStart = true, wrapEnd = true) { targetIdx ->
+                                        scope.tvFocusLazyIndex(rows, targetIdx, stationRequesters)
                                     } else Modifier) {
-                                    StationTile(ch,numbers[ch.key] ?: 1,slot,now,active==ch,ch.key in favorite,
-                                        preview=if(layout.tv && split) choose else null,
-                                        select={ if(layout.tv && split && (slot == null || now in slot.start until slot.end)) tune(ch) else choose() },
-                                        play={ tune(ch) },favorite={ toggle(ch) })
+                                    StationTile(ch,numbers[ch.key] ?: 1,slot,now,
+                                        (if (split) active?.key == ch.key else pick == ch.key),ch.key in favorite,
+                                        preview=if (split) ({ previewKey = ch.key; jump = slot?.start }) else null,
+                                        select={
+                                            when {
+                                                liveStationOkPlays(layout.tv, split) -> { previewKey = ch.key; tune(ch) }
+                                                split -> { previewKey = ch.key; jump = slot?.start }
+                                                else -> { pick = ch.key; jump = slot?.start }
+                                            }
+                                        },
+                                        play={ tune(ch) },favorite={ toggle(ch) },
+                                        onFocused={ rememberStation(ch, idx) },
+                                        onEnterGuide=if (layout.tv && split) ({ runCatching { guideFocus.requestFocus() } }) else null,
+                                        selectLabel=if (liveStationOkPlays(layout.tv, split)) "播放频道" else null)
                                 }
                             }
                         }
                     }
                     if (active != null) {
-                        Box(Modifier.weight(1.38f).fillMaxHeight().padding(bottom=14.dp)
+                        val guideWeight = if (layout.tv) 1.35f else 1.28f
+                        Box(Modifier.weight(guideWeight).fillMaxHeight()
                             .glass(largeRadius,Optic.Card).testTag("live-guide")) {
-                            ProgrammeGuide(model,active,programmes(active),now,
-                                if (active.key == pick) jump else null,guide) { tune(active,it) }
+                            ProgrammeGuide(model,active,programmes(active),now,jump,guide,primaryFocus = guideFocus) { tune(active,it) }
                         }
                     }
                 }

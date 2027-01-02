@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -55,7 +56,8 @@ internal fun Long.broadcastDay(now: Long): String {
     }
     val color = if (active) sky.onChoice else palette.onSurface
     val muted = if (active) sky.onChoice else palette.onSurfaceVariant
-    Row(Modifier.fillMaxWidth().then(if (active) Modifier.testTag("current-programme") else if (later) Modifier.testTag("upcoming-programme") else Modifier).heightIn(min = 72.dp).focusRing(radius).clip(radius)
+    val largeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
+    Row(Modifier.fillMaxWidth().then(if (active) Modifier.testTag("current-programme") else if (later) Modifier.testTag("upcoming-programme") else Modifier).heightIn(min = 68.dp).focusRing(radius).clip(radius)
         .then(if (active) Modifier.glass(radius,Optic.Control,sky.choice) else Modifier)
         .clickable(enabled = active || later || replay != null,role = Role.Button,onClickLabel = action) {
             when {
@@ -70,10 +72,11 @@ internal fun Long.broadcastDay(now: Long): String {
                     runCatching { context.startActivity(intent) }.onFailure { model.alert("找不到支持添加日程的日历") }
                 }
             }
-        }.padding(horizontal = 12.dp,vertical = 10.dp),verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(slot.start.broadcastTime(),style = typography.titleSmall,color = muted,fontFamily = LocalFonts.current.family("time"))
-        Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        }.padding(horizontal = if (largeFont) 10.dp else 12.dp,vertical = 10.dp),verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (largeFont) 8.dp else 12.dp)) {
+        Text(slot.start.broadcastTime(),style = typography.titleSmall,color = muted,fontFamily = LocalFonts.current.family("time"),
+            maxLines = 1,softWrap = false)
+        Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(slot.title,style = typography.titleMedium,fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                 color = color,maxLines = 2,overflow = TextOverflow.Ellipsis)
             if (active) {
@@ -81,19 +84,21 @@ internal fun Long.broadcastDay(now: Long): String {
                 Box(Modifier.fillMaxWidth().height(3.dp).background(muted.copy(.2f),CircleShape)) {
                     Box(Modifier.fillMaxWidth(fraction.coerceIn(0f,1f)).fillMaxHeight().background(color,CircleShape))
                 }
-                Text("还剩 ${((slot.end-now+59999)/60000).coerceAtLeast(1)} 分钟",style = typography.labelSmall,color = muted)
+                Text("还剩 ${((slot.end-now+59999)/60000).coerceAtLeast(1)} 分钟",style = typography.labelSmall,color = muted,maxLines = 1)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (later || active || replay != null) Icon(if (later) Icons.Outlined.EventAvailable else if (active) Icons.Outlined.GraphicEq
                 else Icons.Outlined.Replay,null,Modifier.size(18.dp),tint = if (active) color else sky.link)
-            Text(action,style = typography.labelMedium,color = if (!active && (later || replay != null)) sky.link else muted)
+            Text(action,style = typography.labelMedium,color = if (!active && (later || replay != null)) sky.link else muted,
+                maxLines = 1,softWrap = false)
         }
     }
 }
 
 @Composable internal fun ProgrammeGuide(model: CinemaModel, channel: Channel, slots: List<Programme>, now: Long,
-                                   jumpTo: Long?, guideSettings: () -> Unit, tune: (Int) -> Unit) {
+                                   jumpTo: Long?, guideSettings: () -> Unit, primaryFocus: androidx.compose.ui.focus.FocusRequester? = null,
+                                   tune: (Int) -> Unit) {
     val cutoff = remember(channel) { now - 7L*86400000L }
     val rows = remember(slots,cutoff) { slots.filter { it.end > cutoff }.sortedBy(Programme::start) }
     val today = rows.indexOfFirst { it.end > now }.takeIf { it >= 0 } ?: rows.lastIndex.coerceAtLeast(0)
@@ -105,10 +110,13 @@ internal fun Long.broadcastDay(now: Long): String {
     val layout = LocalLayout.current
     val reduced = layout.reduce
     val close = layout.small || layout.tv && layout.height < 620.dp
+    val focusMod = if (primaryFocus != null) Modifier.focusRequester(primaryFocus) else Modifier
+    val paneBottom = if (layout.rail) 10.dp else phoneDockClearance
 
     var lines by remember(channel.key) { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().padding(horizontal = if(layout.small) 10.dp else 16.dp),verticalArrangement = Arrangement.spacedBy(if(close) 1.dp else 6.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp),verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxSize().padding(horizontal = if(layout.small) 10.dp else if (layout.rail) 14.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if(close) 2.dp else 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = if (layout.rail) 6.dp else 8.dp),verticalAlignment = Alignment.CenterVertically) {
             Text(channel.name,Modifier.weight(1f),style = if(close) typography.titleLarge else typography.headlineMedium,fontWeight = FontWeight.Bold,
                 maxLines = 2,overflow = TextOverflow.Ellipsis)
             if(channel.urls.size>1) Box {
@@ -119,8 +127,8 @@ internal fun Long.broadcastDay(now: Long): String {
                     }
                 }
             }
-            if(layout.small) Tool(Icons.Outlined.PlayCircle,"看直播") { tune(0) }
-            else Action("看直播",Icons.Filled.PlayArrow,true) { tune(0) }
+            if(layout.small) Tool(Icons.Outlined.PlayCircle,"看直播",focusMod) { tune(0) }
+            else Action("看直播",Icons.Filled.PlayArrow,true,modifier = focusMod) { tune(0) }
         }
         if (rows.isEmpty()) Hint("这个频道暂时没有节目单，仍可直接收看。","设置节目单",guideSettings)
         else {
@@ -134,8 +142,8 @@ internal fun Long.broadcastDay(now: Long): String {
                     Text(" 回到现在")
                 }
             }
-            FeedList(state=state,enabled=model.screen == Screen.Live,bottom=phoneDockClearance,tvBack=false,
-                contentPadding = PaddingValues(bottom = if(layout.rail) 16.dp else phoneDockClearance)) {
+            FeedList(state=state,enabled=model.screen == Screen.Live,bottom=paneBottom,tvBack=false,
+                contentPadding = PaddingValues(bottom = paneBottom)) {
                 itemsIndexed(rows) { index, slot ->
                     if (index > 0 && currentDay != slot.start.broadcastDay(now) && rows[index-1].start.broadcastDay(now) != slot.start.broadcastDay(now)) {
                         Text(slot.start.broadcastDay(now),Modifier.padding(start = 12.dp,top = 16.dp,bottom = 6.dp),
